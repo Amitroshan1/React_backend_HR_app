@@ -167,6 +167,11 @@
 
 .lau-emp-name {
   font-weight: 700;
+  max-width: 22rem;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  line-height: 1.35;
 }
 
 .lau-status {

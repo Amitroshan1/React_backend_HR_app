@@ -153,7 +153,7 @@ export default function EmployeeChangeRequests({
                   key={row.id}
                   className={row.id === selectedId ? 'admin-list-row-active' : ''}
                 >
-                  <td>
+                  <td className="wrap-long">
                     <strong>{row.employee_name || '—'}</strong>
                     <div>{row.emp_id || row.employee_email}</div>
                   </td>

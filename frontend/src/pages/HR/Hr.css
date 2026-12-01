@@ -851,6 +851,16 @@
   background: #ffffff;
   color: #111827;
 }
+
+.hr-search-card--results .results-table td:nth-child(1),
+.hr-search-card--results .results-table td:nth-child(2) {
+  max-width: 22rem;
+  min-width: 10rem;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  line-height: 1.4;
+}
 .hr-search-card--results .results-table tbody tr:hover td {
   background: #ffffff;
 }
@@ -954,6 +964,17 @@
   color: #111827;
   font-size: 14px;
 }
+
+.results-table td:nth-child(1),
+.results-table td:nth-child(2) {
+  max-width: 22rem;
+  min-width: 10rem;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  line-height: 1.4;
+}
+
 .results-table tbody tr:hover td {
   background: #ffffff;
 }

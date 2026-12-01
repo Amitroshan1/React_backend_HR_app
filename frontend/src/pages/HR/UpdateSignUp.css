@@ -285,6 +285,15 @@
   border-bottom: 1px solid #f1f5f9;
 }
 
+.custom-table td:nth-child(2) {
+  max-width: 22rem;
+  min-width: 10rem;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  line-height: 1.4;
+}
+
 .custom-table th {
   background: #f8fafc;
   font-weight: 700;

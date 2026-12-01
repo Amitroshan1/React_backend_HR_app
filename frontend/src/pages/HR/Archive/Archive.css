@@ -788,6 +788,16 @@
   vertical-align: middle;
 }
 
+.archive-container .employees-table td:nth-child(1),
+.archive-container .employees-table td:nth-child(2) {
+  max-width: 22rem;
+  min-width: 10rem;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  line-height: 1.4;
+}
+
 .archive-container .employees-table tbody tr:last-child td {
   border-bottom: none;
 }

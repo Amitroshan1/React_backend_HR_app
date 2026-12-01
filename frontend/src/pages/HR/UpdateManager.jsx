@@ -625,8 +625,8 @@ export const UpdateManager = ({ onBack, circleOptions: propCircleOptions, empTyp
             <tbody>
               {employees.map((emp) => (
                 <tr key={emp.id}>
-                  <td><strong>{emp.name || '—'}</strong></td>
-                  <td>{emp.email || '—'}</td>
+                  <td className="wrap-long"><strong>{emp.name || '—'}</strong></td>
+                  <td className="wrap-long">{emp.email || '—'}</td>
                   <td>{emp.emp_id || '—'}</td>
                   <td>{emp.circle || '—'}</td>
                   <td>{emp.emp_type || '—'}</td>

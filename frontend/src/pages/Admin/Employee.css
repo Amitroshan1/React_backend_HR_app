@@ -133,7 +133,13 @@
   display: flex;
   align-items: center;
   gap: 10px;
-  min-width: 220px;
+  min-width: 0;
+  max-width: 28rem;
+}
+
+.emp-dir__person > span {
+  min-width: 0;
+  flex: 1;
 }
 
 .emp-dir__person strong,
@@ -144,12 +150,18 @@
 .emp-dir__person strong {
   color: #142d52;
   font-size: 13px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  line-height: 1.35;
 }
 
 .emp-dir__person > span > span {
   margin-top: 2px;
   color: #667895;
   font-size: 12px;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 .emp-dir__avatar {

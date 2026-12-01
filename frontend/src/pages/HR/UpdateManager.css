@@ -390,6 +390,8 @@
 
 .um-typeahead__item strong {
   display: block;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 .um-typeahead__item span {
@@ -441,6 +443,19 @@
   padding: 10px 14px;
   text-align: left;
   border-bottom: 1px solid var(--um-border);
+}
+
+.um-table td:nth-child(1),
+.um-table td:nth-child(2) {
+  max-width: 22rem;
+  min-width: 10rem;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  line-height: 1.4;
+}
+
+.um-table td:last-child {
   white-space: nowrap;
 }
 

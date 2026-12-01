@@ -144,6 +144,17 @@
   background: #f8fbfb;
 }
 
+.admin-list-table tbody td {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.admin-list-table tbody td:first-child {
+  max-width: 22rem;
+  min-width: 12rem;
+}
+
 .admin-list-table .cell-reason {
   max-width: 280px;
 }
@@ -432,6 +443,8 @@
 .admin-change-detail h2 {
   margin: 0 0 6px;
   font-size: 18px;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 .admin-change-detail p {

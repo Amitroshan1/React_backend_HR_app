@@ -244,7 +244,7 @@ export const UpdateSignUp = ({
                   {employees.map((emp) => (
                     <tr key={emp.email}>
                       <td>{emp.emp_id || '-'}</td>
-                      <td>{emp.first_name || '-'}</td>
+                      <td className="wrap-long">{emp.first_name || '-'}</td>
                       <td>
                         <button
                           type="button"

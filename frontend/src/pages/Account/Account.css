@@ -2426,6 +2426,10 @@
   color: #0f172a;
   font-size: 0.95rem;
   line-height: 1.35;
+  max-width: 22rem;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 .emp-result-empid {

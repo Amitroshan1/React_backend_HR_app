@@ -209,3 +209,31 @@ img {
     padding: 12px;
   }
 }
+
+/* Long names / emails wrap after a readable width instead of stretching the row */
+.wrap-long,
+td.wrap-long {
+  max-width: 22rem;
+  min-width: 10rem;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  line-height: 1.4;
+}
+
+.admin-list-table tbody td:first-child,
+.um-table tbody td:nth-child(1),
+.um-table tbody td:nth-child(2),
+.results-table tbody td:nth-child(1),
+.results-table tbody td:nth-child(2),
+.custom-table tbody td:nth-child(2),
+.employees-table tbody td:nth-child(1),
+.manager-results-table tbody td:nth-child(1),
+.manager-results-table tbody td:nth-child(2) {
+  max-width: 22rem;
+  min-width: 10rem;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  line-height: 1.4;
+}

@@ -3269,8 +3269,8 @@ if (view === 'noc_requests') {
                             const employeeKey = emp.id ?? emp.email;
                             return (
                               <tr key={employeeKey}>
-                                <td>{emp.name}</td>
-                                <td>{emp.email}</td>
+                                <td className="wrap-long">{emp.name}</td>
+                                <td className="wrap-long">{emp.email}</td>
                                 <td>{emp.circle}</td>
                                 <td>{emp.type}</td>
                                 <td>
