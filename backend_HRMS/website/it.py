@@ -4122,12 +4122,26 @@ def _ensure_it_staff_admin():
     if not admin:
         return None, _err("Employee not found", 404)
     from flask_jwt_extended import get_jwt
-    from .plan_features import is_it_role, jwt_is_module_staff
+    from .plan_features import can_access_it_panel, is_it_role, jwt_is_module_staff
 
     claims = get_jwt() or {}
-    if jwt_is_module_staff(is_it_role, claims):
+    if jwt_is_module_staff(is_it_role, claims) or can_access_it_panel(claims):
         return admin, None
-    return None, _err("IT or Inventory access required", 403)
+    return None, _err("IT access required", 403)
+
+
+def _ensure_inventory_staff_admin():
+    """Inventory NOC queue only — Inventory staff / org Admin, not the IT NOC queue."""
+    admin = current_admin()
+    if not admin:
+        return None, _err("Employee not found", 404)
+    from flask_jwt_extended import get_jwt
+    from .plan_features import can_access_inventory_panel, is_inventory_role, jwt_is_module_staff
+
+    claims = get_jwt() or {}
+    if jwt_is_module_staff(is_inventory_role, claims) or can_access_inventory_panel(claims):
+        return admin, None
+    return None, _err("Inventory access required", 403)
 
 
 def _noc_scope_for_department_admin(admin):
@@ -4190,7 +4204,7 @@ def it_download_noc_department_document(req_id):
 @it_bp.route("/inventory/noc-requests", methods=["GET"])
 @jwt_required()
 def inventory_list_noc_department_requests():
-    admin, err = _ensure_it_staff_admin()
+    admin, err = _ensure_inventory_staff_admin()
     if err:
         return err
     status_raw = (request.args.get("status") or "All").strip()
@@ -4213,7 +4227,7 @@ def inventory_list_noc_department_requests():
 @it_bp.route("/inventory/noc-requests/<int:req_id>/upload", methods=["POST"])
 @jwt_required()
 def inventory_upload_noc_department_document(req_id):
-    admin, err = _ensure_it_staff_admin()
+    admin, err = _ensure_inventory_staff_admin()
     if err:
         return err
     file = request.files.get("file")
@@ -4225,7 +4239,7 @@ def inventory_upload_noc_department_document(req_id):
 @it_bp.route("/inventory/noc-requests/<int:req_id>/download", methods=["GET"])
 @jwt_required()
 def inventory_download_noc_department_document(req_id):
-    admin, err = _ensure_it_staff_admin()
+    admin, err = _ensure_inventory_staff_admin()
     if err:
         return err
     out = download_noc_document("inventory", admin, req_id)

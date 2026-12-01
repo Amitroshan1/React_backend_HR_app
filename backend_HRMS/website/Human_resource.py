@@ -2045,6 +2045,9 @@ def get_employee_exit_checklist(admin_id):
     from .models.exit_interview import ExitInterview
 
     ei_row = ExitInterview.query.filter_by(admin_id=admin_id).first()
+    from .employee_profile_change_service import pending_request_message
+
+    pending_admin_message = pending_request_message(admin)
     return jsonify(
         {
             "success": True,
@@ -2053,6 +2056,7 @@ def get_employee_exit_checklist(admin_id):
             "offboarding": payload,
             "leave_balance": get_leave_balance_snapshot(admin_id),
             "exit_interview": ei_row.to_dict() if ei_row else None,
+            "pending_admin_message": pending_admin_message,
         }
     ), 200
 

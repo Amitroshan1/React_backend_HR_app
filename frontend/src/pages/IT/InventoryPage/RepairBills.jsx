@@ -14,6 +14,23 @@ const ISSUE_OPTIONS = ["Hardware", "Software", "Battery", "Screen", "Keyboard", 
 const AMOUNT_STATUS = ["Paid", "Unpaid", "Partial", "Waived"];
 const WORKING_STATUS = ["Working", "Not Working", "In Repair", "Pending"];
 
+const INVALID_ENGINEER_CHAR = /[^\p{L}\s]/u;
+const HAS_LETTER = /\p{L}/u;
+const HAS_DIGIT = /\d/;
+const ENGINEER_NAME_HINT = "Engineer name can contain letters only (no numbers).";
+
+const sanitizeEngineerName = (value) =>
+  String(value || "").replace(/[^\p{L}\s]/gu, "").replace(/\s+/g, " ");
+
+const engineerNameError = (value) => {
+  const trimmed = String(value || "").trim();
+  if (!trimmed) return "";
+  if (HAS_DIGIT.test(trimmed) || INVALID_ENGINEER_CHAR.test(trimmed) || !HAS_LETTER.test(trimmed)) {
+    return ENGINEER_NAME_HINT;
+  }
+  return "";
+};
+
 const emptyForm = () => ({
   engineer_name: "",
   laptop_code: "",
@@ -53,6 +70,7 @@ export default function RepairBills() {
   const [loading, setLoading] = useState(false);
   const [suggestions, setSuggestions] = useState([]);
   const [priorHint, setPriorHint] = useState(null);
+  const [engineerError, setEngineerError] = useState("");
 
   useEffect(() => {
     const t = window.setTimeout(() => setDebouncedSearch(search.trim()), 250);
@@ -119,12 +137,28 @@ export default function RepairBills() {
     }
   };
 
+  const onEngineerNameChange = (value) => {
+    const next = sanitizeEngineerName(value);
+    setField("engineer_name", next);
+    if (HAS_DIGIT.test(value) || INVALID_ENGINEER_CHAR.test(value)) {
+      setEngineerError(ENGINEER_NAME_HINT);
+    } else {
+      setEngineerError("");
+    }
+  };
+
   const onSave = async (event) => {
     event.preventDefault();
+    const nameErr = engineerNameError(form.engineer_name);
+    if (nameErr) {
+      setEngineerError(nameErr);
+      toast.warning(nameErr);
+      return;
+    }
     setSaving(true);
     try {
       await createRepairBillAPI({
-        engineer_name: form.engineer_name,
+        engineer_name: form.engineer_name.trim(),
         laptop_code: form.laptop_code,
         issue_type: form.issue_type,
         date_of_repairing: form.date_of_repairing,
@@ -138,6 +172,7 @@ export default function RepairBills() {
       });
       toast.success("Repair bill saved");
       setForm(emptyForm());
+      setEngineerError("");
       setPriorHint(null);
       setSuggestions([]);
     } catch (err) {
@@ -184,7 +219,20 @@ export default function RepairBills() {
           <div className="rb-grid">
             <label>
               Engineer Name
-              <input value={form.engineer_name} onChange={(e) => setField("engineer_name", e.target.value)} />
+              <input
+                type="text"
+                inputMode="text"
+                autoComplete="name"
+                value={form.engineer_name}
+                onChange={(e) => onEngineerNameChange(e.target.value)}
+                aria-invalid={Boolean(engineerError)}
+                aria-describedby={engineerError ? "rb-engineer-error" : undefined}
+              />
+              {engineerError ? (
+                <span id="rb-engineer-error" className="rb-field-error" role="alert">{engineerError}</span>
+              ) : (
+                <span className="rb-hint">Letters only. Numbers are not allowed.</span>
+              )}
             </label>
             <label className="rb-suggest">
               Laptop Code
@@ -256,7 +304,7 @@ export default function RepairBills() {
             </label>
           </div>
           <div className="rb-actions">
-            <button type="button" className="rb-ghost" onClick={() => { setForm(emptyForm()); setPriorHint(null); }}>
+            <button type="button" className="rb-ghost" onClick={() => { setForm(emptyForm()); setPriorHint(null); setEngineerError(""); }}>
               Clear
             </button>
             <button type="submit" className="rb-primary" disabled={saving}>

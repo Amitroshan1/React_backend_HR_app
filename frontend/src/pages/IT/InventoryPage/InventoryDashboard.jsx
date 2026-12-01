@@ -2421,7 +2421,6 @@ function TotalAssetsPage({ category }) {
   const inventoryForCounts = useMemo(() => {
     void refreshKey;
     if (paged) return [];
-    return getMappedInventory(category).filter((a) => Number(a.total) > 0);
     return getMappedInventory(category);
   }, [category, refreshKey, paged]);
 

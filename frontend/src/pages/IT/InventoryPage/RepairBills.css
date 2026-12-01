@@ -98,6 +98,11 @@
   color: #0f766e;
 }
 
+.rb-field-error {
+  font-weight: 600;
+  color: #b91c1c;
+}
+
 .rb-actions,
 .rb-toolbar {
   display: flex;

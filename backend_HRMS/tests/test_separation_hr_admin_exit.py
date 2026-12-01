@@ -282,3 +282,30 @@ def test_admin_approve_exit_from_separation_marks_employee_exited(app):
     body = decide.get_json() or {}
     assert decide.status_code == 200, body
     exit_fn.assert_called_once()
+
+
+def test_exit_checklist_includes_pending_profile_change_message(app):
+    import json
+
+    with app.app_context():
+        db.session.add(EmployeeProfileChangeRequest(
+            tenant_id=1,
+            employee_admin_id=3,
+            request_type="profile_change",
+            status="pending",
+            changes=json.dumps({"emp_type": {"from": "Engineering", "to": "Accounts"}}),
+            requested_by_admin_id=2,
+            requested_by_name="Hari",
+            requested_by_email="hr@one.com",
+        ))
+        db.session.commit()
+
+    client = app.test_client()
+    with patch("website.plan_features.can_access_hr_operations", return_value=True):
+        res = client.get(
+            "/api/HumanResource/employees/3/exit-checklist?exit_type=Terminated",
+            headers=_hr_headers(app),
+        )
+    body = res.get_json() or {}
+    assert res.status_code == 200, body
+    assert "profile change waiting for admin approval" in (body.get("pending_admin_message") or "").lower()

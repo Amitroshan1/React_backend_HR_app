@@ -436,7 +436,6 @@ def inventory_overview():
         i for i in _catalog()
         if item_tab(i) == tab
         and (i.category or "").strip().lower() != "software"
-        and int(i.total_quantity or 0) > 0
     ]
     if view == "total":
         rows, counts = _total_rows(base, it_tab, args)

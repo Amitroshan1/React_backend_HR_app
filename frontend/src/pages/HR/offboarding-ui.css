@@ -768,6 +768,7 @@
 .obx-sheet {
   width: min(980px, 100%);
   max-height: min(88vh, 860px);
+  min-width: 0;
   display: flex;
   flex-direction: column;
   background: #fff;
@@ -929,10 +930,22 @@
   padding: 12px 20px;
   border-top: 1px solid var(--obx-border);
   background: #fff;
+  min-width: 0;
+}
+
+.obx-sheet-foot .obx-btn {
+  flex: 0 1 auto;
 }
 
 .obx-sheet-foot .obx-btn--primary {
-  white-space: nowrap;
+  white-space: normal;
+  text-align: center;
+  flex: 1 1 220px;
+  min-width: min(100%, 220px);
+  max-width: 100%;
+  line-height: 1.25;
+  min-height: 38px;
+  padding: 8px 14px;
 }
 
 .obx-dialog {

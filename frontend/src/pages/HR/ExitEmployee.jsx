@@ -14,6 +14,7 @@ const ALL_CIRCLES_LABEL = 'All Circles';
 const norm = (v) => String(v || '').trim().replace(/\s+/g, ' ').toLowerCase();
 const EXIT_TYPES_DEFAULT = ['Resigned', 'Terminated', 'Absconded', 'Retirement', 'End of Contract'];
 const PAGE_SIZE = 5;
+const isPendingAdminMessage = (msg) => /waiting for Admin approval/i.test(String(msg || ''));
 
 const statusBadgeClass = (status) => {
   const map = {
@@ -115,6 +116,7 @@ const ExitEmployee = ({onBack}) => {
   const [forceOverride, setForceOverride] = useState(false);
   const [forceOverrideReason, setForceOverrideReason] = useState('');
   const [exitReason, setExitReason] = useState('');
+  const [pendingAdminMessage, setPendingAdminMessage] = useState('');
 
   const getAuthHeaders = useCallback(() => {
     const token = getAccessToken();
@@ -231,6 +233,7 @@ const ExitEmployee = ({onBack}) => {
       if (res.ok && data.success) {
         setOffboardingPreview(data.offboarding || null);
         setLeaveBalance(data.leave_balance || null);
+        setPendingAdminMessage(data.pending_admin_message || '');
         if (Array.isArray(data.exit_types) && data.exit_types.length) {
           setExitTypes(data.exit_types);
         }
@@ -240,10 +243,12 @@ const ExitEmployee = ({onBack}) => {
       } else {
         setOffboardingPreview(null);
         setLeaveBalance(null);
+        setPendingAdminMessage('');
       }
     } catch {
       setOffboardingPreview(null);
       setLeaveBalance(null);
+      setPendingAdminMessage('');
     } finally {
       setChecklistLoading(false);
     }
@@ -263,6 +268,7 @@ const ExitEmployee = ({onBack}) => {
     setExitReason('');
     setForceOverride(false);
     setForceOverrideReason('');
+    setPendingAdminMessage('');
     setOffboardingPreview(employeeFromArchive.offboarding || null);
     setShowConfirm(true);
     if (employeeFromArchive.id) {
@@ -283,6 +289,7 @@ const ExitEmployee = ({onBack}) => {
     setExitReason('');
     setForceOverride(false);
     setForceOverrideReason('');
+    setPendingAdminMessage('');
     setOffboardingPreview(employee.offboarding || null);
     setShowConfirm(true);
     await fetchExitChecklist(employee.id, type);
@@ -297,11 +304,12 @@ const ExitEmployee = ({onBack}) => {
   };
 
   const canSubmitExit = useMemo(() => {
+    if (pendingAdminMessage) return false;
     if (!exitDate || !(exitReason || '').trim()) return false;
     if (forceOverride && (forceOverrideReason || '').trim().length < 10) return false;
     if (offboardingPreview && offboardingPreview.can_exit === false && !forceOverride) return false;
     return true;
-  }, [exitDate, exitReason, forceOverride, forceOverrideReason, offboardingPreview]);
+  }, [exitDate, exitReason, forceOverride, forceOverrideReason, offboardingPreview, pendingAdminMessage]);
 
   const handleConfirmExit = async () => {
     if (!selectedEmployee || submitting || !canSubmitExit) return;
@@ -327,7 +335,9 @@ const ExitEmployee = ({onBack}) => {
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
         if (data.offboarding) setOffboardingPreview(data.offboarding);
-        setError(data.message || 'Failed to exit employee');
+        const msg = data.message || 'Failed to exit employee';
+        if (isPendingAdminMessage(msg)) setPendingAdminMessage(msg);
+        setError(msg);
         return;
       }
       if (data.pending_approval) {
@@ -360,6 +370,8 @@ const ExitEmployee = ({onBack}) => {
     setLeaveBalance(null);
     setForceOverride(false);
     setForceOverrideReason('');
+    setPendingAdminMessage('');
+    setError('');
   };
 
   const resetFilters = () => {
@@ -599,15 +611,28 @@ const ExitEmployee = ({onBack}) => {
                   ) : null}
                 </div>
                 <p className="obx-muted">This does not exit the employee yet. Admin must approve first. Settlement starts after approval.</p>
-                {!canSubmitExit && !(exitReason || '').trim() ? (
+                {pendingAdminMessage ? (
+                  <p className="obx-alert" role="status">{pendingAdminMessage}</p>
+                ) : error ? (
+                  <p className="obx-alert" role="alert">{error}</p>
+                ) : !canSubmitExit && !(exitReason || '').trim() ? (
                   <p className="obx-muted">Enter a leaving reason to enable Send for Admin approval.</p>
                 ) : null}
-                {error ? <p className="obx-alert" role="alert">{error}</p> : null}
               </div>
             </div>
             <div className="obx-sheet-foot">
               <button type="button" className="obx-btn" onClick={handleCancelExit}>Cancel</button>
-              <button type="button" className="obx-btn obx-btn--primary" onClick={handleConfirmExit} disabled={submitting || !canSubmitExit}>
+              <button
+                type="button"
+                className="obx-btn obx-btn--primary"
+                onClick={handleConfirmExit}
+                disabled={submitting || !canSubmitExit}
+                aria-disabled={submitting || !canSubmitExit}
+                title={
+                  pendingAdminMessage
+                    || (!(exitReason || '').trim() ? 'Enter a leaving reason to send this exit for Admin approval.' : undefined)
+                }
+              >
                 {submitting ? 'Sending…' : 'Send exit for Admin approval'}
               </button>
             </div>
