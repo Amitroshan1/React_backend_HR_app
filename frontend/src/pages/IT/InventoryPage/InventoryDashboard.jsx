@@ -696,11 +696,11 @@ function QuantityActionModal({ actionTarget, onConfirm, onCancel }) {
 
   const isRemove = actionKey === "removed";
   const remarkMin = actionKey === "notWorking" ? 15 : actionKey === "removed" ? 20 : 10;
-  const maxQty = Math.max(0, Number(row?.available ?? 0));
   const maxQty = Math.max(
     0,
     Number(row?.available ?? row?.availableQuantity ?? qtyManagedAvailable(row) ?? 0),
   );
+  const [quantity, setQuantity] = useState("1");
   const [removedBy, setRemovedBy] = useState("");
   const [reason, setReason] = useState("");
   const [error, setError] = useState("");
@@ -2632,6 +2632,7 @@ function OverviewPage({ category }) {
     void refreshKey;
     if (paged) return [];
     return getMappedInventory(category);
+  }, [category, refreshKey, paged]);
 
   const localCategoryCounts = useMemo(
     () => buildCategoryQtyCounts(baseAssets),

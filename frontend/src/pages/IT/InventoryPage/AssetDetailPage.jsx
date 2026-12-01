@@ -397,10 +397,6 @@ export default function AssetDetailPage() {
     }
   };
 
-  if (loading) {
-    return (
-      <div className="adp-page">
-        <p className="adp-muted">Loading asset…</p>
   const confirmQtyAction = async (qty, meta) => {
     if (!item?.id || !qtyAction || qtyBusy) return;
     const actionKey = qtyAction.actionKey;
@@ -443,6 +439,10 @@ export default function AssetDetailPage() {
     }
   };
 
+  if (loading) {
+    return (
+      <div className="adp-page">
+        <p className="adp-muted">Loading asset…</p>
       </div>
     );
   }
@@ -704,18 +704,17 @@ export default function AssetDetailPage() {
       ) : !software ? (
         <footer className="adp-footer">
           {STATUS_ACTIONS.map((opt) => {
-            const noQty = qtyManaged && !unit?.id && qtyManagedAvailable(item) < 1;
-            return (
-            <button
-              key={opt.key}
             const noQty = qtyManaged && qtyManagedAvailable(item) < 1;
             return (
-            <button
-              key={opt.key}
-              type="button"
-              className={`adp-action ${opt.className}`}
-              disabled={noQty || qtyBusy}
-            </button>
+              <button
+                key={opt.key}
+                type="button"
+                className={`adp-action ${opt.className}`}
+                disabled={noQty || qtyBusy}
+                onClick={() => handleStatus(opt.key)}
+              >
+                {opt.label}
+              </button>
             );
           })}
           <button type="button" className="adp-action adp-action--review" onClick={() => setReviewsOpen(true)}>
@@ -727,10 +726,6 @@ export default function AssetDetailPage() {
       {reviewsOpen ? (
         <AssetReviewsModal target={reviewTarget} onClose={() => setReviewsOpen(false)} />
       ) : null}
-    </div>
-  );
-}
-
 
       {qtyAction ? (
         <DetailQuantityModal
@@ -857,6 +852,10 @@ function DetailQuantityModal({ itemName, actionKey, maxQty, busy, onConfirm, onC
           </div>
         </div>
       </div>
+    </div>
+  );
+}
+
 function FieldGrid({ editing, form, setField, rows }) {
   return (
     <div className="adp-fields">

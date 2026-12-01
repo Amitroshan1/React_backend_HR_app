@@ -75,7 +75,7 @@ export default function NocApplication() {
       const response = await fetch(API_URL, { headers: authHeaders() });
       const data = await response.json().catch(() => ({}));
       if (!response.ok || !data.success) {
-      if (response.status === 404) {
+        if (response.status === 404) {
           // A 404 can also be the API's authenticated "employee not found"
           // response. Only report a missing endpoint when the server did not
           // return that application-level error; otherwise restarting cannot
@@ -85,6 +85,14 @@ export default function NocApplication() {
             throw new Error('We could not match your login to an employee record. Please sign out and back in, then contact HR if this continues.');
           }
           throw new Error('The NOC request endpoint is not available on the backend currently serving this app. Confirm the updated HR backend is running and reachable at /api/leave/noc-applications.');
+        }
+        const rawMessage = String(data.message || '');
+        const isGenericServerError = response.status >= 500 && /internal server error/i.test(rawMessage);
+        throw new Error(
+          isGenericServerError || !rawMessage
+            ? 'We could not load previous NOC requests. You can still submit a new request. If this continues, contact HR.'
+            : rawMessage,
+        );
       }
       if (data.employee) setEmployee((current) => ({ ...current, ...data.employee }));
       if (data.today) setToday(data.today);
@@ -93,20 +101,10 @@ export default function NocApplication() {
         setRequests(data.requests);
         setVisibleRequestCount(3);
       }
-      if (response.ok && data.success) {
-        setServiceAvailable(true);
-        if (data.history_error) {
-          setHistoryWarning(data.history_error);
-        }
-        return;
+      setServiceAvailable(true);
+      if (data.history_error) {
+        setHistoryWarning(data.history_error);
       }
-      const rawMessage = String(data.message || '');
-      const isGenericServerError = response.status >= 500 && /internal server error/i.test(rawMessage);
-      throw new Error(
-        isGenericServerError || !rawMessage
-          ? 'We could not load previous NOC requests. You can still submit a new request. If this continues, contact HR.'
-          : rawMessage,
-      );
     } catch (err) {
       if (err.message?.includes('endpoint is not available') || err.message?.includes('Restart the backend server')) setServiceAvailable(false);
       try {
