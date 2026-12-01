@@ -63,6 +63,7 @@ import {
   filterInventoryByCategory,
   getAssignedColumnLabel,
   qtyManagedAvailable,
+  isQtyManagedInventoryRow,
   resolveInventoryCategory,
   getHardwareFields,
   getMobileTabletHardwareFields,
@@ -696,7 +697,10 @@ function QuantityActionModal({ actionTarget, onConfirm, onCancel }) {
   const isRemove = actionKey === "removed";
   const remarkMin = actionKey === "notWorking" ? 15 : actionKey === "removed" ? 20 : 10;
   const maxQty = Math.max(0, Number(row?.available ?? 0));
-  const [quantity, setQuantity] = useState(maxQty > 0 ? "1" : "0");
+  const maxQty = Math.max(
+    0,
+    Number(row?.available ?? row?.availableQuantity ?? qtyManagedAvailable(row) ?? 0),
+  );
   const [removedBy, setRemovedBy] = useState("");
   const [reason, setReason] = useState("");
   const [error, setError] = useState("");
@@ -2418,6 +2422,7 @@ function TotalAssetsPage({ category }) {
     void refreshKey;
     if (paged) return [];
     return getMappedInventory(category).filter((a) => Number(a.total) > 0);
+    return getMappedInventory(category);
   }, [category, refreshKey, paged]);
 
   const localCategoryCounts = useMemo(
@@ -2437,7 +2442,6 @@ function TotalAssetsPage({ category }) {
     void refreshKey;
     if (paged) return [];
     return getMappedInventory(category)
-      .filter((a) => Number(a.total) > 0)
       .filter((a) => inventoryCategoryMatches(a.category, categoryTypeFilter))
       .filter((a) => {
         if (
@@ -2627,8 +2631,7 @@ function OverviewPage({ category }) {
   const baseAssets = useMemo(() => {
     void refreshKey;
     if (paged) return [];
-    return getMappedInventory(category).filter((a) => Number(a.total) > 0);
-  }, [category, refreshKey, paged]);
+    return getMappedInventory(category);
 
   const localCategoryCounts = useMemo(
     () => buildCategoryQtyCounts(baseAssets),

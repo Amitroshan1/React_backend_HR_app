@@ -102,12 +102,26 @@ export function isQtyManagedItemCategory(category) {
   );
 }
 
+/** Matches backend qty lines: accessories/consumables/stock, plus Fixed/Infra hardware bulk (not equipment). */
+export function isQtyManagedInventoryRow(item) {
+  const cat = String(item?.category || "").trim().toLowerCase();
+  if (cat === "equipment" || cat === "vehicle" || cat === "software") return false;
+  if (isQtyManagedItemCategory(cat)) return true;
+  const inv = canonicalizeInventoryCategory(
+    item?.inventoryCategory || item?.inventory_category,
+  );
+  if (inv === "Fixed Assets" || inv === "Infrastructure Assets") {
+    return cat === "hardware" || cat === "stock" || cat === "";
+  }
+  return false;
+}
+
 /** Available qty for accessories/consumables when the stored available column was wiped. */
 export function qtyManagedAvailable(item) {
-  if (!isQtyManagedItemCategory(item?.category)) {
+  if (!isQtyManagedItemCategory(item?.category) && !isQtyManagedInventoryRow(item)) {
     return Number(item?.availableQuantity ?? item?.available ?? 0);
   }
-  const assigned = Number(item?.assignedQuantity ?? 0);
+  const assigned = Number(item?.assignedQuantity ?? item?.assigned ?? 0);
   const notWorking = Number(item?.notWorkingQuantity ?? 0);
   const repair = Number(item?.repairQuantity ?? 0);
   const total = Number(item?.totalQuantity ?? item?.total ?? 0);

@@ -1728,6 +1728,50 @@ NOC_APPLICATION_TYPES = {
 }
 
 
+def _ensure_noc_application_request_schema():
+    """Create the NOC table and add later columns if startup ensure was skipped."""
+    from sqlalchemy import inspect, text
+
+    NocApplicationRequest.__table__.create(bind=db.engine, checkfirst=True)
+    try:
+        columns = {
+            column["name"]
+            for column in inspect(db.engine).get_columns(NocApplicationRequest.__tablename__)
+        }
+    except Exception:
+        return
+    statements = []
+    if "hr_remarks" not in columns:
+        statements.append("ALTER TABLE noc_application_requests ADD COLUMN hr_remarks TEXT")
+    if "hr_document_path" not in columns:
+        statements.append(
+            "ALTER TABLE noc_application_requests ADD COLUMN hr_document_path VARCHAR(500)"
+        )
+    if not statements:
+        return
+    with db.engine.begin() as connection:
+        for statement in statements:
+            connection.execute(text(statement))
+
+
+def _serialize_noc_department_line(department_row):
+    try:
+        resignation = getattr(department_row, "resignation", None)
+    except Exception:
+        resignation = None
+    file_path = getattr(department_row, "file_path", None)
+    key = (getattr(department_row, "department_key", None) or "").upper()
+    return {
+        "id": department_row.id,
+        "department_key": key,
+        "department_label": _NOC_KEY_LABELS.get(key, key or "Department"),
+        "status": _effective_noc_row_status(department_row, resignation),
+        "requested_at": isoformat_api(department_row.requested_at) if getattr(department_row, "requested_at", None) else None,
+        "filename": os.path.basename(file_path) if file_path else None,
+        "download_url": f"/api/leave/noc-department-requests/{department_row.id}/download" if file_path else None,
+    }
+
+
 def _serialize_noc_application(row, department_rows=None, final_noc=None):
     department_rows = list(department_rows or [])
     if department_rows and not hasattr(department_rows[0], "department_key"):
@@ -1738,6 +1782,15 @@ def _serialize_noc_application(row, department_rows=None, final_noc=None):
         department_keys = [(department_row.department_key or "").upper() for department_row in department_rows]
     if not department_keys and row.request_type != "exit_no_dues":
         department_keys = ["HR"]
+    document_lines = []
+    for department_row in department_rows:
+        try:
+            document_lines.append(_serialize_noc_department_line(department_row))
+        except Exception:
+            current_app.logger.exception(
+                "Skipped a department NOC line while listing application %s", getattr(row, "id", None)
+            )
+    document_path = getattr(row, "hr_document_path", None)
     return {
         "id": row.id,
         "request_type": row.request_type,
@@ -1747,30 +1800,66 @@ def _serialize_noc_application(row, department_rows=None, final_noc=None):
         "status": row.status,
         "hr_remarks": getattr(row, "hr_remarks", None) or "",
         "hr_document": ({
-            "filename": os.path.basename(row.hr_document_path),
+            "filename": os.path.basename(document_path),
             "download_url": f"/api/leave/noc-applications/{row.id}/document",
-        } if getattr(row, "hr_document_path", None)
+        } if document_path
         and (row.request_type == "exit_no_dues" or (row.status or "").strip().lower() == "approved")
         else None),
         "created_at": isoformat_api(row.created_at) if row.created_at else None,
         "separation_id": row.separation_id,
         "department_keys": department_keys,
         "department_labels": [_NOC_KEY_LABELS.get(key, key) for key in department_keys],
-        "department_requests": [{
-            "id": department_row.id,
-            "department_key": (department_row.department_key or "").upper(),
-            "department_label": _NOC_KEY_LABELS.get(
-                (department_row.department_key or "").upper(),
-                department_row.department_key or "Department",
-            ),
-            "status": _effective_noc_row_status(department_row, department_row.resignation),
-            "requested_at": isoformat_api(department_row.requested_at) if department_row.requested_at else None,
-            "filename": os.path.basename(department_row.file_path) if department_row.file_path else None,
-            "download_url": f"/api/leave/noc-department-requests/{department_row.id}/download"
-                if department_row.file_path else None,
-        } for department_row in department_rows],
+        "department_requests": document_lines,
         "final_noc": final_noc,
     }
+
+
+def _safe_serialize_noc_application(row, department_rows=None, final_noc=None):
+    try:
+        return _serialize_noc_application(row, department_rows, final_noc)
+    except Exception:
+        current_app.logger.exception("Skipped NOC application %s while listing", getattr(row, "id", None))
+        return {
+            "id": getattr(row, "id", None),
+            "request_type": getattr(row, "request_type", None),
+            "request_label": NOC_APPLICATION_TYPES.get(getattr(row, "request_type", None), getattr(row, "request_type", None)),
+            "other_reason": getattr(row, "other_reason", None),
+            "details": getattr(row, "details", None) or "",
+            "status": getattr(row, "status", None) or "Pending",
+            "hr_remarks": "",
+            "hr_document": None,
+            "created_at": isoformat_api(getattr(row, "created_at", None)),
+            "separation_id": getattr(row, "separation_id", None),
+            "department_keys": [],
+            "department_labels": [],
+            "department_requests": [],
+            "final_noc": final_noc,
+        }
+
+
+def _employee_noc_shell(admin, active_separation, request_payloads, history_error=None):
+    payload = {
+        "success": True,
+        "today": date.today().isoformat(),
+        "employee": {
+            "name": (admin.first_name or admin.user_name or "").strip(),
+            "email": admin.email or "",
+            "employee_id": admin.emp_id or "",
+            "circle": admin.circle or "",
+        },
+        "separation": ({
+            "id": active_separation.id,
+            "date": active_separation.resignation_date.isoformat() if active_separation.resignation_date else None,
+            "reason": active_separation.reason or "",
+            "status": active_separation.status or "Pending",
+        } if active_separation else None),
+        "requests": request_payloads,
+        "request_types": NOC_APPLICATION_TYPES,
+    }
+    if history_error:
+        payload["history_error"] = history_error
+        payload["message"] = history_error
+    return payload
 
 
 def _noc_application_department_admins(admin, department_key):
@@ -1838,13 +1927,14 @@ def employee_noc_applications():
     # Ensure this additive feature works even where startup schema checks ran
     # before the new model was deployed or were skipped by the host.
     try:
-        NocApplicationRequest.__table__.create(bind=db.engine, checkfirst=True)
+        _ensure_noc_application_request_schema()
     except Exception:
         current_app.logger.exception("NOC application table is unavailable")
-        return jsonify({
-            "success": False,
-            "message": "NOC requests are temporarily unavailable because their storage is not ready.",
-        }), 503
+        if request.method == "POST":
+            return jsonify({
+                "success": False,
+                "message": "NOC requests are temporarily unavailable because their storage is not ready. Please try again, or contact HR.",
+            }), 503
 
     latest_separation = (
         Resignation.query.filter_by(admin_id=admin.id)
@@ -1858,109 +1948,102 @@ def employee_noc_applications():
     )
 
     if request.method == "GET":
-        rows = (
-            NocApplicationRequest.query.filter_by(admin_id=admin.id)
-            .order_by(NocApplicationRequest.created_at.desc(), NocApplicationRequest.id.desc())
-            .all()
-        )
-        final_noc_upload = Noc_Upload.query.filter_by(admin_id=admin.id).order_by(Noc_Upload.id.desc()).first()
-        department_rows = NocDepartmentRequest.query.filter_by(
-            admin_id=admin.id,
-        ).order_by(NocDepartmentRequest.requested_at.desc(), NocDepartmentRequest.id.desc()).all()
-        department_rows_by_separation = {}
-        for department_row in department_rows:
-            department_rows_by_separation.setdefault(department_row.resignation_id, []).append(department_row)
-        latest_exit_request_by_separation = {}
-        latest_exit_request_id = None
-        for request_row in rows:
-            if request_row.request_type == "exit_no_dues":
-                latest_exit_request_id = latest_exit_request_id or request_row.id
-                if request_row.separation_id:
-                    latest_exit_request_by_separation.setdefault(request_row.separation_id, request_row.id)
-        final_noc_target_id = latest_exit_request_id or (rows[0].id if rows else None)
-
-        final_noc = ({
-            "filename": os.path.basename(final_noc_upload.file_path),
-            "download_url": "/api/leave/noc-document",
-        } if final_noc_upload and final_noc_upload.file_path else None)
+        history_error = None
         request_payloads = []
-        for request_row in rows:
-            is_latest_for_separation = (
-                request_row.request_type == "exit_no_dues"
-                and latest_exit_request_by_separation.get(request_row.separation_id) == request_row.id
+        try:
+            rows = (
+                NocApplicationRequest.query.filter_by(admin_id=admin.id)
+                .order_by(NocApplicationRequest.created_at.desc(), NocApplicationRequest.id.desc())
+                .all()
             )
-            request_payloads.append(_serialize_noc_application(
-                request_row,
-                department_rows_by_separation.get(request_row.separation_id, []) if is_latest_for_separation else [],
-                final_noc if request_row.id == final_noc_target_id else None,
-            ))
+            final_noc_upload = Noc_Upload.query.filter_by(admin_id=admin.id).order_by(Noc_Upload.id.desc()).first()
+            department_rows = NocDepartmentRequest.query.filter_by(
+                admin_id=admin.id,
+            ).order_by(NocDepartmentRequest.requested_at.desc(), NocDepartmentRequest.id.desc()).all()
+            department_rows_by_separation = {}
+            for department_row in department_rows:
+                department_rows_by_separation.setdefault(department_row.resignation_id, []).append(department_row)
+            latest_exit_request_by_separation = {}
+            latest_exit_request_id = None
+            for request_row in rows:
+                if request_row.request_type == "exit_no_dues":
+                    latest_exit_request_id = latest_exit_request_id or request_row.id
+                    if request_row.separation_id:
+                        latest_exit_request_by_separation.setdefault(request_row.separation_id, request_row.id)
+            final_noc_target_id = latest_exit_request_id or (rows[0].id if rows else None)
 
-        represented_separations = {
-            request_row.separation_id
-            for request_row in rows
-            if request_row.request_type == "exit_no_dues" and request_row.separation_id
-        }
-        legacy_noc_separations = [
-            separation_id for separation_id in department_rows_by_separation
-            if separation_id not in represented_separations
-        ]
-        legacy_final_noc_separation = (
-            legacy_noc_separations[0] if legacy_noc_separations and final_noc_target_id is None else None
-        )
-        for separation_id in legacy_noc_separations:
-            clearance_rows = department_rows_by_separation[separation_id]
-            resignation = clearance_rows[0].resignation
-            request_payloads.append({
-                "id": f"legacy-separation-{separation_id}",
-                "request_type": "exit_no_dues",
-                "request_label": NOC_APPLICATION_TYPES["exit_no_dues"],
-                "other_reason": None,
-                "details": (resignation.reason or "Department no-dues clearance request") if resignation else "Department no-dues clearance request",
-                "hr_remarks": (getattr(resignation, "hr_remarks", None) or "") if resignation else "",
-                "status": "Pending",
-                "created_at": isoformat_api(clearance_rows[0].requested_at) if clearance_rows[0].requested_at else None,
-                "separation_id": separation_id,
-                "department_keys": [(clearance.department_key or "").upper() for clearance in clearance_rows],
-                "department_labels": [
-                    _NOC_KEY_LABELS.get((clearance.department_key or "").upper(), clearance.department_key or "Department")
-                    for clearance in clearance_rows
-                ],
-                "department_requests": [{
-                    "id": clearance.id,
-                    "department_key": (clearance.department_key or "").upper(),
-                    "department_label": _NOC_KEY_LABELS.get(
-                        (clearance.department_key or "").upper(), clearance.department_key or "Department"
-                    ),
-                    "status": _effective_noc_row_status(clearance, clearance.resignation),
-                    "requested_at": isoformat_api(clearance.requested_at) if clearance.requested_at else None,
-                    "filename": os.path.basename(clearance.file_path) if clearance.file_path else None,
-                    "download_url": f"/api/leave/noc-department-requests/{clearance.id}/download"
-                        if clearance.file_path else None,
-                } for clearance in clearance_rows],
-                "final_noc": final_noc if separation_id == legacy_final_noc_separation else None,
-            })
-        request_payloads.sort(
-            key=lambda item: (item.get("created_at") or "", str(item.get("id") or "")),
-            reverse=True,
-        )
-        return jsonify({
-            "success": True,
-            "today": date.today().isoformat(),
-            "employee": {
-                "name": (admin.first_name or admin.user_name or "").strip(),
-                "email": admin.email or "",
-                "employee_id": admin.emp_id or "",
-                "circle": admin.circle or "",
-            },
-            "separation": ({
-                "id": active_separation.id,
-                "date": active_separation.resignation_date.isoformat() if active_separation.resignation_date else None,
-                "reason": active_separation.reason or "",
-                "status": active_separation.status or "Pending",
-            } if active_separation else None),
-            "requests": request_payloads,
-            "request_types": NOC_APPLICATION_TYPES,
-        }), 200
+            final_noc = ({
+                "filename": os.path.basename(final_noc_upload.file_path),
+                "download_url": "/api/leave/noc-document",
+            } if final_noc_upload and final_noc_upload.file_path else None)
+            for request_row in rows:
+                is_latest_for_separation = (
+                    request_row.request_type == "exit_no_dues"
+                    and latest_exit_request_by_separation.get(request_row.separation_id) == request_row.id
+                )
+                request_payloads.append(_safe_serialize_noc_application(
+                    request_row,
+                    department_rows_by_separation.get(request_row.separation_id, []) if is_latest_for_separation else [],
+                    final_noc if request_row.id == final_noc_target_id else None,
+                ))
+
+            represented_separations = {
+                request_row.separation_id
+                for request_row in rows
+                if request_row.request_type == "exit_no_dues" and request_row.separation_id
+            }
+            legacy_noc_separations = [
+                separation_id for separation_id in department_rows_by_separation
+                if separation_id not in represented_separations
+            ]
+            legacy_final_noc_separation = (
+                legacy_noc_separations[0] if legacy_noc_separations and final_noc_target_id is None else None
+            )
+            for separation_id in legacy_noc_separations:
+                try:
+                    clearance_rows = department_rows_by_separation[separation_id]
+                    try:
+                        resignation = clearance_rows[0].resignation
+                    except Exception:
+                        resignation = None
+                    request_payloads.append({
+                        "id": f"legacy-separation-{separation_id}",
+                        "request_type": "exit_no_dues",
+                        "request_label": NOC_APPLICATION_TYPES["exit_no_dues"],
+                        "other_reason": None,
+                        "details": (resignation.reason or "Department no-dues clearance request") if resignation else "Department no-dues clearance request",
+                        "hr_remarks": (getattr(resignation, "hr_remarks", None) or "") if resignation else "",
+                        "status": "Pending",
+                        "created_at": isoformat_api(clearance_rows[0].requested_at) if clearance_rows[0].requested_at else None,
+                        "separation_id": separation_id,
+                        "department_keys": [(clearance.department_key or "").upper() for clearance in clearance_rows],
+                        "department_labels": [
+                            _NOC_KEY_LABELS.get((clearance.department_key or "").upper(), clearance.department_key or "Department")
+                            for clearance in clearance_rows
+                        ],
+                        "department_requests": [
+                            line for clearance in clearance_rows
+                            for line in [_serialize_noc_department_line(clearance)]
+                        ],
+                        "final_noc": final_noc if separation_id == legacy_final_noc_separation else None,
+                    })
+                except Exception:
+                    current_app.logger.exception(
+                        "Skipped legacy department NOC rows for separation %s", separation_id
+                    )
+            request_payloads.sort(
+                key=lambda item: (item.get("created_at") or "", str(item.get("id") or "")),
+                reverse=True,
+            )
+        except Exception:
+            db.session.rollback()
+            current_app.logger.exception("NOC application listing failed")
+            history_error = (
+                "We could not load previous NOC requests. You can still submit a new request. "
+                "If this continues, contact HR."
+            )
+            request_payloads = []
+        return jsonify(_employee_noc_shell(admin, active_separation, request_payloads, history_error)), 200
 
     data = request.get_json(silent=True) or {}
     request_type = str(data.get("request_type") or "").strip().lower()

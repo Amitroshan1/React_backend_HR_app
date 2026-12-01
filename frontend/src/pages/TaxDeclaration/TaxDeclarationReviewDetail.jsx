@@ -4,6 +4,7 @@ import { useRefreshOnNavigate } from "../../hooks/useRefreshOnNavigate";
 import { TaxDeclarationDetailBody } from "./TaxDeclarationDetailBody";
 import {
     authHeaders,
+    canAmendUnlockDeclaration,
     jsonAuthHeaders,
     parseApiResponse,
 } from "./taxDeclarationReviewUtils";
@@ -117,8 +118,12 @@ export function TaxDeclarationReviewDetail({ apiBase = "/api/accounts", declId, 
                 body: JSON.stringify({ comment: reviewComment.trim() }),
             });
             const { ok, data } = await parseApiResponse(res);
-            if (!ok || !data.success) throw new Error(data.message || "Amendment unlock failed");
-            notifySuccess(data.message || "Declaration unlocked for amendment.");
+            if (!ok || !data.success) {
+                throw new Error(
+                    data.message || "Unable to unlock this declaration for amendment. Check the reason and try again."
+                );
+            }
+            notifySuccess(data.message || "Declaration unlocked for amendment. The employee can edit and resubmit.");
             setTimeout(() => onBack?.(), 800);
         } catch (err) {
             notifyError(err.message || "Amendment unlock failed");
@@ -139,10 +144,7 @@ export function TaxDeclarationReviewDetail({ apiBase = "/api/accounts", declId, 
         caps.can_resubmit_final_proof ||
         caps.can_approve_final_proof ||
         caps.can_return_final_accounts;
-    const fps = (decl?.final_proof_status || "").toLowerCase();
-    const canAmendUnlock =
-        decl?.status === "approved" &&
-        ["", "draft", "rejected", "approved"].includes(fps);
+    const canAmendUnlock = Boolean(caps.can_amend_unlock) || canAmendUnlockDeclaration(decl);
     const amendPolicy = detail?.amendment_policy;
     const amendRemaining = amendPolicy?.remaining;
     const amendLimitReached =
@@ -312,11 +314,12 @@ export function TaxDeclarationReviewDetail({ apiBase = "/api/accounts", declId, 
         </div>
     ) : null;
 
-    const combinedFooter = (
+    const combinedFooter = canAmendUnlock ? (
+        amendFooter
+    ) : (
         <>
             {reviewFooter}
             {finalProofFooter}
-            {amendFooter}
         </>
     );
 
@@ -335,11 +338,14 @@ export function TaxDeclarationReviewDetail({ apiBase = "/api/accounts", declId, 
                         <FileText size={22} aria-hidden />
                     </div>
                     <div>
-                        <h1>Tax Declaration Detail</h1>
+                        <h1>{canAmendUnlock ? "Amend approved declaration" : "Tax Declaration Detail"}</h1>
                         <p>
                             {employee?.employee_name || "Employee"}
                             {employee?.employee_id ? ` (${employee.employee_id})` : ""}
                             {decl?.financial_year ? ` — FY ${decl.financial_year}` : ""}
+                            {canAmendUnlock
+                                ? ". Read-only. Enter a reason and unlock so the employee can amend and resubmit."
+                                : ""}
                         </p>
                     </div>
                 </div>

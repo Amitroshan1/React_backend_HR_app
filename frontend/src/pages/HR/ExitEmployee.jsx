@@ -112,11 +112,6 @@ const ExitEmployee = ({onBack}) => {
   const [checklistLoading, setChecklistLoading] = useState(false);
   const [offboardingPreview, setOffboardingPreview] = useState(null);
   const [leaveBalance, setLeaveBalance] = useState(null);
-  const [exitInterview, setExitInterview] = useState(null);
-  const [hrInterviewCompleted, setHrInterviewCompleted] = useState(false);
-  const [hrInterviewDate, setHrInterviewDate] = useState('');
-  const [hrInterviewNotes, setHrInterviewNotes] = useState('');
-  const [hrInterviewSaving, setHrInterviewSaving] = useState(false);
   const [forceOverride, setForceOverride] = useState(false);
   const [forceOverrideReason, setForceOverrideReason] = useState('');
   const [exitReason, setExitReason] = useState('');
@@ -236,11 +231,6 @@ const ExitEmployee = ({onBack}) => {
       if (res.ok && data.success) {
         setOffboardingPreview(data.offboarding || null);
         setLeaveBalance(data.leave_balance || null);
-        const ei = data.exit_interview || null;
-        setExitInterview(ei);
-        setHrInterviewCompleted(Boolean(ei?.hr_interview_completed));
-        setHrInterviewDate(ei?.hr_interview_date ? String(ei.hr_interview_date).slice(0, 10) : '');
-        setHrInterviewNotes(ei?.hr_notes || '');
         if (Array.isArray(data.exit_types) && data.exit_types.length) {
           setExitTypes(data.exit_types);
         }
@@ -250,12 +240,10 @@ const ExitEmployee = ({onBack}) => {
       } else {
         setOffboardingPreview(null);
         setLeaveBalance(null);
-        setExitInterview(null);
       }
     } catch {
       setOffboardingPreview(null);
       setLeaveBalance(null);
-      setExitInterview(null);
     } finally {
       setChecklistLoading(false);
     }
@@ -315,35 +303,6 @@ const ExitEmployee = ({onBack}) => {
     return true;
   }, [exitDate, exitReason, forceOverride, forceOverrideReason, offboardingPreview]);
 
-  const handleSaveHrInterview = async () => {
-    if (!selectedEmployee?.id) return;
-    setHrInterviewSaving(true);
-    try {
-      const res = await fetch(`${HR_API_BASE}/employees/${selectedEmployee.id}/exit-interview`, {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json', ...getAuthHeaders() },
-        body: JSON.stringify({
-          hr_interview_completed: hrInterviewCompleted,
-          hr_interview_date: hrInterviewDate || null,
-          hr_notes: hrInterviewNotes || null,
-        }),
-      });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok || !data.success) {
-        setError(data.message || 'Failed to save HR exit interview');
-        return;
-      }
-      setExitInterview(data.exit_interview || null);
-      if (selectedEmployee?.id) {
-        await fetchExitChecklist(selectedEmployee.id, exitType);
-      }
-    } catch {
-      setError('Network error while saving HR exit interview');
-    } finally {
-      setHrInterviewSaving(false);
-    }
-  };
-
   const handleConfirmExit = async () => {
     if (!selectedEmployee || submitting || !canSubmitExit) return;
 
@@ -390,7 +349,6 @@ const ExitEmployee = ({onBack}) => {
     setSelectedEmployee(null);
     setOffboardingPreview(null);
     setLeaveBalance(null);
-    setExitInterview(null);
 
     setTimeout(() => setShowSuccess(false), 5000);
   };
@@ -400,7 +358,6 @@ const ExitEmployee = ({onBack}) => {
     setSelectedEmployee(null);
     setOffboardingPreview(null);
     setLeaveBalance(null);
-    setExitInterview(null);
     setForceOverride(false);
     setForceOverrideReason('');
   };
@@ -574,7 +531,7 @@ const ExitEmployee = ({onBack}) => {
                     ? (offboardingPreview.can_exit
                       ? `${offboardingPreview.status_label}. No hard blockers.`
                       : `${offboardingPreview.status_label}. ${offboardingPreview.hard_blocker_count} hard blocker(s).`)
-                    : 'Review the checklist, then send this to Admin.'}
+                    : 'Fill the leaving reason, then send this to Admin for approval.'}
                 </p>
               </div>
               <button type="button" className="obx-btn" onClick={handleCancelExit} aria-label="Close"><X size={16} /></button>
@@ -584,7 +541,9 @@ const ExitEmployee = ({onBack}) => {
                 <h3>Checklist</h3>
                 {checklistLoading ? <p className="obx-muted">Loading checklist…</p> : (
                   <ul className="obx-check">
-                    {(offboardingPreview?.checklist || []).map((item) => (
+                    {(offboardingPreview?.checklist || [])
+                      .filter((item) => item.key !== 'exit_interview_hr' && item.key !== 'exit_interview_employee')
+                      .map((item) => (
                       <li key={item.key} className={item.passed ? '' : 'is-failed'}>
                         <span>{item.label}</span>
                         <span className={`obx-pill ${item.passed ? 'obx-pill--ok' : item.severity === 'hard' ? 'obx-pill--bad' : 'obx-pill--warn'}`}>{item.severity}</span>
@@ -602,29 +561,6 @@ const ExitEmployee = ({onBack}) => {
                     </div>
                   </>
                 ) : null}
-                <h3>HR interview</h3>
-                {exitInterview?.submitted_at ? (
-                  <p className="obx-muted">
-                    Employee feedback received
-                    {exitInterview.overall_rating ? ` · ${exitInterview.overall_rating}/5` : ''}
-                    {exitInterview.would_recommend ? ' · Would recommend' : ''}
-                  </p>
-                ) : null}
-                <label className="obx-check-row">
-                  <input type="checkbox" checked={hrInterviewCompleted} onChange={(e) => setHrInterviewCompleted(e.target.checked)} />
-                  Interview complete
-                </label>
-                <div className="obx-span">
-                  <label htmlFor="hr-interview-date">Interview date</label>
-                  <input id="hr-interview-date" type="date" value={hrInterviewDate} onChange={(e) => setHrInterviewDate(e.target.value)} />
-                </div>
-                <div className="obx-span">
-                  <label htmlFor="hr-interview-notes">Notes</label>
-                  <textarea id="hr-interview-notes" rows={2} value={hrInterviewNotes} onChange={(e) => setHrInterviewNotes(e.target.value)} placeholder="Summary or follow-up" />
-                </div>
-                <button type="button" className="obx-btn" onClick={handleSaveHrInterview} disabled={hrInterviewSaving}>
-                  {hrInterviewSaving ? 'Saving…' : 'Save interview'}
-                </button>
               </aside>
               <div className="obx-sheet-main">
                 <div className="obx-form-grid">
@@ -647,8 +583,8 @@ const ExitEmployee = ({onBack}) => {
                     <input id="notice-shortfall" type="number" min="0" step="1" value={noticeShortfallDays} onChange={(e) => setNoticeShortfallDays(e.target.value)} />
                   </div>
                   <div className="obx-span">
-                    <label htmlFor="exit-reason">Reason</label>
-                    <textarea id="exit-reason" value={exitReason} onChange={(e) => setExitReason(e.target.value)} rows={4} placeholder="Why is this employee exiting?" required />
+                    <label htmlFor="exit-reason">Leaving reason (required)</label>
+                    <textarea id="exit-reason" value={exitReason} onChange={(e) => setExitReason(e.target.value)} rows={4} placeholder="Why is this person leaving? For example: other job, personal, performance, end of contract." required />
                   </div>
                   {offboardingPreview && !offboardingPreview.can_exit ? (
                     <div className="obx-span">
@@ -662,14 +598,17 @@ const ExitEmployee = ({onBack}) => {
                     </div>
                   ) : null}
                 </div>
-                <p className="obx-muted">This stays a request until an Admin approves it. Settlement starts after approval.</p>
+                <p className="obx-muted">This does not exit the employee yet. Admin must approve first. Settlement starts after approval.</p>
+                {!canSubmitExit && !(exitReason || '').trim() ? (
+                  <p className="obx-muted">Enter a leaving reason to enable Send for Admin approval.</p>
+                ) : null}
                 {error ? <p className="obx-alert" role="alert">{error}</p> : null}
               </div>
             </div>
             <div className="obx-sheet-foot">
               <button type="button" className="obx-btn" onClick={handleCancelExit}>Cancel</button>
               <button type="button" className="obx-btn obx-btn--primary" onClick={handleConfirmExit} disabled={submitting || !canSubmitExit}>
-                {submitting ? 'Sending…' : 'Send for approval'}
+                {submitting ? 'Sending…' : 'Send exit for Admin approval'}
               </button>
             </div>
           </div>

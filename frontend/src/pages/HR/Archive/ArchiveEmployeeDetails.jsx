@@ -258,7 +258,7 @@ const ArchiveEmployeeDetails = () => {
             </div>
 
             <div className="obx-card">
-              <h2>Exit interview</h2>
+              <h2>Employee leaving feedback</h2>
               {exitInterview?.submitted_at ? (
                 <>
                   <Facts items={[
@@ -268,8 +268,13 @@ const ArchiveEmployeeDetails = () => {
                   {exitInterview.feedback ? <p className="obx-quote">{exitInterview.feedback}</p> : null}
                 </>
               ) : (
-                <p className="obx-muted">No employee feedback submitted.</p>
+                <p className="obx-muted">The employee has not submitted leaving feedback (optional).</p>
               )}
+            </div>
+
+            <div className="obx-card">
+              <h2>HR conversation notes</h2>
+              <p className="obx-muted">HR’s own notes after speaking with the person who left — not the employee’s form.</p>
               <form className="obx-form" onSubmit={(event) => { event.preventDefault(); saveHrInterview(); }}>
                 <label className="obx-check-row">
                   <input
@@ -277,10 +282,10 @@ const ArchiveEmployeeDetails = () => {
                     checked={hrForm.hr_interview_completed}
                     onChange={(e) => setHrForm((f) => ({ ...f, hr_interview_completed: e.target.checked }))}
                   />
-                  HR interview completed
+                  Conversation notes complete
                 </label>
                 <div className="obx-span">
-                  <label htmlFor="detail-interview-date">Interview date</label>
+                  <label htmlFor="detail-interview-date">Conversation date</label>
                   <input
                     id="detail-interview-date"
                     type="date"
@@ -289,16 +294,17 @@ const ArchiveEmployeeDetails = () => {
                   />
                 </div>
                 <div className="obx-span">
-                  <label htmlFor="detail-interview-notes">HR notes</label>
+                  <label htmlFor="detail-interview-notes">Notes</label>
                   <textarea
                     id="detail-interview-notes"
                     rows={3}
                     value={hrForm.hr_notes}
                     onChange={(e) => setHrForm((f) => ({ ...f, hr_notes: e.target.value }))}
+                    placeholder="Summary of the HR conversation"
                   />
                 </div>
                 <button type="submit" className="obx-btn obx-btn--primary" disabled={hrInterviewSaving}>
-                  {hrInterviewSaving ? 'Saving…' : 'Save HR interview'}
+                  {hrInterviewSaving ? 'Saving…' : 'Save conversation notes'}
                 </button>
               </form>
             </div>
@@ -328,7 +334,7 @@ const ArchiveEmployeeDetails = () => {
               <Facts items={[
                 { label: 'Exit date', value: exitInfo.exit_date },
                 { label: 'Exit type', value: exitInfo.exit_type },
-                { label: 'Reason', value: exitInfo.exit_reason, wide: true },
+                { label: 'Leaving reason', value: exitInfo.exit_reason, wide: true },
               ]} />
               {exitHistory.length > 0 ? (
                 <ul className="obx-history">

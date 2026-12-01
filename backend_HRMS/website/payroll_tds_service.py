@@ -226,8 +226,8 @@ def resolved_tds_inputs_for_payroll(
     profile: dict | None = None,
 ) -> dict:
     """
-    Payroll uses approved or submitted declarations only.
-    Draft/rejected/missing → profile regime, zero investment deductions.
+    Payroll uses approved declarations only.
+    Draft/submitted/unlocked/rejected/missing → profile regime, zero investment deductions.
     """
     profile = profile or {}
     inputs = {
@@ -251,11 +251,7 @@ def resolved_tds_inputs_for_payroll(
         "found": False,
         "status": None,
         "declaration_id": None,
-        "label": (
-            "No approved tax declaration for payroll TDS."
-            if tds_cfg.payroll_tds_approved_only()
-            else "No approved/submitted tax declaration for payroll TDS."
-        ),
+        "label": "No approved tax declaration for payroll TDS.",
         "payroll_ready": False,
         "tds_basis": None,
         "submitted_at": None,

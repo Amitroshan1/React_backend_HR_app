@@ -36,7 +36,7 @@ import {
   getMobileTabletHardwareFields,
   getUnitBrandModelDisplay,
   isMobileTabletHwType,
-  isQtyManagedItemCategory,
+  isQtyManagedInventoryRow,
   isValidInventoryCategory,
   isVehicleInventoryCategory,
   qtyManagedAvailable,
@@ -135,6 +135,8 @@ export default function AssetDetailPage() {
   const [form, setForm] = useState(blankForm());
   const [tab, setTab] = useState("details");
   const [reviewsOpen, setReviewsOpen] = useState(false);
+  const [qtyAction, setQtyAction] = useState(null);
+  const [qtyBusy, setQtyBusy] = useState(false);
   const [draftPhotos, setDraftPhotos] = useState([]);
   const [photoDirty, setPhotoDirty] = useState(false);
   const [uploadingPhotos, setUploadingPhotos] = useState(false);
@@ -209,7 +211,7 @@ export default function AssetDetailPage() {
     item?.inventoryCategory || catHint || "",
   );
   const stockMode = String(item?.category || "").toLowerCase() === "stock";
-  const qtyManaged = stockMode || isQtyManagedItemCategory(item?.category);
+  const qtyManaged = isQtyManagedInventoryRow(item);
   const software = String(item?.category || "").toLowerCase() === "software";
   const mobile = isMobileTabletHwType(item?.hwType);
   const hwFields = mobile
@@ -343,62 +345,12 @@ export default function AssetDetailPage() {
     const availableQty = qtyManaged
       ? qtyManagedAvailable(item)
       : Number(item.availableQuantity ?? item.available ?? 0);
-    if (qtyManaged && !unit?.id) {
+    if (qtyManaged) {
       if (availableQty < 1) {
         toast.error("No available quantity left for this action.");
         return;
       }
-      if (actionKey === "removed") {
-        const remarkResult = await requestRemark("RETIRE", {
-          force: true,
-          assetLabel: item.name,
-          subtitle: "Remove / retire from inventory",
-          defaultReasonCode: "PERMANENT_DELETE",
-          defaultConditionGrade: "Fail",
-        });
-        if (remarkResult === null) return;
-        try {
-          const res = await updateInventoryQuantityStatusAPI(item.id, {
-            action: "removed",
-            quantity: 1,
-            ...remarkPayload(remarkResult),
-          });
-          await syncITDataFromAPI();
-          await syncDeletedLogsFromAPI().catch(() => {});
-          await syncRemovedITFromAPI({ quiet: true }).catch(() => {});
-          notifyInventoryChange();
-          toast.success(res?.message || "Moved to Dead Assets.");
-          navigate(deadAssetsPath(inventoryCategory));
-        } catch (err) {
-          toastITApiFailure(err, "Could not remove this asset.");
-        }
-        return;
-      }
-      const remarkResult = await requestRemark(actionCodeForStatusChange(actionKey, "available"), {
-        force: true,
-        assetLabel: item.name,
-        subtitle: actionKey === "repair" ? "Mark as In Repair" : "Mark as Not Working",
-      });
-      if (remarkResult === null) return;
-      try {
-        const res = await updateInventoryQuantityStatusAPI(item.id, {
-          action: actionKey === "repair" ? "repair" : "notWorking",
-          quantity: 1,
-          ...remarkPayload(remarkResult),
-        });
-        const saved = res?.item ? toLocalInventory(res.item) : null;
-        if (saved) setItem(saved);
-        await syncITDataFromAPI();
-        notifyInventoryChange();
-        toast.success(actionKey === "repair" ? "Sent to Repair." : "Marked Not Working.");
-        await load();
-      } catch (err) {
-        toastITApiFailure(err, "Could not update this asset.");
-      }
-      return;
-    }
-    if (!unit?.id) {
-      toast.error("No unit is available for this action.");
+      setQtyAction({ actionKey, availableQty });
       return;
     }
     if (actionKey === "removed") {
@@ -449,6 +401,48 @@ export default function AssetDetailPage() {
     return (
       <div className="adp-page">
         <p className="adp-muted">Loading asset…</p>
+  const confirmQtyAction = async (qty, meta) => {
+    if (!item?.id || !qtyAction || qtyBusy) return;
+    const actionKey = qtyAction.actionKey;
+    const apiAction = actionKey === "repair" ? "repair" : actionKey === "removed" ? "removed" : "notWorking";
+    setQtyBusy(true);
+    try {
+      const remark = String(meta?.remark || meta?.reason || "").trim();
+      const removedNote = meta?.removedBy ? `Removed by ${meta.removedBy}. ` : "";
+      const res = await updateInventoryQuantityStatusAPI(item.id, {
+        action: apiAction,
+        quantity: qty,
+        remark: `${removedNote}${remark}`.trim(),
+        notes: remark,
+        reason: remark,
+      });
+      await syncITDataFromAPI();
+      notifyInventoryChange();
+      if (actionKey === "removed") {
+        await syncDeletedLogsFromAPI().catch(() => {});
+        await syncRemovedITFromAPI({ quiet: true }).catch(() => {});
+        toast.success(res?.message || `${qty} moved to Dead Assets.`);
+        setQtyAction(null);
+        navigate(deadAssetsPath(inventoryCategory));
+        return;
+      }
+      const saved = res?.item ? toLocalInventory(res.item) : null;
+      if (saved) setItem(saved);
+      toast.success(
+        actionKey === "repair" ? `${qty} sent to Repair.` : `${qty} marked Not Working.`,
+      );
+      setQtyAction(null);
+      await load();
+    } catch (err) {
+      toastITApiFailure(
+        err,
+        actionKey === "removed" ? "Could not remove this asset." : "Could not update this asset.",
+      );
+    } finally {
+      setQtyBusy(false);
+    }
+  };
+
       </div>
     );
   }
@@ -714,13 +708,13 @@ export default function AssetDetailPage() {
             return (
             <button
               key={opt.key}
+            const noQty = qtyManaged && qtyManagedAvailable(item) < 1;
+            return (
+            <button
+              key={opt.key}
               type="button"
               className={`adp-action ${opt.className}`}
-              disabled={noQty}
-              title={noQty ? "No available quantity left for this action." : opt.label}
-              onClick={() => handleStatus(opt.key)}
-            >
-              {opt.label}
+              disabled={noQty || qtyBusy}
             </button>
             );
           })}
@@ -737,6 +731,132 @@ export default function AssetDetailPage() {
   );
 }
 
+
+      {qtyAction ? (
+        <DetailQuantityModal
+          itemName={item.name}
+          actionKey={qtyAction.actionKey}
+          maxQty={qtyAction.availableQty}
+          busy={qtyBusy}
+          onConfirm={confirmQtyAction}
+          onCancel={() => { if (!qtyBusy) setQtyAction(null); }}
+        />
+      ) : null}
+    </div>
+  );
+}
+
+function DetailQuantityModal({ itemName, actionKey, maxQty, busy, onConfirm, onCancel }) {
+  const actionLabel = actionKey === "notWorking"
+    ? "Not Working"
+    : actionKey === "removed"
+      ? "Remove"
+      : "Repair";
+  const isRemove = actionKey === "removed";
+  const remarkMin = actionKey === "notWorking" ? 15 : isRemove ? 20 : 10;
+  const [quantity, setQuantity] = useState(maxQty > 0 ? "1" : "0");
+  const [removedBy, setRemovedBy] = useState("");
+  const [reason, setReason] = useState("");
+  const [error, setError] = useState("");
+  const [fieldErrors, setFieldErrors] = useState({});
+
+  const submit = () => {
+    if (busy) return;
+    const qty = Number.parseInt(quantity, 10);
+    const nextErrors = {};
+    if (!Number.isFinite(qty) || qty < 1) {
+      setError("Enter a valid quantity (minimum 1).");
+      return;
+    }
+    if (qty > maxQty) {
+      setError(`Quantity cannot exceed available count (${maxQty}).`);
+      return;
+    }
+    if (!reason.trim()) nextErrors.reason = "Remarks required";
+    else if (reason.trim().length < remarkMin) {
+      nextErrors.reason = `Min ${remarkMin} characters`;
+    }
+    if (isRemove && !removedBy.trim()) nextErrors.removedBy = "Required";
+    if (Object.keys(nextErrors).length) {
+      setFieldErrors(nextErrors);
+      setError("");
+      return;
+    }
+    onConfirm(qty, { removedBy: removedBy.trim(), remark: reason.trim(), reason: reason.trim() });
+  };
+
+  return (
+    <div className="inv-modal-backdrop" onClick={onCancel}>
+      <div className="inv-modal-box" onClick={(e) => e.stopPropagation()}>
+        <div className="inv-modal-hero">
+          <p className="inv-modal-hero-label">Quantity</p>
+          <h2 className="inv-modal-hero-title">{actionLabel}</h2>
+          <p className="inv-modal-hero-sub">{itemName || "Asset"}</p>
+        </div>
+        <div className="inv-modal-body">
+          <p className="inv-modal-hint">
+            How many items should be marked <strong>{actionLabel}</strong>? They will move with this quantity.
+          </p>
+          <div className="inv-modal-field">
+            <label className="inv-modal-label">
+              Quantity <span className="req">*</span>
+            </label>
+            <input
+              className={`inv-modal-input${error ? " err" : ""}`}
+              type="number"
+              min={1}
+              max={maxQty}
+              value={quantity}
+              disabled={busy}
+              onChange={(e) => {
+                setQuantity(e.target.value);
+                setError("");
+              }}
+              placeholder={`1 to ${maxQty}`}
+            />
+            <span className="inv-modal-hint-sub">Available: {maxQty}</span>
+            {error ? <span className="inv-modal-err">{error}</span> : null}
+          </div>
+          {isRemove ? (
+            <div className="inv-modal-field">
+              <label className="inv-modal-label">
+                Removed by <span className="req">*</span>
+              </label>
+              <input
+                className={`inv-modal-input${fieldErrors.removedBy ? " err" : ""}`}
+                value={removedBy}
+                disabled={busy}
+                onChange={(e) => setRemovedBy(e.target.value)}
+                placeholder="Your name"
+              />
+              {fieldErrors.removedBy ? <span className="inv-modal-err">{fieldErrors.removedBy}</span> : null}
+            </div>
+          ) : null}
+          <div className="inv-modal-field">
+            <label className="inv-modal-label">
+              Remarks <span className="req">*</span>
+            </label>
+            <textarea
+              className={`inv-modal-textarea${fieldErrors.reason ? " err" : ""}`}
+              value={reason}
+              disabled={busy}
+              onChange={(e) => setReason(e.target.value)}
+              placeholder={isRemove ? "Why are these items being removed?" : `Why mark as ${actionLabel}?`}
+              rows={3}
+            />
+            <span className="inv-modal-hint-sub">{reason.trim().length}/{remarkMin} min</span>
+            {fieldErrors.reason ? <span className="inv-modal-err">{fieldErrors.reason}</span> : null}
+          </div>
+          <div className="inv-modal-actions">
+            <button type="button" className="inv-modal-btn-confirm" onClick={submit} disabled={busy}>
+              {busy ? "Saving…" : "Confirm"}
+            </button>
+            <button type="button" className="inv-modal-btn-cancel" onClick={onCancel} disabled={busy}>
+              Cancel
+            </button>
+          </div>
+        </div>
+      </div>
 function FieldGrid({ editing, form, setField, rows }) {
   return (
     <div className="adp-fields">

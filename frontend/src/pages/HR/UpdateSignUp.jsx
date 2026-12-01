@@ -4,6 +4,7 @@ import { useRefreshOnNavigate } from '../../hooks/useRefreshOnNavigate';
 import './UpdateSignUp.css';
 import { getAccessToken } from "../../utils/authSession";
 import { notifyWarning } from "../../utils/notify";
+import { fetchWithTimeout } from "../../utils/networkStatus";
 
 const API_BASE = '/api/HumanResource';
 
@@ -27,8 +28,11 @@ export const UpdateSignUp = ({
   const [employees, setEmployees] = useState(() => persistedSearch?.employees ?? []);
   const [searchLoading, setSearchLoading] = useState(false);
   const [searchError, setSearchError] = useState('');
-  const [emptyMessage, setEmptyMessage] = useState('');
-  const [hasSearched, setHasSearched] = useState(() => Boolean(persistedSearch?.employees));
+  const [emptyMessage, setEmptyMessage] = useState(() => persistedSearch?.emptyMessage || '');
+  const [hasSearched, setHasSearched] = useState(() => (
+    Boolean(persistedSearch?.emptyMessage)
+    || Array.isArray(persistedSearch?.employees)
+  ));
   const [detailLoadingEmail, setDetailLoadingEmail] = useState(null); // email of row being loaded
   const [detailError, setDetailError] = useState('');
 
@@ -37,44 +41,66 @@ export const UpdateSignUp = ({
     return token ? { Authorization: `Bearer ${token}` } : {};
   }, []);
 
+  const noEmployeeMessage = (empType, circle, apiMessage) => {
+    const fromApi = typeof apiMessage === "string" ? apiMessage.trim() : "";
+    if (fromApi) return fromApi;
+    return `No employee exists for ${empType} in ${circle}. Select a different department or circle and search again.`;
+  };
+
   const handleSearch = useCallback(async () => {
-    setSearchError('');
-    setEmptyMessage('');
+    if (!filters.emp_type || !filters.circle) {
+      setSearchError("Select both department and circle to search.");
+      return;
+    }
+    setSearchError("");
+    setEmptyMessage("");
     setSearchLoading(true);
     try {
       const params = new URLSearchParams({
         emp_type: filters.emp_type,
         circle: filters.circle,
       });
-      const res = await fetch(`${API_BASE}/employee/search?${params}`, {
+      const res = await fetchWithTimeout(`${API_BASE}/employee/search?${params}`, {
         headers: getAuthHeaders(),
-      });
-      const data = await res.json();
-      if (!res.ok) {
-        setSearchError(data.message || 'Search failed');
-        setEmployees([]);
-        return;
-      }
-      const list = data.employees || [];
+      }, 15000);
+      const data = await res.json().catch(() => ({}));
+      const list = Array.isArray(data.employees) ? data.employees : [];
       setEmployees(list);
       setHasSearched(true);
       hasSearchedRef.current = true;
-      if (list.length === 0) {
-        const emptyMsg =
-          data.message
-          || `No employee exists for ${filters.emp_type} in ${filters.circle}. Select a different department or circle and search again.`;
+
+      if (list.length > 0) {
+        if (onPersistSearch) {
+          onPersistSearch({
+            filters: { emp_type: filters.emp_type, circle: filters.circle },
+            employees: list,
+            emptyMessage: "",
+          });
+        }
+        return;
+      }
+
+      const emptyMsg = noEmployeeMessage(filters.emp_type, filters.circle, data.message);
+      if (res.status === 401 || res.status === 403) {
+        setSearchError(data.message || "Please log in again to search employees.");
+      } else if (res.status >= 500) {
+        setSearchError(data.message || "Search failed. Please try again.");
+      } else {
         setEmptyMessage(emptyMsg);
         notifyWarning(emptyMsg);
       }
       if (onPersistSearch) {
         onPersistSearch({
           filters: { emp_type: filters.emp_type, circle: filters.circle },
-          employees: list,
+          employees: [],
+          emptyMessage: emptyMsg,
         });
       }
-    } catch {
-      setSearchError('Network error. Please try again.');
+    } catch (err) {
       setEmployees([]);
+      setHasSearched(true);
+      hasSearchedRef.current = true;
+      setSearchError(err?.message || "Network error. Please try again.");
     } finally {
       setSearchLoading(false);
     }
@@ -92,6 +118,14 @@ export const UpdateSignUp = ({
       circle: prev.circle || circleOptions[0] || '',
     }));
   }, [empTypeOptions, circleOptions]);
+
+  React.useEffect(() => {
+    if (!filters.emp_type || !filters.circle) return undefined;
+    const timer = window.setTimeout(() => {
+      handleSearch();
+    }, 250);
+    return () => window.clearTimeout(timer);
+  }, [filters.emp_type, filters.circle, handleSearch]);
 
   const handleViewDetails = useCallback(async (emp) => {
     setDetailError('');
@@ -179,8 +213,15 @@ export const UpdateSignUp = ({
         </div>
 
         {(searchError || detailError) && (
-          <div style={{ padding: '12px', marginTop: '12px', background: '#fef2f2', color: '#b91c1c', borderRadius: '8px' }}>
+          <div className="update-signup-banner update-signup-banner--error" role="alert">
             {searchError || detailError}
+          </div>
+        )}
+
+        {hasSearched && employees.length === 0 && !searchLoading && !searchError && (
+          <div className="update-signup-banner update-signup-banner--empty" role="status">
+            {emptyMessage
+              || `No employee exists for ${filters.emp_type} in ${filters.circle}. Select a different department or circle and search again.`}
           </div>
         )}
 

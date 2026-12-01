@@ -16,9 +16,9 @@ class NewsFeed(db.Model):
     tenant_id = db.Column(db.Integer, nullable=True, default=_default_tenant_id, index=True)
     title = db.Column(db.String(255), nullable=False)
     content = db.Column(db.Text, nullable=False)
-    file_path = db.Column(db.String(255), nullable=True)
-    circle = db.Column(db.String(50), nullable=False)  
-    emp_type = db.Column(db.String(50), nullable=False) 
+    file_path = db.Column(db.String(500), nullable=True)
+    circle = db.Column(db.String(120), nullable=False)  
+    emp_type = db.Column(db.String(120), nullable=False) 
     created_at = db.Column(db.DateTime, default=datetime.now)
 
     def is_new(self):

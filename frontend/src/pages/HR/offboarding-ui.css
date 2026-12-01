@@ -921,11 +921,18 @@
 
 .obx-sheet-foot {
   display: flex;
+  flex-shrink: 0;
+  flex-wrap: wrap;
   justify-content: flex-end;
+  align-items: center;
   gap: 8px;
   padding: 12px 20px;
   border-top: 1px solid var(--obx-border);
   background: #fff;
+}
+
+.obx-sheet-foot .obx-btn--primary {
+  white-space: nowrap;
 }
 
 .obx-dialog {

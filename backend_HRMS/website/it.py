@@ -512,7 +512,12 @@ def _is_qty_managed_inventory(category, inventory_category=None):
         return True
     inv = _canonical_inv_cat(inventory_category)
     if inv in ("Fixed Assets", "Infrastructure Assets"):
-        return cat == "stock" or cat.startswith(("accessor", "consumable"))
+        if cat == "equipment":
+            return False
+        return cat == "stock" or cat.startswith(("accessor", "consumable")) or cat in (
+            "hardware",
+            "",
+        )
     return False
 
 
@@ -1638,7 +1643,9 @@ def inventory_quantity_status(item_id):
     if not item:
         return _err("Inventory item not found", 404)
     if not _is_qty_managed_inventory(item.category, item.inventory_category):
-        return _err("This asset is tracked as individual units. Use Repair on a unit.")
+        return _err(
+            "This asset is tracked as individual units. Open the unit and use Repair, Not Working, or Remove."
+        )
     _apply_qty_managed_counts(item)
     data = request.get_json(silent=True) or {}
     raw_action = str(data.get("action") or data.get("status") or "").strip().lower()

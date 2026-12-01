@@ -97,6 +97,28 @@ class LeaveAccrualProrationTests(unittest.TestCase):
         self.assertEqual(sched[11], 3)
         self.assertEqual(sched[12], 2)
 
+    def test_2026_keeps_lump_remainder(self):
+        pl_sched, _cl, meta = schedule.build_yearly_accrual_schedule(
+            date(2020, 1, 1), 2026
+        )
+        self.assertEqual(meta["pl_split"], "legacy_lump")
+        self.assertEqual(pl_sched.get(11), 3)
+        self.assertEqual(pl_sched.get(12), 2)
+        self.assertEqual(schedule.pl_bonus_dates_for_year(2026), [])
+
+    def test_2027_monthly_one_pl_and_bonus_dates(self):
+        pl_sched, cl_sched, meta = schedule.build_yearly_accrual_schedule(
+            date(2020, 1, 1), 2027
+        )
+        self.assertEqual(meta["pl_split"], "monthly_plus_bonus")
+        self.assertEqual(pl_sched, {m: 1 for m in range(1, 13)})
+        self.assertEqual(sum(pl_sched.values()), 12)
+        self.assertEqual(sum(cl_sched.values()), 6)
+        self.assertEqual(
+            schedule.pl_bonus_dates_for_year(2027),
+            [date(2027, 4, 15), date(2027, 8, 15), date(2027, 12, 15)],
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

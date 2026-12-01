@@ -7,6 +7,10 @@ ANNUAL_PL_ENTITLEMENT = 15.0
 ANNUAL_CL_ENTITLEMENT = 6.0
 ACCRUAL_TRIGGER_DAY = 20
 PROBATION_MONTHS = 6
+# From this year: 1 PL on each eligible 20th; remaining 3 PL on 15 Apr / 15 Aug / 15 Dec.
+NEW_PL_SPLIT_FROM_YEAR = 2027
+PL_BONUS_MONTHS = (4, 8, 12)
+PL_BONUS_DAY = 15
 
 
 def probation_end_date(doj):
@@ -94,17 +98,44 @@ def distribute_integer_credits(eligible_months, total):
     return schedule
 
 
+def pl_bonus_dates_for_year(year):
+    """Extra +1 PL dates (empty before NEW_PL_SPLIT_FROM_YEAR)."""
+    year = int(year)
+    if year < NEW_PL_SPLIT_FROM_YEAR:
+        return []
+    return [date(year, month, PL_BONUS_DAY) for month in PL_BONUS_MONTHS]
+
+
 def build_yearly_accrual_schedule(probation_end, year):
     """Return (pl_schedule, cl_schedule, meta) for a calendar year."""
     eligible_months = eligible_months_in_year(probation_end, year)
+    cl_target_prorated = annual_targets(len(eligible_months))[1]
+    cl_schedule = distribute_integer_credits(eligible_months, cl_target_prorated)
+
+    if int(year) >= NEW_PL_SPLIT_FROM_YEAR:
+        pl_schedule = {month: 1 for month in eligible_months}
+        pl_monthly_target = len(eligible_months)
+        bonus_months = [m for m in PL_BONUS_MONTHS if m in eligible_months]
+        meta = {
+            "year": year,
+            "eligible_months": eligible_months,
+            "eligible_month_count": len(eligible_months),
+            "pl_target": pl_monthly_target,
+            "cl_target": cl_target_prorated,
+            "pl_split": "monthly_plus_bonus",
+            "pl_bonus_months": bonus_months,
+        }
+        return pl_schedule, cl_schedule, meta
+
     pl_target, cl_target = annual_targets(len(eligible_months))
     pl_schedule = distribute_integer_credits(eligible_months, pl_target)
-    cl_schedule = distribute_integer_credits(eligible_months, cl_target)
     meta = {
         "year": year,
         "eligible_months": eligible_months,
         "eligible_month_count": len(eligible_months),
         "pl_target": pl_target,
         "cl_target": cl_target,
+        "pl_split": "legacy_lump",
+        "pl_bonus_months": [],
     }
     return pl_schedule, cl_schedule, meta

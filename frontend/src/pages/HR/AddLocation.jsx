@@ -39,23 +39,27 @@ export const AddLocation = ({ onBack }) => {
     return token ? { Authorization: `Bearer ${token}` } : {};
   }, []);
 
+  const showStatus = useCallback((next = {}) => {
+    setError(next.error || '');
+    setSuccess(next.success || '');
+  }, []);
+
   const fetchLocations = useCallback(async () => {
     setLoading(true);
-    setError('');
     try {
       const res = await fetch(`${HR_API_BASE}/locations`, { headers: getAuthHeaders() });
       const data = await res.json();
       if (res.ok && data.success) {
         setLocations(data.locations || []);
       } else {
-        setError(data.message || 'Failed to load locations');
+        showStatus({ error: data.message || 'Failed to load locations' });
       }
     } catch {
-      setError('Network error. Please try again.');
+      showStatus({ error: 'Network error. Please try again.' });
     } finally {
       setLoading(false);
     }
-  }, [getAuthHeaders]);
+  }, [getAuthHeaders, showStatus]);
 
   useRefreshOnNavigate(() => {
     fetchLocations();
@@ -64,29 +68,30 @@ export const AddLocation = ({ onBack }) => {
   const handleChange = (e) => {
     const { name, value } = e.target;
     setForm((p) => ({ ...p, [name]: value }));
-    setError('');
-    setSuccess('');
+    showStatus({});
   };
 
   const handleAdd = async (e) => {
     e.preventDefault();
     const name = (form.name || '').trim();
     if (!name) {
-      setError('Location name is required');
+      showStatus({ error: 'Location name is mandatory' });
       return;
     }
     if (name.length > 255) {
-      setError('Location name must be 255 characters or fewer');
+      showStatus({ error: 'Location name must be 255 characters or fewer' });
       return;
     }
     const latitude = parseCoordinate(form.latitude);
     const longitude = parseCoordinate(form.longitude);
     if (latitude == null || longitude == null) {
-      setError('Enter latitude and longitude as decimals or degrees, for example 28.4089 or 28° 24\' 32" N');
+      showStatus({
+        error: 'Enter latitude and longitude as decimals or degrees, for example 28.4089 or 28° 24\' 32" N',
+      });
       return;
     }
-    setError('');
-    setSuccess('');
+    if (submitLoading) return;
+    showStatus({});
     setSubmitLoading(true);
     try {
       const res = await fetch(`${HR_API_BASE}/locations`, {
@@ -100,16 +105,16 @@ export const AddLocation = ({ onBack }) => {
           grace: form.grace !== '' && form.grace != null ? parseFloat(form.grace) : 25,
         }),
       });
-      const data = await res.json();
-      if (!res.ok) {
-        setError(data.message || 'Failed to add location');
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.success) {
+        showStatus({ error: data.message || 'Failed to add location' });
         return;
       }
-      setSuccess('Location added successfully');
+      showStatus({ success: 'Location added successfully' });
       setForm({ name: '', latitude: '', longitude: '', radius: '100', grace: '25' });
       fetchLocations();
     } catch {
-      setError('Network error. Please try again.');
+      showStatus({ error: 'Network error. Please try again.' });
     } finally {
       setSubmitLoading(false);
     }
@@ -118,20 +123,21 @@ export const AddLocation = ({ onBack }) => {
   const handleDelete = async (id) => {
     if (!window.confirm('Are you sure you want to delete this location?')) return;
     setDeleteLoading(id);
-    setError('');
+    showStatus({});
     try {
       const res = await fetch(`${HR_API_BASE}/locations/${id}`, {
         method: 'DELETE',
         headers: getAuthHeaders(),
       });
-      const data = await res.json();
-      if (!res.ok) {
-        setError(data.message || 'Failed to delete');
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.success) {
+        showStatus({ error: data.message || 'Failed to delete' });
         return;
       }
+      showStatus({ success: 'Location deleted successfully' });
       fetchLocations();
     } catch {
-      setError('Network error. Please try again.');
+      showStatus({ error: 'Network error. Please try again.' });
     } finally {
       setDeleteLoading(null);
     }
@@ -208,8 +214,8 @@ export const AddLocation = ({ onBack }) => {
             <p className="location-card-subtitle" style={{ marginTop: 0, marginBottom: 12 }}>
               Grace is an office-specific doorway/survey buffer. Decision math also uses GPS accuracy — grace does not replace accuracy handling.
             </p>
-            {error && <p className="location-error-msg">{error}</p>}
-            {success && <p className="location-success-msg">{success}</p>}
+            {error ? <p className="location-error-msg" role="alert">{error}</p> : null}
+            {!error && success ? <p className="location-success-msg" role="status">{success}</p> : null}
             <button type="submit" className="btn-add-blue" disabled={submitLoading}>
               <MapPin size={18} /> {submitLoading ? 'Adding...' : 'Add Location'}
             </button>

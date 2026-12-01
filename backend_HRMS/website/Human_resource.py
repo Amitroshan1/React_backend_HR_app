@@ -7092,55 +7092,79 @@ def assessment_public_recording_finalize():
     return jsonify({"success": True, "message": "Recording saved"}), 200
 
 
-@hr.route("/news-feed", methods=["POST"])
-@jwt_required()
-@hr_required
-def add_news_feed_api():
-    data = request.form
+def _ensure_news_feeds_schema():
+    """Create news_feeds and add tenant_id / longer labels if startup ensure was skipped."""
+    from sqlalchemy import inspect, text
 
-    title = data.get("title")
-    content = data.get("content")
-    circle = data.get("circle")
-    emp_type = data.get("emp_type")
-    send_email_flag = (data.get("send_email", "false").strip().lower() == "true")
+    NewsFeed.__table__.create(bind=db.engine, checkfirst=True)
+    try:
+        columns = {column["name"]: column for column in inspect(db.engine).get_columns("news_feeds")}
+    except Exception:
+        return
+    statements = []
+    if "tenant_id" not in columns:
+        statements.append("ALTER TABLE news_feeds ADD COLUMN tenant_id INTEGER")
+    for col, ddl in (("circle", "VARCHAR(120)"), ("emp_type", "VARCHAR(120)"), ("file_path", "VARCHAR(500)")):
+        current = columns.get(col)
+        if current is None:
+            continue
+        type_name = str(current.get("type") or "")
+        if "VARCHAR" in type_name.upper() and "50" in type_name:
+            statements.append(f"ALTER TABLE news_feeds MODIFY COLUMN {col} {ddl}")
+        elif col == "file_path" and "255" in type_name:
+            statements.append("ALTER TABLE news_feeds MODIFY COLUMN file_path VARCHAR(500)")
+    if statements:
+        dialect = db.engine.dialect.name
+        with db.engine.begin() as connection:
+            for statement in statements:
+                sql = statement
+                if dialect == "sqlite":
+                    if "MODIFY" in sql:
+                        continue
+                    sql = sql.replace("INTEGER", "INTEGER")
+                connection.execute(text(sql))
+    if "tenant_id" not in columns:
+        tid = get_current_tenant_id() or 1
+        try:
+            with db.engine.begin() as connection:
+                connection.execute(
+                    text("UPDATE news_feeds SET tenant_id = :tid WHERE tenant_id IS NULL"),
+                    {"tid": tid},
+                )
+        except Exception:
+            pass
 
-    if not title or not content:
-        return jsonify({
-            "success": False,
-            "message": "Title and content are required"
-        }), 400
 
-    filename = None
-    abs_file_path = None
-    if "file" in request.files:
-        file = request.files["file"]
-        if file and file.filename:
-            import uuid as _uuid
-            from .upload_tenancy import tenant_upload_rel
+def _serialize_news_feed_post(post):
+    file_url = None
+    try:
+        file_url = post.file_url()
+    except Exception:
+        current_app.logger.exception("news feed file_url failed for post %s", getattr(post, "id", None))
+    created = None
+    try:
+        created = isoformat_api(post.created_at) if post.created_at else None
+    except Exception:
+        created = str(post.created_at) if post.created_at else None
+    return {
+        "id": post.id,
+        "title": post.title,
+        "content": post.content,
+        "file_path": post.file_path,
+        "file_url": file_url,
+        "circle": post.circle,
+        "emp_type": post.emp_type,
+        "created_at": created,
+    }
 
-            filename = tenant_upload_rel(f"news/{_uuid.uuid4().hex[:12]}/{secure_filename(file.filename)}")
-            upload_dir = current_app.config.get("UPLOAD_FOLDER") or os.path.join(current_app.static_folder or "static", "uploads")
-            abs_file_path = os.path.join(upload_dir, *filename.split("/"))
-            os.makedirs(os.path.dirname(abs_file_path), exist_ok=True)
-            file.save(abs_file_path)
 
-    news_feed = NewsFeed(
-        title=title,
-        content=content,
-        file_path=filename,
-        circle=circle,
-        emp_type=emp_type
-    )
+def _send_news_feed_email(title, content, circle, emp_type, abs_file_path, news_feed_id):
+    """Queue or send announcement email; never raises to the caller."""
+    from .jobs import KIND_NEWS_FEED_EMAIL, enqueue, want_async
 
-    db.session.add(news_feed)
-    db.session.commit()
-
-    email_status = None
     job_payload = None
-    if send_email_flag:
-        from .jobs import KIND_NEWS_FEED_EMAIL, enqueue, want_async
-
-        if want_async():
+    if want_async():
+        try:
             viewer = current_admin()
             job = enqueue(
                 KIND_NEWS_FEED_EMAIL,
@@ -7150,29 +7174,98 @@ def add_news_feed_api():
                     "circle": circle,
                     "emp_type": emp_type,
                     "attachment_abs_path": abs_file_path,
-                    "news_feed_id": news_feed.id,
+                    "news_feed_id": news_feed_id,
                 },
                 tenant_id=get_current_tenant_id(),
                 requested_by_admin_id=viewer.id if viewer else None,
             )
-            email_status = "Email queued in the background."
-            job_payload = {"id": job.id, "status": job.status, "kind": job.kind}
-        else:
-            try:
-                ok, msg, recipient_count = send_news_feed_announcement_email(
-                    title=title,
-                    content=content,
-                    circle=circle,
-                    emp_type=emp_type,
-                    attachment_abs_path=abs_file_path,
-                )
-                if ok:
-                    email_status = f"Email sent to {recipient_count} recipient(s)."
-                else:
-                    email_status = f"Post saved, but email failed: {msg}"
-            except Exception as e:
-                current_app.logger.warning(f"News feed email error: {e}")
-                email_status = "Post saved, but email could not be sent."
+            return f"Email queued in the background.", {
+                "id": job.id, "status": job.status, "kind": job.kind,
+            }
+        except Exception:
+            current_app.logger.exception("News feed email queue failed; sending inline")
+    try:
+        ok, msg, recipient_count = send_news_feed_announcement_email(
+            title=title,
+            content=content,
+            circle=circle,
+            emp_type=emp_type,
+            attachment_abs_path=abs_file_path,
+        )
+        if ok:
+            return f"Email sent to {recipient_count} recipient(s).", job_payload
+        return f"Post saved, but email failed: {msg}", job_payload
+    except Exception as exc:
+        current_app.logger.warning("News feed email error: %s", exc)
+        return "Post saved, but email could not be sent.", job_payload
+
+
+@hr.route("/news-feed", methods=["POST"])
+@jwt_required()
+@hr_required
+def add_news_feed_api():
+    data = request.form
+
+    title = (data.get("title") or "").strip()
+    content = (data.get("content") or "").strip()
+    circle = (data.get("circle") or "All").strip() or "All"
+    emp_type = (data.get("emp_type") or "All").strip() or "All"
+    if emp_type.lower() in ("all employees", "all"):
+        emp_type = "All"
+    send_email_flag = (data.get("send_email", "false").strip().lower() == "true")
+
+    if not title or not content:
+        return jsonify({
+            "success": False,
+            "message": "Title and content are required",
+        }), 400
+
+    try:
+        _ensure_news_feeds_schema()
+    except Exception:
+        current_app.logger.exception("news_feeds schema ensure failed")
+
+    filename = None
+    abs_file_path = None
+    try:
+        if "file" in request.files:
+            file = request.files["file"]
+            if file and file.filename:
+                import uuid as _uuid
+                from .upload_tenancy import tenant_upload_rel
+
+                filename = tenant_upload_rel(f"news/{_uuid.uuid4().hex[:12]}/{secure_filename(file.filename)}")
+                if len(filename) > 500:
+                    filename = filename[:500]
+                upload_dir = current_app.config.get("UPLOAD_FOLDER") or os.path.join(current_app.static_folder or "static", "uploads")
+                abs_file_path = os.path.join(upload_dir, *filename.split("/"))
+                os.makedirs(os.path.dirname(abs_file_path), exist_ok=True)
+                file.save(abs_file_path)
+
+        news_feed = NewsFeed(
+            title=title[:255],
+            content=content,
+            file_path=filename,
+            circle=circle[:120],
+            emp_type=emp_type[:120],
+            tenant_id=get_current_tenant_id(),
+        )
+        db.session.add(news_feed)
+        db.session.commit()
+    except Exception:
+        db.session.rollback()
+        current_app.logger.exception("News feed save failed")
+        return jsonify({
+            "success": False,
+            "message": "Could not save this news feed. Check title, circle, and try again.",
+        }), 500
+
+    email_status = None
+    job_payload = None
+    if send_email_flag:
+        email_status, job_payload = _send_news_feed_email(
+            title, content, circle, emp_type, abs_file_path, news_feed.id
+        )
 
     response_message = "News feed posted successfully."
     if email_status:
@@ -7186,8 +7279,9 @@ def add_news_feed_api():
             "title": news_feed.title,
             "file": news_feed.file_path,
             "circle": news_feed.circle,
-            "emp_type": news_feed.emp_type
-        }
+            "emp_type": news_feed.emp_type,
+        },
+        "item": _serialize_news_feed_post(news_feed),
     }
     if job_payload:
         body["async"] = True
@@ -7202,6 +7296,11 @@ def add_news_feed_api():
 def list_news_feed_history():
     """List news feed posts for HR (history view)."""
     try:
+        _ensure_news_feeds_schema()
+    except Exception:
+        current_app.logger.exception("news_feeds schema ensure failed on list")
+
+    try:
         circle = request.args.get("circle")
         emp_type = request.args.get("emp_type")
 
@@ -7211,32 +7310,29 @@ def list_news_feed_history():
 
         if circle and circle.lower() != "all":
             q = q.filter(NewsFeed.circle == circle)
-        if emp_type and emp_type.lower() != "all":
+        if emp_type and emp_type.lower() not in ("all", "all employees"):
             q = q.filter(NewsFeed.emp_type == emp_type)
 
         posts = q.limit(200).all()
+        items = []
+        for post in posts:
+            try:
+                items.append(_serialize_news_feed_post(post))
+            except Exception:
+                current_app.logger.exception("Skipped news feed row %s", getattr(post, "id", None))
 
         return jsonify({
             "success": True,
-            "count": len(posts),
-            "items": [
-                {
-                    "id": p.id,
-                    "title": p.title,
-                    "content": p.content,
-                    "file_path": p.file_path,
-                    "file_url": p.file_url(),
-                    "circle": p.circle,
-                    "emp_type": p.emp_type,
-                    "created_at": isoformat_api(p.created_at),
-                }
-                for p in posts
-            ],
+            "count": len(items),
+            "items": items,
         }), 200
-    except Exception as e:
+    except Exception:
+        db.session.rollback()
+        current_app.logger.exception("News feed history failed")
         return jsonify({
             "success": False,
-            "message": str(e) or "Failed to load news feed history",
+            "message": "Could not load news feed history. Refresh and try again.",
+            "items": [],
         }), 500
 
 
@@ -7741,23 +7837,31 @@ def create_noc():
 @hr_required
 def leave_accrual_summary():
     """Quick monitoring endpoint for latest leave accrual runs."""
+    from .commands.leave_accrual import ensure_leave_accrual_log_columns
+
+    ensure_leave_accrual_log_columns()
     in_tenant = LeaveAccrualLog.admin_id.in_(tenant_admin_ids())
     latest_run_date = (
         db.session.query(db.func.max(LeaveAccrualLog.run_date)).filter(in_tenant).scalar()
     )
+    empty_run = {
+        "events_total": 0,
+        "admins_affected": 0,
+        "pl_credits": 0,
+        "cl_credits": 0,
+        "pl_bonuses": 0,
+        "year_resets": 0,
+        "skips": 0,
+        "errors": 0,
+    }
     if not latest_run_date:
         return jsonify(
             {
                 "success": True,
                 "latest_run_date": None,
-                "latest_run": {
-                    "events_total": 0,
-                    "admins_affected": 0,
-                    "pl_credits": 0,
-                    "cl_credits": 0,
-                    "year_resets": 0,
-                },
+                "latest_run": empty_run,
                 "recent_runs": [],
+                "exceptions": [],
             }
         ), 200
 
@@ -7803,6 +7907,40 @@ def leave_accrual_summary():
                 in_tenant,
                 LeaveAccrualLog.run_date == run_date,
                 LeaveAccrualLog.event_key.like("YEAR_RESET%"),
+                ~LeaveAccrualLog.event_key.like("SKIP%"),
+            )
+            .scalar()
+            or 0
+        )
+        pl_bonuses = (
+            db.session.query(db.func.count(LeaveAccrualLog.id))
+            .filter(
+                in_tenant,
+                LeaveAccrualLog.run_date == run_date,
+                LeaveAccrualLog.event_key.like("PL_BONUS%"),
+            )
+            .scalar()
+            or 0
+        )
+        skips = (
+            db.session.query(db.func.count(LeaveAccrualLog.id))
+            .filter(
+                in_tenant,
+                LeaveAccrualLog.run_date == run_date,
+                or_(
+                    LeaveAccrualLog.status == "skipped",
+                    LeaveAccrualLog.event_key.like("SKIP%"),
+                ),
+            )
+            .scalar()
+            or 0
+        )
+        errors = (
+            db.session.query(db.func.count(LeaveAccrualLog.id))
+            .filter(
+                in_tenant,
+                LeaveAccrualLog.run_date == run_date,
+                LeaveAccrualLog.status == "error",
             )
             .scalar()
             or 0
@@ -7813,7 +7951,10 @@ def leave_accrual_summary():
             "admins_affected": int(admins_affected),
             "pl_credits": int(pl_credits),
             "cl_credits": int(cl_credits),
+            "pl_bonuses": int(pl_bonuses),
             "year_resets": int(year_resets),
+            "skips": int(skips),
+            "errors": int(errors),
         }
 
     recent_run_dates = (
@@ -7826,12 +7967,43 @@ def leave_accrual_summary():
     )
     recent_runs = [_run_stats_for_date(row[0]) for row in recent_run_dates if row and row[0]]
 
+    exception_rows = (
+        db.session.query(LeaveAccrualLog, Admin)
+        .join(Admin, Admin.id == LeaveAccrualLog.admin_id)
+        .filter(
+            in_tenant,
+            or_(
+                LeaveAccrualLog.status.in_(("skipped", "error")),
+                LeaveAccrualLog.event_key.like("SKIP%"),
+            ),
+        )
+        .order_by(LeaveAccrualLog.run_date.desc(), LeaveAccrualLog.id.desc())
+        .limit(80)
+        .all()
+    )
+    exceptions = []
+    for log_row, admin in exception_rows:
+        exceptions.append(
+            {
+                "run_date": log_row.run_date.isoformat() if log_row.run_date else None,
+                "admin_id": admin.id,
+                "emp_id": admin.emp_id,
+                "name": admin.first_name or admin.email,
+                "event_key": log_row.event_key,
+                "status": log_row.status,
+                "reason_code": log_row.reason_code,
+                "reason_text": log_row.reason_text,
+                "amount": log_row.amount,
+            }
+        )
+
     return jsonify(
         {
             "success": True,
             "latest_run_date": latest_run_date.isoformat(),
             "latest_run": _run_stats_for_date(latest_run_date),
             "recent_runs": recent_runs,
+            "exceptions": exceptions,
         }
     ), 200
 

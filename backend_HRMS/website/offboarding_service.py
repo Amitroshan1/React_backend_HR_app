@@ -209,14 +209,14 @@ def build_exit_checklist(
         items.append({
             "key": "exit_interview_employee",
             "severity": "info",
-            "label": "Employee exit interview feedback received",
+            "label": "Employee leaving feedback received",
             "passed": True,
         })
     else:
         items.append({
             "key": "exit_interview_employee",
             "severity": "info",
-            "label": "Employee exit interview feedback not required",
+            "label": "Employee leaving feedback is optional",
             "passed": True,
         })
 
@@ -224,15 +224,15 @@ def build_exit_checklist(
         items.append({
             "key": "exit_interview_hr",
             "severity": "info",
-            "label": "HR exit interview completed",
+            "label": "HR conversation notes recorded",
             "passed": True,
         })
     else:
         items.append({
             "key": "exit_interview_hr",
-            "severity": "warning",
-            "label": "HR exit interview not marked complete",
-            "passed": False,
+            "severity": "info",
+            "label": "HR conversation notes can be added in Archive after exit",
+            "passed": True,
         })
 
     return items

@@ -6,6 +6,7 @@ import { formatDate } from '../../utils/dateFormat';
 import { fetchAndOpenAuthenticatedFile } from '../../utils/openBlobFile';
 import { toAuthContentUrl, isAlreadySignedFileUrl, toPathOnly } from '../../utils/secureFileUrl';
 import { getAccessToken } from "../../utils/authSession";
+import { fetchWithTimeout } from "../../utils/networkStatus";
 
 const API_BASE = '/api/HumanResource';
 const MASTER_OPTIONS_API = '/api/auth/master-options';
@@ -84,22 +85,36 @@ export const AddNewsFeed = ({ onBack, circleOptions: propCircleOptions, empTypeO
   }, [propEmpTypeOptions]);
 
   const fetchHistory = async () => {
-    const token = getAccessToken();
+    let token = getAccessToken();
+    if (!token) {
+      await new Promise((resolve) => window.setTimeout(resolve, 400));
+      token = getAccessToken();
+    }
     if (!token) return;
 
     setHistoryLoading(true);
     setHistoryError('');
     try {
-      const res = await fetch(`${API_BASE}/news-feed`, {
+      const res = await fetchWithTimeout(`${API_BASE}/news-feed`, {
         headers: { Authorization: `Bearer ${token}` },
-      });
+      }, 20000);
       const data = await res.json().catch(() => ({}));
-      if (!res.ok || !data.success) {
-        setHistory([]);
-        setHistoryError(data.message || 'Failed to load news feed history.');
+      const items = Array.isArray(data.items)
+        ? data.items
+        : Array.isArray(data.news_feed)
+          ? data.news_feed
+          : [];
+      if (!res.ok || data.success === false) {
+        setHistory(items);
+        const raw = String(data.message || '');
+        setHistoryError(
+          !raw || /internal server error/i.test(raw)
+            ? 'Could not load news feed history. Refresh and try again.'
+            : raw,
+        );
         return;
       }
-      setHistory(Array.isArray(data.items) ? data.items : []);
+      setHistory(items);
     } catch {
       setHistory([]);
       setHistoryError('Network error while loading history.');
@@ -160,11 +175,11 @@ export const AddNewsFeed = ({ onBack, circleOptions: propCircleOptions, empTypeO
       body.append('send_email', sendEmail ? 'true' : 'false');
       if (file) body.append('file', file);
 
-      const res = await fetch(`${API_BASE}/news-feed`, {
+      const res = await fetchWithTimeout(`${API_BASE}/news-feed`, {
         method: 'POST',
         headers: { Authorization: `Bearer ${token}` },
         body,
-      });
+      }, 25000);
       const data = await res.json().catch(() => ({}));
       if (res.ok && data.success) {
         setSuccessMessage(data.message || 'News feed posted successfully.');
@@ -176,7 +191,12 @@ export const AddNewsFeed = ({ onBack, circleOptions: propCircleOptions, empTypeO
         if (fileInput) fileInput.value = '';
         await fetchHistory();
       } else {
-        setError(data.message || 'Failed to post.');
+        const raw = String(data.message || '');
+        setError(
+          !raw || /internal server error/i.test(raw)
+            ? 'Could not post this news feed. Check title and content, then try again.'
+            : raw,
+        );
       }
     } catch {
       setError('Network error. Please try again.');

@@ -212,3 +212,20 @@ def test_employee_submit_noc_returns_success_and_lists_immediately(app):
     assert listing.status_code == 200, listed
     ids = [item.get("id") for item in listed.get("requests") or []]
     assert body["request"]["id"] in ids
+
+
+def test_employee_noc_list_returns_clear_message_instead_of_500(app):
+    """Apply NOC GET used to surface Flask's generic Internal server error."""
+    client = app.test_client()
+    with patch(
+        "website.leave_attendence.NocApplicationRequest.query"
+    ) as noc_query:
+        noc_query.filter_by.side_effect = RuntimeError("simulated listing failure")
+        listing = client.get("/api/leave/noc-applications", headers=_emp(app))
+    listed = listing.get_json() or {}
+    assert listing.status_code == 200, listed
+    assert listed.get("success") is True
+    assert listed.get("employee", {}).get("employee_id") == "E1"
+    assert listed.get("requests") == []
+    assert "previous NOC requests" in (listed.get("history_error") or listed.get("message") or "")
+    assert "Internal server error" not in str(listed).lower()

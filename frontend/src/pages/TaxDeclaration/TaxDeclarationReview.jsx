@@ -10,6 +10,7 @@ import {
 import {
     authHeaders,
     parseApiResponse,
+    reviewActionLabel,
     statusBadgeClass,
 } from "./taxDeclarationReviewUtils";
 import { notifyError, notifySuccess } from "../../utils/notify";
@@ -163,8 +164,13 @@ export function TaxDeclarationReview({ apiBase = "/api/accounts", onBack, onOpen
             notifyError("Unable to open this declaration.");
             return;
         }
+        // Parent (Accounts / Finance) owns the detail view. Do not also mount
+        // a nested detail here — that bounced testers back to the list.
+        if (typeof onOpenDetail === "function") {
+            onOpenDetail(id);
+            return;
+        }
         setOpenDeclId(id);
-        onOpenDetail?.(id);
     };
 
     const handleBackfillRegime = async () => {
@@ -245,6 +251,7 @@ export function TaxDeclarationReview({ apiBase = "/api/accounts", onBack, onOpen
                             <option value="verified">Waiting on Finance</option>
                             <option value="returned_to_accounts">Returned to Accounts</option>
                             <option value="approved">Approved</option>
+                            <option value="final_proof_approved">Final proof approved (Amend)</option>
                             <option value="rejected">Rejected</option>
                             <option value="draft">Draft</option>
                         </select>
@@ -310,6 +317,11 @@ export function TaxDeclarationReview({ apiBase = "/api/accounts", onBack, onOpen
 
                 {showCompanySettings ? <TdsSettingsPanel apiBase={apiBase} onSaved={loadDeadline} /> : null}
 
+                <p className="tax-decl-muted">
+                    To amend a declaration with Final proof Approved, set Status to
+                    {" "}<strong>Final proof approved (Amend)</strong> or <strong>Approved</strong>, then click Amend.
+                </p>
+
                 {loading ? (
                     <p className="tax-decl-muted">Loading declarations…</p>
                 ) : (
@@ -338,20 +350,7 @@ export function TaxDeclarationReview({ apiBase = "/api/accounts", onBack, onOpen
                                 )}
                                 {declarations.map((row) => {
                                     const emp = row.employee || {};
-                                    const fps = String(row.final_proof_status || "").toLowerCase();
-                                    const actionLabel =
-                                        fps === "approved"
-                                            ? "Amend"
-                                            : fps === "rejected"
-                                                ? "Amend again"
-                                                : row.status === "submitted"
-                                                    || row.status === "returned_to_accounts"
-                                                    || row.status === "verified"
-                                                    || fps === "submitted"
-                                                    || fps === "verified"
-                                                    || fps === "returned"
-                                                    ? "Review"
-                                                    : "View";
+                                    const actionLabel = reviewActionLabel(row);
                                     return (
                                         <tr key={row.id}>
                                             <td data-label="Employee">{emp.employee_name || "—"}</td>

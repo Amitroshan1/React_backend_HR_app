@@ -1,5 +1,7 @@
 import { Navigate, useParams } from "react-router-dom";
 import { useUser } from "../layout/UserContext";
+import { empTypeFromToken } from "../../utils/sessionTimeout";
+import { getAccessToken, hasSignedInHint } from "../../utils/authSession";
 import {
   canAccessAccountPanel,
   canAccessFinancePanel,
@@ -8,8 +10,12 @@ import {
   canAccessInventoryPanel,
   canViewOwnAssignedAssets,
   hasFeature,
+  isAccountUser,
   isAdminUser,
   isCompanyAdmin,
+  isFinanceUser,
+  isHrUser,
+  isItUser,
   isPlatformSuperAdmin,
 } from "../../utils/planFeatures";
 
@@ -37,8 +43,12 @@ const PANEL_CHECKS = {
  * Unauthorized deep links / URL edits redirect to /dashboard.
  */
 export function RequirePanel({ panel, children, fallback = "/dashboard" }) {
-  const { userData, loadingUser } = useUser();
-  const user = userData?.user;
+  const { userData, loadingUser, shellStatus } = useUser();
+  const token = getAccessToken();
+  const user = {
+    ...(userData?.user || {}),
+    emp_type: userData?.user?.emp_type || empTypeFromToken(token),
+  };
 
   if (loadingUser) {
     return (
@@ -53,11 +63,25 @@ export function RequirePanel({ panel, children, fallback = "/dashboard" }) {
     return <Navigate to={fallback} replace />;
   }
 
-  if (!user || !check(user)) {
-    return <Navigate to={fallback} replace />;
+  if (check(user)) {
+    return children;
   }
 
-  return children;
+  // Homepage timed out after F5: keep the panel if JWT role still matches.
+  const roleOk = {
+    hr: isHrUser,
+    account: isAccountUser,
+    finance: isFinanceUser,
+    it: isItUser,
+    inventory: canAccessInventoryPanel,
+    admin: isAdminUser,
+    manager: canAccessManagerPanel,
+  }[panel];
+  if (hasSignedInHint() && shellStatus !== "ok" && roleOk?.(user)) {
+    return children;
+  }
+
+  return <Navigate to={fallback} replace />;
 }
 
 /**

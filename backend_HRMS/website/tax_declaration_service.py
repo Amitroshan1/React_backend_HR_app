@@ -621,6 +621,9 @@ def _tax_capabilities(admin, row=None) -> dict:
         "can_resubmit_final_proof": accounts and status == "approved" and fps == "returned",
         "can_approve_final_proof": finance and status == "approved" and fps == "verified",
         "can_return_final_accounts": finance and status == "approved" and fps == "verified",
+        "can_amend_unlock": (accounts or finance)
+            and status == "approved"
+            and fps in ("", "draft", "rejected", "approved"),
         "is_accounts": _is_accounts_actor(admin),
         "is_finance": _is_finance_actor(admin),
     }
@@ -1352,6 +1355,11 @@ def list_tax_declarations_review():
                 db.func.lower(db.func.coalesce(EmployeeTaxDeclaration.final_proof_status, "")) == "verified",
             )
         )
+    elif status == "final_proof_approved":
+        q = q.filter(
+            EmployeeTaxDeclaration.status == "approved",
+            db.func.lower(db.func.coalesce(EmployeeTaxDeclaration.final_proof_status, "")) == "approved",
+        )
     elif status and status != "all":
         q = q.filter(EmployeeTaxDeclaration.status == status)
     if fy:
@@ -1509,7 +1517,8 @@ def amend_tax_declaration(decl_id: int):
             "success": False,
             "message": "Only approved declarations can be unlocked for amendment.",
         }), 400
-    if (row.final_proof_status or "").lower() == "submitted":
+    fps = (row.final_proof_status or "").strip().lower()
+    if fps in ("submitted", "verified", "returned"):
         return jsonify({
             "success": False,
             "message": "Resolve pending final proof review before unlocking the declaration.",
@@ -1545,8 +1554,14 @@ def amend_tax_declaration(decl_id: int):
     db.session.commit()
 
     from . import payroll_tds_service as payroll_tds
-    payroll_tds.recalculate_payroll_tds_for_financial_year(row.admin_id, row.financial_year)
-    db.session.commit()
+    try:
+        payroll_tds.recalculate_payroll_tds_for_financial_year(row.admin_id, row.financial_year)
+        db.session.commit()
+    except Exception:
+        db.session.rollback()
+        current_app.logger.exception(
+            "Payroll TDS recalc after amendment unlock failed for declaration %s", row.id
+        )
 
     emp = Admin.query.get(row.admin_id)
     if emp:

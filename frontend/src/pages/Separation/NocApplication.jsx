@@ -59,6 +59,7 @@ export default function NocApplication() {
   const [submitting, setSubmitting] = useState(false);
   const [serviceAvailable, setServiceAvailable] = useState(true);
   const [error, setError] = useState('');
+  const [historyWarning, setHistoryWarning] = useState('');
   const [success, setSuccess] = useState('');
 
   const load = useCallback(async ({ quiet = false } = {}) => {
@@ -74,7 +75,7 @@ export default function NocApplication() {
       const response = await fetch(API_URL, { headers: authHeaders() });
       const data = await response.json().catch(() => ({}));
       if (!response.ok || !data.success) {
-        if (response.status === 404) {
+      if (response.status === 404) {
           // A 404 can also be the API's authenticated "employee not found"
           // response. Only report a missing endpoint when the server did not
           // return that application-level error; otherwise restarting cannot
@@ -84,15 +85,28 @@ export default function NocApplication() {
             throw new Error('We could not match your login to an employee record. Please sign out and back in, then contact HR if this continues.');
           }
           throw new Error('The NOC request endpoint is not available on the backend currently serving this app. Confirm the updated HR backend is running and reachable at /api/leave/noc-applications.');
-        }
-        throw new Error(data.message || 'Unable to load your request details.');
       }
-      setServiceAvailable(true);
-      setEmployee((current) => ({ ...current, ...(data.employee || {}) }));
-      setToday(data.today || new Date().toISOString().slice(0, 10));
-      setSeparation(data.separation || null);
-      setRequests(Array.isArray(data.requests) ? data.requests : []);
-      setVisibleRequestCount(3);
+      if (data.employee) setEmployee((current) => ({ ...current, ...data.employee }));
+      if (data.today) setToday(data.today);
+      if (Object.prototype.hasOwnProperty.call(data, 'separation')) setSeparation(data.separation || null);
+      if (Array.isArray(data.requests)) {
+        setRequests(data.requests);
+        setVisibleRequestCount(3);
+      }
+      if (response.ok && data.success) {
+        setServiceAvailable(true);
+        if (data.history_error) {
+          setHistoryWarning(data.history_error);
+        }
+        return;
+      }
+      const rawMessage = String(data.message || '');
+      const isGenericServerError = response.status >= 500 && /internal server error/i.test(rawMessage);
+      throw new Error(
+        isGenericServerError || !rawMessage
+          ? 'We could not load previous NOC requests. You can still submit a new request. If this continues, contact HR.'
+          : rawMessage,
+      );
     } catch (err) {
       if (err.message?.includes('endpoint is not available') || err.message?.includes('Restart the backend server')) setServiceAvailable(false);
       try {
@@ -145,7 +159,14 @@ export default function NocApplication() {
         body: JSON.stringify({ request_type: requestType, other_reason: otherReason, details, department_keys: departmentKeys }),
       });
       const data = await response.json().catch(() => ({}));
-      if (!response.ok || !data.success) throw new Error(data.message || 'Unable to submit your request.');
+      if (!response.ok || !data.success) {
+        const rawMessage = String(data.message || '');
+        throw new Error(
+          (response.status >= 500 && /internal server error/i.test(rawMessage)) || !rawMessage
+            ? 'Unable to submit this NOC request. Please try again, or contact HR if it continues.'
+            : rawMessage,
+        );
+      }
       setSuccess(data.message || 'Your request was submitted successfully.');
       setRequestType('');
       setDepartmentKeys([]);
@@ -210,7 +231,9 @@ export default function NocApplication() {
         </header>
 
         {error && <div className="noc-application__alert noc-application__alert--error" role="alert">{error}</div>}
-        {success && <div className="noc-application__alert noc-application__alert--success" role="status"><BadgeCheck size={18} />{success}</div>}
+        {historyWarning && !error && (
+          <div className="noc-application__alert noc-application__alert--warning" role="status">{historyWarning}</div>
+        )}
 
         <section className="noc-application__card" aria-labelledby="noc-employee-details">
           <div className="noc-application__card-head">

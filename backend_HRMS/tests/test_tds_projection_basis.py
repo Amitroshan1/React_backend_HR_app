@@ -31,15 +31,24 @@ def test_ctc_amounts_stay_approved_unless_what_if_pending():
 
 
 def test_tds_basis_payroll_flags():
-    basis = build_tds_basis(
+    approved = build_tds_basis(
         projection_mode="payroll_ready",
         ctc_basis="approved",
-        declaration_source={"status": "submitted"},
+        declaration_source={"status": "approved"},
         rules_version="2026-27",
         pending=None,
     )
-    assert basis["ctc_basis"] == "approved"
-    assert basis["rules_version"] == "2026-27"
-    assert basis["payroll_would_use"]["ctc"] == "approved"
-    assert basis["payroll_would_use"]["uses_this_ctc"] is True
-    assert basis["payroll_would_use"]["uses_this_declaration"] is True
+    assert approved["ctc_basis"] == "approved"
+    assert approved["rules_version"] == "2026-27"
+    assert approved["payroll_would_use"]["ctc"] == "approved"
+    assert approved["payroll_would_use"]["uses_this_ctc"] is True
+    assert approved["payroll_would_use"]["uses_this_declaration"] is True
+
+    draft = build_tds_basis(
+        projection_mode="payroll_ready",
+        ctc_basis="approved",
+        declaration_source={"status": "draft"},
+        rules_version="2026-27",
+        pending=None,
+    )
+    assert draft["payroll_would_use"]["uses_this_declaration"] is False

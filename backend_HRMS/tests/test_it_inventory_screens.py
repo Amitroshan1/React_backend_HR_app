@@ -301,7 +301,7 @@ class Browser:
         rows = []
         for i in self.inventory:
             category = i["category"] or "—"
-            if category.strip().lower() == "software" or _resolve(i) != tab or i["totalQuantity"] <= 0:
+            if category.strip().lower() == "software" or _resolve(i) != tab:
                 continue
             units = self._units_for(i)
             rows.append({**i, "category": category, "first": units[0] if units else None})
@@ -433,6 +433,15 @@ def browser(on):
 @pytest.mark.parametrize("tab", TABS)
 def test_summary_matches_browser_cards(on, browser, tab):
     assert _get(on, _q("/api/it/inventory/summary", inventory_category=tab))["summary"] == browser.cards(tab)
+
+
+@pytest.mark.parametrize("tab", TABS)
+def test_overview_all_count_matches_record_card(on, browser, tab):
+    """Header 'N records' used to count zero-qty lines that the table hid."""
+    records = browser.cards(tab)["records"]
+    body = _overview(on, inventory_category=tab)
+    assert body["counts"]["status"]["All"] == records
+    assert len(body["items"]) == records
 
 
 def test_seed_covers_every_card(browser):
@@ -598,7 +607,8 @@ def test_total_assets_match_browser(on, browser, tab, case):
 def test_overview_covers_edge_cases(browser):
     rows = {r["id"]: r for r in browser.mapped("IT Assets")}
     assert rows[42]["first"]["id"] == 5102  # no own units: matched by name and hardware type
-    assert 43 not in rows and 37 not in rows  # zero quantity, software
+    assert 43 in rows  # zero-quantity catalog line stays in the list
+    assert 37 not in rows  # software
     assert browser.overview("IT Assets", "Hardware", "Tablet")[2] == ["All", "prj-a", "PRJ-C"]
     assert browser.overview("IT Assets", "Hardware", "Mobile", "Legacy-B")[0]
 
@@ -815,6 +825,130 @@ def test_remove_qty_item_appears_in_dead_assets():
     names = [d.get("assetName") or "" for d in dead["logs"]]
     assert any("USB Mouse" in n for n in names)
     assert any("AA Batteries" in n for n in names)
+    with app.app_context():
+        db.session.remove()
+        db.drop_all()
+
+
+def test_remove_fixed_and_infra_stock_qty_to_dead_assets():
+    """View/Edit Remove on Fixed/Infrastructure stock must accept a selected quantity."""
+    app = make_app(extra_config={"API_PAGINATION_V1": True})
+    with app.app_context():
+        db.create_all()
+        seed(n=2)
+        db.session.add(
+            ITInventoryItem(
+                id=88101,
+                tenant_id=1,
+                inventory_code="INV-88101",
+                name="Office Chairs",
+                category="Hardware",
+                inventory_category="Fixed Assets",
+                created_by_admin_id=1,
+                total_quantity=10,
+                available_quantity=10,
+            )
+        )
+        db.session.add(
+            ITInventoryItem(
+                id=88102,
+                tenant_id=1,
+                inventory_code="INV-88102",
+                name="Patch Cables",
+                category="Stock",
+                inventory_category="Infrastructure Assets",
+                created_by_admin_id=1,
+                total_quantity=20,
+                available_quantity=20,
+            )
+        )
+        db.session.commit()
+    client, headers = app.test_client(), it_headers(app)
+    chairs = client.post(
+        "/api/it/inventory/items/88101/quantity-status",
+        json={"action": "removed", "quantity": 3, "remark": "Worn seats, dispose three chairs now"},
+        headers=headers,
+    )
+    assert chairs.status_code == 200, chairs.get_json()
+    assert chairs.get_json()["message"] == "Moved to Dead Assets."
+    assert chairs.get_json()["moved"] == 3
+    assert chairs.get_json()["item"]["availableQuantity"] == 7
+    cables = client.post(
+        "/api/it/inventory/items/88102/quantity-status",
+        json={"action": "removed", "quantity": 5, "remark": "Damaged patch leads written off"},
+        headers=headers,
+    )
+    assert cables.status_code == 200, cables.get_json()
+    assert cables.get_json()["moved"] == 5
+    assert cables.get_json()["item"]["availableQuantity"] == 15
+    names = []
+    for tab in ("Fixed Assets", "Infrastructure Assets", "IT Assets"):
+        body = _get(
+            (client, headers),
+            _q("/api/it/inventory/dead-assets", inventory_category=tab, per_page=200),
+        )
+        names.extend(d.get("assetName") or "" for d in body.get("logs") or [])
+    assert any("Office Chairs" in n for n in names), names
+    assert any("Patch Cables" in n for n in names), names
+    with app.app_context():
+        db.session.remove()
+        db.drop_all()
+
+
+def test_repair_and_not_working_qty_fixed_and_infra():
+    """View/Edit Repair and Not Working must accept a selected quantity for office/infra stock."""
+    app = make_app(extra_config={"API_PAGINATION_V1": True})
+    with app.app_context():
+        db.create_all()
+        seed(n=2)
+        db.session.add(
+            ITInventoryItem(
+                id=88201,
+                tenant_id=1,
+                inventory_code="INV-88201",
+                name="Filing Cabinets",
+                category="Hardware",
+                inventory_category="Fixed Assets",
+                created_by_admin_id=1,
+                total_quantity=8,
+                available_quantity=8,
+            )
+        )
+        db.session.add(
+            ITInventoryItem(
+                id=88202,
+                tenant_id=1,
+                inventory_code="INV-88202",
+                name="Rack PDUs",
+                category="Stock",
+                inventory_category="Infrastructure Assets",
+                created_by_admin_id=1,
+                total_quantity=6,
+                available_quantity=6,
+            )
+        )
+        db.session.commit()
+    client, headers = app.test_client(), it_headers(app)
+    nw = client.post(
+        "/api/it/inventory/items/88201/quantity-status",
+        json={"action": "notWorking", "quantity": 2, "remark": "Drawers jammed, quarantine two cabinets"},
+        headers=headers,
+    )
+    assert nw.status_code == 200, nw.get_json()
+    assert nw.get_json()["message"] == "Marked Not Working."
+    assert nw.get_json()["moved"] == 2
+    assert nw.get_json()["item"]["availableQuantity"] == 6
+    assert nw.get_json()["item"]["notWorkingQuantity"] == 2
+    repair = client.post(
+        "/api/it/inventory/items/88202/quantity-status",
+        json={"action": "repair", "quantity": 3, "remark": "Three PDUs need fuse replacement"},
+        headers=headers,
+    )
+    assert repair.status_code == 200, repair.get_json()
+    assert repair.get_json()["message"] == "Sent to Repair."
+    assert repair.get_json()["moved"] == 3
+    assert repair.get_json()["item"]["availableQuantity"] == 3
+    assert repair.get_json()["item"]["repairQuantity"] == 3
     with app.app_context():
         db.session.remove()
         db.drop_all()

@@ -406,8 +406,9 @@ def _total_rows(base, it_tab, args):
 def inventory_overview():
     """
     Catalog rows of one tab for the Asset Overview (view=overview) or Total Assets (view=total)
-    screen: non-software items with a quantity, newest first, each with its newest unit's
-    brand / make / model as ``firstUnit``.
+    screen: non-software items, newest first, each with its newest unit's
+    brand / make / model as ``firstUnit``. Zero-quantity catalog lines stay in the list so
+    the All count matches the header record count.
 
     IT Assets also take ``category`` (type chip), ``hw_type`` and, for mobile / tablet hardware,
     ``project``; ``q`` searches name, hardware type and category. ``status`` (All / Available /

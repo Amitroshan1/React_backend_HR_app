@@ -6,8 +6,9 @@ import {
     shouldEndSessionFor401,
     TENANT_SUSPENDED_CODE,
 } from '../../utils/sessionTimeout';
+import { empTypeFromToken } from '../../utils/sessionTimeout';
 import { getAccessToken, hasSignedInHint, refreshAccessSession } from '../../utils/authSession';
-import { isLikelyNetworkError } from '../../utils/networkStatus';
+import { fetchWithTimeout, isLikelyNetworkError } from '../../utils/networkStatus';
 import { classifyHomepageFailure, deriveProfileGaps } from '../dashboard/ProfileStatusPanel';
 
 const API_BASE_URL = "/api/auth";
@@ -64,13 +65,13 @@ export const UserProvider = ({ children }) => {
 
         const run = (async () => {
             try {
-                const response = await fetch(`${API_BASE_URL}/employee/homepage`, {
+                const response = await fetchWithTimeout(`${API_BASE_URL}/employee/homepage`, {
                     method: 'GET',
                     credentials: 'include',
                     headers: token
                       ? { Authorization: `Bearer ${token}` }
                       : {},
-                });
+                }, 12000);
                 let body = {};
                 try {
                     body = await response.json();
@@ -126,6 +127,16 @@ export const UserProvider = ({ children }) => {
             } catch (err) {
                 console.error("User Context Fetch error:", err);
                 setShellStatus(lastFetchedAtRef.current > 0 ? "stale" : "unavailable");
+                const jwtType = empTypeFromToken(getAccessToken());
+                if (jwtType) {
+                    setUserData((prev) => ({
+                        ...prev,
+                        user: {
+                            ...(prev.user || {}),
+                            emp_type: prev.user?.emp_type || jwtType,
+                        },
+                    }));
+                }
                 if (isLikelyNetworkError(err)) {
                     setProfileStatus(classifyHomepageFailure(0, { error_code: "NETWORK_ERROR" }));
                 } else {

@@ -116,11 +116,19 @@ async function postSessionRefresh() {
   const token = getAccessToken();
   const headers = { "Content-Type": "application/json" };
   if (isLikelyJwt(token)) headers.Authorization = `Bearer ${token}`;
-  const res = await fetch("/api/auth/session/refresh", {
-    method: "POST",
-    credentials: "include",
-    headers,
-  });
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 10000);
+  let res;
+  try {
+    res = await fetch("/api/auth/session/refresh", {
+      method: "POST",
+      credentials: "include",
+      headers,
+      signal: ctrl.signal,
+    });
+  } finally {
+    clearTimeout(timer);
+  }
   const data = await res.json().catch(() => ({}));
   return { res, data };
 }

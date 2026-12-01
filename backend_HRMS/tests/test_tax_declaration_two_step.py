@@ -205,3 +205,87 @@ def test_accounts_reject_final_proof_sets_rejected(app):
     assert "rejected" in (body.get("message") or "").lower()
     assert body["declaration"]["final_proof_status"] == "rejected"
     assert "incomplete" in (body["declaration"].get("final_proof_rejection_reason") or "").lower()
+
+
+def test_accounts_amend_unlocks_final_proof_approved_and_recalculates_tds(app):
+    client = app.test_client()
+    with app.app_context():
+        row = EmployeeTaxDeclaration(
+            admin_id=20,
+            financial_year="2025-26",
+            status="approved",
+            tax_regime="new",
+            final_proof_status="approved",
+            declaration_phase="final",
+        )
+        db.session.add(row)
+        db.session.commit()
+        decl_id = row.id
+
+    acc = _headers(app, 21, "acc@one.com", "Accounts")
+    with patch("website.plan_features.can_access_accounts_panel", return_value=True), \
+         patch("website.plan_features.can_access_finance_panel", return_value=True), \
+         patch(
+             "website.payroll_tds_service.recalculate_payroll_tds_for_financial_year",
+             return_value=1,
+         ) as recalc:
+        listed = client.get(
+            "/api/accounts/tax-declarations?status=final_proof_approved&financial_year=2025-26",
+            headers=acc,
+        )
+        assert listed.status_code == 200, listed.get_json()
+        ids = [d["id"] for d in (listed.get_json() or {}).get("declarations") or []]
+        assert decl_id in ids
+
+        detail = client.get(f"/api/accounts/tax-declarations/{decl_id}", headers=acc)
+        assert detail.status_code == 200, detail.get_json()
+        caps = (detail.get_json() or {}).get("capabilities") or {}
+        assert caps.get("can_amend_unlock") is True
+
+        unlocked = client.post(
+            f"/api/accounts/tax-declarations/{decl_id}/amend",
+            json={"comment": "80C proof was for the wrong FY. Employee must resubmit."},
+            headers=acc,
+        )
+    assert unlocked.status_code == 200, unlocked.get_json()
+    body = unlocked.get_json()
+    assert body["success"] is True
+    assert body["declaration"]["status"] == "draft"
+    assert not body["declaration"].get("final_proof_status")
+    assert recalc.called
+
+    from website.tds_settings import payroll_declaration_statuses
+    from website.payroll_tds_service import resolved_tds_inputs_for_payroll
+
+    with app.app_context():
+        row = EmployeeTaxDeclaration.query.get(decl_id)
+        assert row.status == "draft"
+        assert (row.status or "").lower() not in payroll_declaration_statuses()
+        source = resolved_tds_inputs_for_payroll(20, "2025-26")["declaration_source"]
+        assert source["found"] is False
+        assert "approved" in (source.get("label") or "").lower()
+
+
+def test_amend_blocked_while_final_proof_is_pending(app):
+    client = app.test_client()
+    with app.app_context():
+        row = EmployeeTaxDeclaration(
+            admin_id=20,
+            financial_year="2025-26",
+            status="approved",
+            tax_regime="new",
+            final_proof_status="submitted",
+        )
+        db.session.add(row)
+        db.session.commit()
+        decl_id = row.id
+
+    acc = _headers(app, 21, "acc@one.com", "Accounts")
+    with patch("website.plan_features.can_access_accounts_panel", return_value=True):
+        blocked = client.post(
+            f"/api/accounts/tax-declarations/{decl_id}/amend",
+            json={"comment": "Unlock anyway"},
+            headers=acc,
+        )
+    assert blocked.status_code == 400
+    assert "final proof" in ((blocked.get_json() or {}).get("message") or "").lower()

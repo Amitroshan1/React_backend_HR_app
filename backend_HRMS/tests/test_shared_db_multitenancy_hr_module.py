@@ -99,6 +99,18 @@ def test_search_lists_only_own_tenant(app):
     assert [e["id"] for e in res.get_json()["employees"]] == [4]
 
 
+def test_employee_search_empty_returns_no_employee_message(app):
+    res = app.test_client().get(
+        f"{BASE}/employee/search?circle=HO&emp_type=Accounts",
+        headers=_hr(app, 1),
+    )
+    body = res.get_json()
+    assert res.status_code == 200
+    assert body["success"] is True
+    assert body["employees"] == []
+    assert "No employee exists for Accounts in HO" in (body.get("message") or "")
+
+
 def test_active_employees_only_own_tenant(app):
     res = app.test_client().get(f"{BASE}/employees/active", headers=_hr(app, 1))
     assert sorted(e["id"] for e in res.get_json()["employees"]) == [1, 2]

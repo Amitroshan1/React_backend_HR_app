@@ -37,7 +37,13 @@ export function ExEmployeeDocumentSharing({ onBack }) {
   const addRow = () => setRows((prev) => [...prev, newRow()]);
 
   const removeRow = (localKey) => {
-    setRows((prev) => (prev.length <= 1 ? prev : prev.filter((r) => r.localKey !== localKey)));
+    setRows((prev) => {
+      if (prev.length > 1) {
+        return prev.filter((r) => r.localKey !== localKey);
+      }
+      // Last row: clear the chosen file so Delete still works after upload.
+      return [newRow()];
+    });
   };
 
   const onFilePick = (localKey, fileList) => {
@@ -209,6 +215,7 @@ export function ExEmployeeDocumentSharing({ onBack }) {
                   <span className="ex-doc-share__mini-label">File</span>
                   <input
                     type="file"
+                    key={`${row.localKey}-${row.file?.name || 'empty'}`}
                     onChange={(e) => onFilePick(row.localKey, e.target.files)}
                     disabled={submitting}
                   />
@@ -228,8 +235,8 @@ export function ExEmployeeDocumentSharing({ onBack }) {
                   type="button"
                   className="ex-doc-share__btn-remove"
                   onClick={() => removeRow(row.localKey)}
-                  disabled={submitting || rows.length <= 1}
-                  aria-label="Remove row"
+                  disabled={submitting || (!row.file && !(row.displayName || '').trim() && rows.length <= 1)}
+                  aria-label="Remove uploaded document"
                 >
                   <Trash2 size={18} />
                 </button>

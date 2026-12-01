@@ -551,13 +551,18 @@ export const Account = ()  => {
   useEffect(() => {
     if (selectedTaxDeclId) {
       localStorage.setItem('account_selected_tax_decl_id', String(selectedTaxDeclId));
-    } else {
+    } else if (currentView !== 'taxDeclarationDetail') {
       localStorage.removeItem('account_selected_tax_decl_id');
     }
-  }, [selectedTaxDeclId]);
+  }, [selectedTaxDeclId, currentView]);
 
   useEffect(() => {
     if (currentView === 'taxDeclarationDetail' && !selectedTaxDeclId) {
+      const stored = Number(localStorage.getItem('account_selected_tax_decl_id') || '');
+      if (Number.isFinite(stored) && stored > 0) {
+        setSelectedTaxDeclId(stored);
+        return;
+      }
       setCurrentView('taxDeclarations');
     }
   }, [currentView, selectedTaxDeclId]);

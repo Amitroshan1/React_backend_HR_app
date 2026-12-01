@@ -26,6 +26,36 @@ export function formatAmount(val) {
     return `₹${n.toLocaleString("en-IN")}`;
 }
 
+export function declarationFinalProofStatus(decl) {
+    return String(decl?.final_proof_status || "").trim().toLowerCase();
+}
+
+/** Approved declaration that Accounts/Finance may unlock for employee amendment. */
+export function canAmendUnlockDeclaration(decl) {
+    if (!decl) return false;
+    const status = String(decl.status || "").toLowerCase();
+    const fps = declarationFinalProofStatus(decl);
+    return status === "approved" && ["", "draft", "rejected", "approved"].includes(fps);
+}
+
+export function reviewActionLabel(row) {
+    if (canAmendUnlockDeclaration(row)) return "Amend";
+    const fps = declarationFinalProofStatus(row);
+    if (fps === "rejected") return "Amend again";
+    const status = String(row?.status || "").toLowerCase();
+    if (
+        status === "submitted"
+        || status === "returned_to_accounts"
+        || status === "verified"
+        || fps === "submitted"
+        || fps === "verified"
+        || fps === "returned"
+    ) {
+        return "Review";
+    }
+    return "View";
+}
+
 export function statusBadgeClass(status) {
     const s = (status || "").toLowerCase();
     if (s === "approved") return "tax-decl-status tax-decl-status--approved";

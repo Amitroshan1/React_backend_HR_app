@@ -181,6 +181,32 @@ def test_news_feed_sync_when_jobs_disabled(app, monkeypatch):
     assert sent["n"] == 1
 
 
+def test_news_feed_post_and_history(app):
+    client = app.test_client()
+    created = client.post(
+        "/api/HumanResource/news-feed",
+        data={
+            "title": "Office notice",
+            "content": "Please read",
+            "circle": "DELHI",
+            "emp_type": "All Employees",
+            "send_email": "false",
+        },
+        headers=_hr(app),
+    )
+    assert created.status_code == 201, created.get_json()
+    body = created.get_json()
+    assert body.get("success") is True
+    assert body.get("news_feed", {}).get("id")
+
+    history = client.get("/api/HumanResource/news-feed", headers=_hr(app))
+    listed = history.get_json() or {}
+    assert history.status_code == 200, listed
+    assert listed.get("success") is True
+    ids = [item.get("id") for item in listed.get("items") or []]
+    assert body["news_feed"]["id"] in ids
+
+
 def test_pf_ecr_async_export_and_download(app, monkeypatch):
     from website import jobs
 
