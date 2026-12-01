@@ -102,6 +102,25 @@ def manager_scope_matches_contact(manager_admin, contact):
     return True
 
 
+def _linked_manager_admin(contact, admin_id):
+    """Resolve L1/L2/L3 admin in the contact tenant, including a same-tenant Session.get fallback."""
+    admin = get_admin_in_tenant(admin_id, _contact_tenant_id(contact))
+    if admin:
+        return admin
+    try:
+        from . import db
+        from .models.Admin_models import Admin
+
+        admin = db.session.get(Admin, int(admin_id))
+    except (TypeError, ValueError):
+        return None
+    if not admin:
+        return None
+    if tenant_id_for_admin(admin) != _contact_tenant_id(contact):
+        return None
+    return admin
+
+
 def contact_has_other_manager(contact, employee):
     """
     True when L1/L2/L3 names someone other than the employee.
@@ -117,13 +136,31 @@ def contact_has_other_manager(contact, employee):
         admin_id = getattr(contact, f"{level}_admin_id", None)
         if not admin_id or admin_id == self_id:
             continue
-        admin = get_admin_in_tenant(admin_id, _contact_tenant_id(contact))
+        admin = _linked_manager_admin(contact, admin_id)
         if not admin:
             continue
         if self_email and _norm_email(admin.email) == self_email:
             continue
         return True
     return False
+
+
+def reporting_manager_detail(contact, employee=None):
+    """First assigned manager: L1, then L2, then L3. Used on dashboard and profile."""
+    if not contact:
+        return None
+    self_id = getattr(employee, "id", None) if employee is not None else None
+    self_email = _norm_email(getattr(employee, "email", None)) if employee is not None else ""
+    for level in ("l1", "l2", "l3"):
+        detail = get_manager_detail(contact, level)
+        if not detail.get("id"):
+            continue
+        if self_id and detail["id"] == self_id:
+            continue
+        if self_email and _norm_email(detail.get("email")) == self_email:
+            continue
+        return detail
+    return None
 
 
 def _circle_key_clause():
@@ -235,7 +272,7 @@ def _resolve_email_from_contact(contact, level):
     admin_id = getattr(contact, f"{level}_admin_id", None)
     if not admin_id:
         return ""
-    admin = get_admin_in_tenant(admin_id, _contact_tenant_id(contact))
+    admin = _linked_manager_admin(contact, admin_id)
     if admin and admin.email:
         return (admin.email or "").strip()
     return ""
@@ -286,7 +323,7 @@ def get_manager_detail(contact, level):
     """
     admin_id = getattr(contact, f"{level}_admin_id", None)
     if admin_id:
-        admin = get_admin_in_tenant(admin_id, _contact_tenant_id(contact))
+        admin = _linked_manager_admin(contact, admin_id)
         if admin and getattr(admin, "is_active", True) and not getattr(admin, "is_exited", False):
             return {
                 "id": admin.id,

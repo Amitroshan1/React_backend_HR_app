@@ -109,9 +109,8 @@
 }
 
 .inv-noc .noc-table-status-stack {
-  max-width: none;
-  width: 100%;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  max-width: 220px;
+  width: auto;
 }
 
 @media (max-width: 800px) {

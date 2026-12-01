@@ -439,64 +439,61 @@
 }
 
 .noc-table-status-stack {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
-  gap: 10px;
-  max-width: 760px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
 }
 
 .noc-table-status-stack > div {
-  position: relative;
-  overflow: hidden;
-  min-height: 58px;
-  padding: 10px 12px 10px 14px;
-  border: 1px solid #e2e8f0;
-  border-radius: 14px;
-  background:
-    linear-gradient(135deg, rgba(255, 255, 255, 0.96), rgba(248, 250, 252, 0.9)),
-    radial-gradient(circle at top right, rgba(59, 130, 246, 0.11), transparent 36%);
-  box-shadow: 0 8px 20px rgba(15, 23, 42, 0.05);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  min-height: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: none;
+  box-shadow: none;
 }
 
 .noc-table-status-stack > div::before {
-  content: '';
-  position: absolute;
-  inset: 0 auto 0 0;
-  width: 4px;
-  background: linear-gradient(180deg, #6366f1, #14b8a6);
+  display: none;
 }
 
 .noc-table-status-label {
   display: block;
-  font-size: 10px;
-  font-weight: 800;
-  color: #64748b;
-  margin-bottom: 6px;
-  text-transform: uppercase;
-  letter-spacing: 0.06em;
+  margin: 0;
+  font-size: 12px;
+  font-weight: 600;
+  color: #667895;
+  text-transform: none;
+  letter-spacing: 0;
 }
 
 .noc-table-status-stack .status-pill {
   display: inline-flex;
   align-items: center;
   width: fit-content;
-  border: 1px solid currentColor;
-  box-shadow: 0 2px 8px rgba(15, 23, 42, 0.06);
+  padding: 2px 8px;
+  border: 0;
+  box-shadow: none;
+  font-size: 11px;
+  font-weight: 650;
   text-transform: capitalize;
 }
 
 .noc-table-meta {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  margin-top: 12px;
-  padding: 7px 10px;
-  border-radius: 999px;
-  background: #eef2ff;
-  color: #4338ca;
-  border: 1px solid #c7d2fe;
+  display: block;
+  margin-top: 4px;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: none;
+  color: #8a97ab;
   font-size: 11px;
-  font-weight: 700;
+  font-weight: 500;
   max-width: 100%;
 }
 

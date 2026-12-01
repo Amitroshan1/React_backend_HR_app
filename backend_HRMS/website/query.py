@@ -1237,7 +1237,7 @@ def get_manager_contact_api():
         contact = tenant_manager_contacts().filter(
             func.lower(ManagerContact.circle_name) == circle_lower,
             func.lower(ManagerContact.user_type) == emp_type_lower,
-            ManagerContact.user_email == user_email_param
+            func.lower(func.trim(func.coalesce(ManagerContact.user_email, ""))) == user_email_param.lower(),
         ).first()
     # 2) Fall back to group-level (user_email null or '') so form shows existing L1/L2/L3
     if not contact:
@@ -1317,7 +1317,7 @@ def upsert_manager_contact_api():
         contact = tenant_manager_contacts().filter(
             func.lower(ManagerContact.circle_name) == circle_lower,
             func.lower(ManagerContact.user_type) == emp_type_lower,
-            ManagerContact.user_email == user_email
+            func.lower(func.trim(func.coalesce(ManagerContact.user_email, ""))) == user_email.lower(),
         ).first()
         if not contact:
             contact = ManagerContact(

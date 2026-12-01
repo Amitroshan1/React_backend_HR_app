@@ -277,6 +277,23 @@ def test_manager_assigned_by_email_when_circle_is_blank(app):
     assert created.status_code == 201, created.get_json()
 
 
+def test_l3_only_assignment_allows_purchase(app):
+    """HR often fills L3/L2 and leaves L1 empty. Purchase and reporting still use that person."""
+    client = app.test_client()
+    with app.app_context():
+        ManagerContact.query.delete()
+        db.session.add(ManagerContact(
+            tenant_id=1, circle_name="NHQ", user_type="Inventory",
+            user_email="it@one.com", l3_admin_id=11,
+        ))
+        person = db.session.get(Admin, 10)
+        person.emp_type = "Inventory"
+        db.session.commit()
+
+    created = _submit(client, _it(app))
+    assert created.status_code == 201, created.get_json()
+
+
 def test_assigning_yourself_still_blocks_the_request(app):
     client = app.test_client()
     with app.app_context():

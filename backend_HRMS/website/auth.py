@@ -1184,7 +1184,7 @@ def _employee_homepage_impl():
 
     managers = {"l1": None, "l2": None, "l3": None}
     if manager_contact:
-        from .manager_utils import get_manager_detail
+        from .manager_utils import get_manager_detail, reporting_manager_detail
         for key in ("l1", "l2", "l3"):
             d = get_manager_detail(manager_contact, key)
             name = (d.get("name") or "").strip()
@@ -1194,6 +1194,16 @@ def _employee_homepage_impl():
                     "name": name or None,
                     "email": email,
                     "mobile": d.get("mobile") or "",
+                }
+        # Dashboard "Reporting Manager" historically read only L1. Surface the
+        # first assigned level (L1, then L2, then L3) there as well.
+        if not managers["l1"]:
+            first = reporting_manager_detail(manager_contact, admin)
+            if first:
+                managers["l1"] = {
+                    "name": (first.get("name") or "").strip() or None,
+                    "email": (first.get("email") or "").strip(),
+                    "mobile": first.get("mobile") or "",
                 }
 
     from .manager_utils import user_has_manager_access
@@ -1580,12 +1590,12 @@ def employee_profile():
     # Reporting manager: always resolve from ManagerContact (L1) based on Admin
     reporting_manager_name = ""
     try:
-        from .manager_utils import get_manager_detail, resolve_manager_contact_for_employee
+        from .manager_utils import reporting_manager_detail, resolve_manager_contact_for_employee
 
         manager_contact = resolve_manager_contact_for_employee(admin)
-        if manager_contact:
-            l1 = get_manager_detail(manager_contact, "l1")
-            reporting_manager_name = (l1.get("name") or "").strip()
+        first = reporting_manager_detail(manager_contact, admin)
+        if first:
+            reporting_manager_name = (first.get("name") or first.get("email") or "").strip()
     except Exception:
         pass
     education_list = Education.query.filter_by(admin_id=admin.id).all()

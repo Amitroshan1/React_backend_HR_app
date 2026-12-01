@@ -71,7 +71,9 @@ export function deriveProfileGaps(result) {
     if (leaveMissing) {
         gaps.push({ key: "leave_balance", label: "Leave balance" });
     }
-    const hasManager = Boolean(String(managers.l1?.name || "").trim());
+    const hasManager = Boolean(String(
+        managers.l1?.name || managers.l2?.name || managers.l3?.name || ""
+    ).trim());
     if (!hasManager) {
         gaps.push({ key: "manager", label: "Reporting manager" });
     }

@@ -473,7 +473,7 @@ export const DepartmentNocPanel = ({
                       ) : ownOnly ? (
                         <div className="noc-table-status-stack">
                           <div>
-                            <span className="noc-table-status-label">Manager decision</span>
+                            <span className="noc-table-status-label">Manager</span>
                             <span
                               className={`status-pill status-${(req.resignation_status || "pending").toLowerCase()}`}
                             >
@@ -482,7 +482,7 @@ export const DepartmentNocPanel = ({
                           </div>
                           <div>
                             <span className="noc-table-status-label">
-                              {req.department_label || req.department_key || "Department"} NOC clearance
+                              {req.department_label || req.department_key || "Department"}
                             </span>
                             {(() => {
                               const uploaded = isDepartmentNocUploaded(req);
@@ -518,7 +518,8 @@ export const DepartmentNocPanel = ({
                       </div>
                       )}
                       <span className="noc-table-meta" title="Requested date">
-                        Requested: {formatShort(req.requested_at)} · NOC date: {formatShort(req.noc_date)}
+                        {formatShort(req.requested_at)}
+                        {req.noc_date ? ` · NOC ${formatShort(req.noc_date)}` : ""}
                       </span>
                     </td>
                     <td>

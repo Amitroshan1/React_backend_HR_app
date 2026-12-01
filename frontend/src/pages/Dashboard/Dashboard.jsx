@@ -1922,7 +1922,12 @@ export const Dashboard = () => {
               ? "Ready for instant punch"
               : `Verified ${instantPunchAgeSec} seconds ago`;
     const managerName = (() => {
-        const raw = String(dynamicData.managers?.l1?.name || "").trim();
+        const raw = String(
+            dynamicData.managers?.l1?.name
+            || dynamicData.managers?.l2?.name
+            || dynamicData.managers?.l3?.name
+            || ""
+        ).trim();
         if (!raw || /^(n\/a|na|unassigned|none|-)$/i.test(raw)) return "N/A";
         return raw;
     })();
