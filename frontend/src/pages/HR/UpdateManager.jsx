@@ -1,5 +1,5 @@
 import React, { useState, useCallback, useEffect, useRef } from 'react';
-import { ArrowLeft, Search, UserPlus, Users } from 'lucide-react';
+import { ArrowLeft, Search, UserPlus, Users, MapPin, Building2 } from 'lucide-react';
 import './UpdateManager.css';
 import { usePersistedView } from '../../hooks/usePersistedView';
 import { useRefreshOnNavigate } from '../../hooks/useRefreshOnNavigate';
@@ -12,6 +12,28 @@ const MASTER_OPTIONS_API = '/api/auth/master-options';
 
 const FALLBACK_CIRCLES = ['NHQ', 'Delhi', 'Mumbai', 'Bangalore', 'Hyderabad'];
 const FALLBACK_EMP_TYPES = ['Software Developer', 'Human Resource', 'Accounts', 'Admin'];
+
+const LEVELS = [
+  { key: 'l1', title: 'L1 manager', hint: 'First approver. Optional.' },
+  { key: 'l2', title: 'L2 manager', hint: 'Second approver.' },
+  { key: 'l3', title: 'L3 lead', hint: 'Escalation lead.' },
+];
+
+function PageShell({ onBack, backLabel, kicker, title, subtitle, wide, children }) {
+  return (
+    <div className={`um-page${wide ? ' um-page--wide' : ''}`}>
+      <button type="button" className="um-back" onClick={onBack}>
+        <ArrowLeft size={16} /> {backLabel}
+      </button>
+      <header className="um-head">
+        <p className="um-kicker">{kicker || 'HR · Updates'}</p>
+        <h1>{title}</h1>
+        {subtitle ? <p className="um-sub">{subtitle}</p> : null}
+      </header>
+      {children}
+    </div>
+  );
+}
 
 export const UpdateManager = ({ onBack, circleOptions: propCircleOptions, empTypeOptions: propEmpTypeOptions }) => {
   const [circleOptions, setCircleOptions] = useState(propCircleOptions || FALLBACK_CIRCLES);
@@ -39,7 +61,6 @@ export const UpdateManager = ({ onBack, circleOptions: propCircleOptions, empTyp
     l2_admin_id: null,
     l3_admin_id: null,
   });
-  /** Display strings for typeahead (from API or picker); not sent to API */
   const [levelLabels, setLevelLabels] = useState({ l1: '', l2: '', l3: '' });
   const [pickerOpenFor, setPickerOpenFor] = useState(null);
   const [pickerSearchTerm, setPickerSearchTerm] = useState('');
@@ -334,372 +355,297 @@ export const UpdateManager = ({ onBack, circleOptions: propCircleOptions, empTyp
     setView(returnToSearch ? 'search' : 'assign');
   };
 
-  // --- DETAILS VIEW: Manager form (centered) ---
+  const renderLevelPicker = (level) => {
+    const meta = LEVELS.find((item) => item.key === level);
+    const selected = Boolean(form[`${level}_admin_id`]);
+    const open = pickerOpenFor === level;
+    return (
+      <article key={level} className={`um-level${selected ? ' is-set' : ''}`}>
+        <header className="um-level__head">
+          <span className="um-level__badge">{level.toUpperCase()}</span>
+          <div>
+            <h3>{meta.title}</h3>
+            <p>{meta.hint}</p>
+          </div>
+          {selected ? (
+            <button type="button" className="um-clear" onClick={() => clearPickerSelection(level)}>
+              Clear
+            </button>
+          ) : null}
+        </header>
+        <div className="um-typeahead">
+          <input
+            type="text"
+            placeholder="Search by name, email or employee ID"
+            value={open ? pickerSearchTerm : displayValue(level)}
+            onFocus={() => openPicker(level)}
+            onChange={(e) => open && setPickerSearchTerm(e.target.value)}
+            autoComplete="off"
+          />
+          {open ? (
+            <div className="um-typeahead__list">
+              {pickerLoading ? <div className="um-typeahead__empty">Searching…</div> : null}
+              {!pickerLoading && !pickerSearchTerm.trim() ? (
+                <div className="um-typeahead__empty">Type at least one character. Up to 50 matches.</div>
+              ) : null}
+              {!pickerLoading && pickerSearchTerm.trim() && pickerResults.length === 0 ? (
+                <div className="um-typeahead__empty">No matches. Try different text.</div>
+              ) : null}
+              {!pickerLoading && pickerResults.map((person) => (
+                <button
+                  key={person.id}
+                  type="button"
+                  className="um-typeahead__item"
+                  onClick={() => selectPickerEmployee(level, person)}
+                >
+                  <strong>{person.name || person.email}</strong>
+                  <span>{person.email}{person.emp_id ? ` · ${person.emp_id}` : ''}</span>
+                </button>
+              ))}
+            </div>
+          ) : null}
+        </div>
+      </article>
+    );
+  };
+
   if (view === 'details') {
     return (
-      <div className="manager-page-container">
-        <div className="manager-form-wrapper">
-          <div className="manager-details-column">
-          <button type="button" className="btn-back-updates manager-back-btn" onClick={handleBackFromDetails}>
-            <ArrowLeft size={16} /> {selectedEmployee ? 'Back to Search' : 'Back to Assign'}
-          </button>
-          <div className="details-sidebar-card manager-form-centered">
-            <h2 className="manager-form-title">
-              Manager Contact {selectedEmployee ? `for ${selectedEmployee.name || selectedEmployee.email}` : `for ${form.circle_name} / ${form.user_type}`}
-            </h2>
-            <p className="manager-form-subtitle">
-              {selectedEmployee ? 'Update L1 / L2 / L3 for this employee.' : 'Set default L1 / L2 / L3 managers for all employees in this circle and employee type.'}
-            </p>
-
-            {contactLoading && (
-              <p className="manager-loading">Loading...</p>
+      <PageShell
+        onBack={handleBackFromDetails}
+        backLabel={selectedEmployee ? 'Back to search' : 'Back to assign'}
+        kicker={selectedEmployee ? 'One employee' : 'Circle + department'}
+        title={selectedEmployee
+          ? selectedEmployee.name || selectedEmployee.email || 'Manager contact'
+          : 'Manager contact'}
+        subtitle={selectedEmployee
+          ? 'Set L1, L2 and L3 for this employee. This overrides the default for their circle and department.'
+          : 'Set default L1, L2 and L3 for everyone in this circle and department.'}
+      >
+        <div className="um-card">
+          <dl className="um-meta">
+            <div>
+              <dt>Circle</dt>
+              <dd><MapPin size={14} /> {form.circle_name || '—'}</dd>
+            </div>
+            <div>
+              <dt>Department</dt>
+              <dd><Building2 size={14} /> {form.user_type || '—'}</dd>
+            </div>
+            {form.user_email ? (
+              <div>
+                <dt>Employee</dt>
+                <dd>{form.user_email}</dd>
+              </div>
+            ) : (
+              <div>
+                <dt>Applies to</dt>
+                <dd>All employees in this combo</dd>
+              </div>
             )}
-            {contactError && (
-              <div className="manager-error-msg">{contactError}</div>
-            )}
-            {submitSuccess && (
-              <div className="manager-success-msg">Manager contact saved successfully.</div>
-            )}
-            {submitError && (
-              <div className="manager-error-msg">{submitError}</div>
-            )}
+          </dl>
 
-            {!contactLoading && (
-              <form className="sidebar-form" onSubmit={handleSubmit}>
-                <div className="form-item-group">
-                  <label>Circle</label>
-                  <input type="text" value={form.circle_name} readOnly className="read-only-input" />
-                </div>
-                <div className="form-item-group">
-                  <label>Department / Employee Type</label>
-                  <input type="text" value={form.user_type} readOnly className="read-only-input" />
-                </div>
-                {form.user_email && (
-                  <div className="form-item-group">
-                    <label>Employee Email (optional)</label>
-                    <input type="text" value={form.user_email} readOnly className="read-only-input" />
-                  </div>
-                )}
+          {contactLoading ? <p className="um-status">Loading current managers…</p> : null}
+          {contactError ? <p className="um-alert um-alert--error">{contactError}</p> : null}
+          {submitSuccess ? <p className="um-alert um-alert--ok">Manager contact saved successfully.</p> : null}
+          {submitError ? <p className="um-alert um-alert--error">{submitError}</p> : null}
 
-                <div className="section-divider">Assign Managers (search by name, email or ID)</div>
-                <p className="manager-picker-hint">Type at least one character to search. Results are limited to 50 matches.</p>
-
-                <div className="manager-picker-wrap" ref={pickerContainerRef}>
-                  <div className="section-divider">L1 Manager (Optional)</div>
-                  <div className="form-item-group manager-typeahead-group">
-                    <label>L1 Manager {form.l1_admin_id && (
-                      <button type="button" className="manager-typeahead-clear" onClick={() => clearPickerSelection('l1')}>Clear</button>
-                    )}</label>
-                    <input
-                      type="text"
-                      placeholder="Type name, email or employee ID to search..."
-                      value={pickerOpenFor === 'l1' ? pickerSearchTerm : displayValue('l1')}
-                      onFocus={() => openPicker('l1')}
-                      onChange={(e) => pickerOpenFor === 'l1' && setPickerSearchTerm(e.target.value)}
-                      autoComplete="off"
-                      className="manager-typeahead-input"
-                    />
-                    {pickerOpenFor === 'l1' && (
-                      <div className="manager-typeahead-dropdown">
-                        {pickerLoading && <div className="manager-typeahead-item manager-typeahead-loading">Loading...</div>}
-                        {!pickerLoading && !pickerSearchTerm.trim() && (
-                          <div className="manager-typeahead-item manager-typeahead-empty">Type name, email or employee ID to search.</div>
-                        )}
-                        {!pickerLoading && pickerSearchTerm.trim() && pickerResults.length === 0 && (
-                          <div className="manager-typeahead-item manager-typeahead-empty">No matches. Try different text.</div>
-                        )}
-                        {!pickerLoading && pickerResults.map((o) => (
-                          <button
-                            key={o.id}
-                            type="button"
-                            className="manager-typeahead-item"
-                            onClick={() => selectPickerEmployee('l1', o)}
-                          >
-                            {o.name || o.email} ({o.email})
-                          </button>
-                        ))}
-                      </div>
-                    )}
-                  </div>
-
-                  <div className="section-divider highlight-blue">L2 (Manager)</div>
-                  <div className="form-item-group manager-typeahead-group">
-                    <label>L2 Manager {form.l2_admin_id && (
-                      <button type="button" className="manager-typeahead-clear" onClick={() => clearPickerSelection('l2')}>Clear</button>
-                    )}</label>
-                    <input
-                      type="text"
-                      placeholder="Type name, email or employee ID to search..."
-                      value={pickerOpenFor === 'l2' ? pickerSearchTerm : displayValue('l2')}
-                      onFocus={() => openPicker('l2')}
-                      onChange={(e) => pickerOpenFor === 'l2' && setPickerSearchTerm(e.target.value)}
-                      autoComplete="off"
-                      className="manager-typeahead-input"
-                    />
-                    {pickerOpenFor === 'l2' && (
-                      <div className="manager-typeahead-dropdown">
-                        {pickerLoading && <div className="manager-typeahead-item manager-typeahead-loading">Loading...</div>}
-                        {!pickerLoading && !pickerSearchTerm.trim() && (
-                          <div className="manager-typeahead-item manager-typeahead-empty">Type name, email or employee ID to search.</div>
-                        )}
-                        {!pickerLoading && pickerSearchTerm.trim() && pickerResults.length === 0 && (
-                          <div className="manager-typeahead-item manager-typeahead-empty">No matches. Try different text.</div>
-                        )}
-                        {!pickerLoading && pickerResults.map((o) => (
-                          <button
-                            key={o.id}
-                            type="button"
-                            className="manager-typeahead-item"
-                            onClick={() => selectPickerEmployee('l2', o)}
-                          >
-                            {o.name || o.email} ({o.email})
-                          </button>
-                        ))}
-                      </div>
-                    )}
-                  </div>
-
-                  <div className="section-divider highlight-blue">L3 (Lead)</div>
-                  <div className="form-item-group manager-typeahead-group">
-                    <label>L3 Manager {form.l3_admin_id && (
-                      <button type="button" className="manager-typeahead-clear" onClick={() => clearPickerSelection('l3')}>Clear</button>
-                    )}</label>
-                    <input
-                      type="text"
-                      placeholder="Type name, email or employee ID to search..."
-                      value={pickerOpenFor === 'l3' ? pickerSearchTerm : displayValue('l3')}
-                      onFocus={() => openPicker('l3')}
-                      onChange={(e) => pickerOpenFor === 'l3' && setPickerSearchTerm(e.target.value)}
-                      autoComplete="off"
-                      className="manager-typeahead-input"
-                    />
-                    {pickerOpenFor === 'l3' && (
-                      <div className="manager-typeahead-dropdown">
-                        {pickerLoading && <div className="manager-typeahead-item manager-typeahead-loading">Loading...</div>}
-                        {!pickerLoading && !pickerSearchTerm.trim() && (
-                          <div className="manager-typeahead-item manager-typeahead-empty">Type name, email or employee ID to search.</div>
-                        )}
-                        {!pickerLoading && pickerSearchTerm.trim() && pickerResults.length === 0 && (
-                          <div className="manager-typeahead-item manager-typeahead-empty">No matches. Try different text.</div>
-                        )}
-                        {!pickerLoading && pickerResults.map((o) => (
-                          <button
-                            key={o.id}
-                            type="button"
-                            className="manager-typeahead-item"
-                            onClick={() => selectPickerEmployee('l3', o)}
-                          >
-                            {o.name || o.email} ({o.email})
-                          </button>
-                        ))}
-                      </div>
-                    )}
-                  </div>
-                </div>
-
-                <button type="submit" className="btn-manager-submit" disabled={submitLoading}>
-                  {submitLoading ? 'Saving...' : 'Submit'}
+          {!contactLoading ? (
+            <form className="um-form" onSubmit={handleSubmit}>
+              <div className="um-levels" ref={pickerContainerRef}>
+                {LEVELS.map((item) => renderLevelPicker(item.key))}
+              </div>
+              <div className="um-actions">
+                <button type="submit" className="um-primary" disabled={submitLoading}>
+                  {submitLoading ? 'Saving…' : 'Save managers'}
                 </button>
-              </form>
-            )}
-          </div>
-          </div>
+              </div>
+            </form>
+          ) : null}
         </div>
-      </div>
+      </PageShell>
     );
   }
 
-  // --- LANDING VIEW ---
   if (view === 'landing') {
     return (
-      <div className="manager-search-overlay">
-        <div className="manager-content-wrapper">
-          <div className="search-manager-card manager-landing-card">
-          <div className="manager-card-top-bar">
-            <button type="button" className="manager-in-card-back" onClick={onBack}>
-              <ArrowLeft size={16} /> Back to Updates
-            </button>
-          </div>
-          <h2>Update Manager</h2>
-          <p className="manager-landing-subtitle">Choose how you want to assign or update managers.</p>
-
-          <div className="manager-landing-options">
-            <button
-              type="button"
-              className="manager-landing-card-btn"
-              onClick={() => {
-                setView('assign');
-                setContactError('');
-                setSubmitError('');
-                setSearchError('');
-                if (!filters.circle && circleOptions[0]) setFilters((f) => ({ ...f, circle: circleOptions[0] }));
-                if (!filters.emp_type && empTypeOptions[0]) setFilters((f) => ({ ...f, emp_type: empTypeOptions[0] }));
-              }}
-            >
-              <div className="manager-landing-icon-wrap assign">
-                <UserPlus size={28} />
-              </div>
-              <h3>Assign Manager</h3>
-              <p>Set L1, L2, L3 for an entire emp type + circle. All employees in that combo will use these managers by default.</p>
-            </button>
-
-            <button
-              type="button"
-              className="manager-landing-card-btn"
-              onClick={() => {
-                setView('search');
-                setContactError('');
-                setSubmitError('');
-                setSearchError('');
-              }}
-            >
-              <div className="manager-landing-icon-wrap search">
-                <Users size={28} />
-              </div>
-              <h3>Search Employee</h3>
-              <p>Search by email or emp type + circle, then assign managers to a specific employee.</p>
-            </button>
-          </div>
-          </div>
+      <PageShell
+        onBack={onBack}
+        backLabel="Back to Updates"
+        title="Update Manager"
+        subtitle="Assign the approval chain for a whole circle and department, or for one employee."
+      >
+        <div className="um-choice">
+          <button
+            type="button"
+            className="um-choice__card"
+            onClick={() => {
+              setView('assign');
+              setContactError('');
+              setSubmitError('');
+              setSearchError('');
+              if (!filters.circle && circleOptions[0]) setFilters((f) => ({ ...f, circle: circleOptions[0] }));
+              if (!filters.emp_type && empTypeOptions[0]) setFilters((f) => ({ ...f, emp_type: empTypeOptions[0] }));
+            }}
+          >
+            <span className="um-choice__icon um-choice__icon--assign"><UserPlus size={22} /></span>
+            <span className="um-choice__tag">Group default</span>
+            <h2>Assign by circle and department</h2>
+            <p>Set L1, L2 and L3 once. Everyone in that circle and employee type uses these managers unless a person has their own row.</p>
+          </button>
+          <button
+            type="button"
+            className="um-choice__card"
+            onClick={() => {
+              setView('search');
+              setContactError('');
+              setSubmitError('');
+              setSearchError('');
+            }}
+          >
+            <span className="um-choice__icon um-choice__icon--search"><Users size={22} /></span>
+            <span className="um-choice__tag">One person</span>
+            <h2>Search an employee</h2>
+            <p>Find someone by email, ID, circle or department, then set managers only for that person.</p>
+          </button>
         </div>
-      </div>
+      </PageShell>
     );
   }
 
-  // --- ASSIGN VIEW (emp_type + circle) ---
   if (view === 'assign') {
     return (
-      <div className="manager-search-overlay">
-        <div className="manager-content-wrapper">
-          <div className="search-manager-card">
-          <div className="manager-card-top-bar">
-            <button type="button" className="manager-in-card-back" onClick={() => setView('landing')}>
-              <ArrowLeft size={16} /> Back
+      <PageShell
+        onBack={() => setView('landing')}
+        backLabel="Back"
+        title="Assign by circle and department"
+        subtitle="These managers become the default for every employee in the selected combo."
+      >
+        <div className="um-card">
+          <div className="um-filters">
+            <label>
+              <span>Circle</span>
+              <select value={filters.circle} onChange={(e) => setFilters((f) => ({ ...f, circle: e.target.value }))}>
+                {circleOptions.map((c) => (
+                  <option key={c} value={c}>{c}</option>
+                ))}
+              </select>
+            </label>
+            <label>
+              <span>Employee type</span>
+              <select value={filters.emp_type} onChange={(e) => setFilters((f) => ({ ...f, emp_type: e.target.value }))}>
+                {empTypeOptions.map((t) => (
+                  <option key={t} value={t}>{t}</option>
+                ))}
+              </select>
+            </label>
+          </div>
+          <p className="um-preview">
+            Next step: L1 / L2 / L3 for <strong>{filters.circle || '—'}</strong> · <strong>{filters.emp_type || '—'}</strong>
+          </p>
+          <div className="um-actions">
+            <button
+              type="button"
+              className="um-primary"
+              onClick={handleAssignManager}
+              disabled={contactLoading}
+            >
+              <UserPlus size={18} /> {contactLoading ? 'Loading…' : 'Continue to managers'}
             </button>
           </div>
-          <h2>Assign Manager by Emp Type + Circle</h2>
-          <p className="manager-assign-subtitle">Select circle and employee type. L1, L2, L3 will apply to all employees in this combo.</p>
+          {contactError ? <p className="um-alert um-alert--error">{contactError}</p> : null}
+        </div>
+      </PageShell>
+    );
+  }
 
-          <div className="search-field-box">
-            <label>Circle</label>
+  return (
+    <PageShell
+      wide
+      onBack={() => setView('landing')}
+      backLabel="Back"
+      title="Search employees"
+      subtitle="Use circle and department, or email / employee ID, then open that person’s managers."
+    >
+      <div className="um-card">
+        <div className="um-filters um-filters--three">
+          <label>
+            <span>Circle</span>
             <select value={filters.circle} onChange={(e) => setFilters((f) => ({ ...f, circle: e.target.value }))}>
+              <option value="">Any</option>
               {circleOptions.map((c) => (
                 <option key={c} value={c}>{c}</option>
               ))}
             </select>
-          </div>
-
-          <div className="search-field-box">
-            <label>Employee Type</label>
+          </label>
+          <label>
+            <span>Employee type</span>
             <select value={filters.emp_type} onChange={(e) => setFilters((f) => ({ ...f, emp_type: e.target.value }))}>
+              <option value="">Any</option>
               {empTypeOptions.map((t) => (
                 <option key={t} value={t}>{t}</option>
               ))}
             </select>
-          </div>
-
-          <button
-            type="button"
-            className="btn-execute-search"
-            onClick={handleAssignManager}
-            disabled={contactLoading}
-          >
-            <UserPlus size={18} /> {contactLoading ? 'Loading...' : 'Assign Manager'}
-          </button>
-
-          {contactError && (
-            <div className="manager-search-error">{contactError}</div>
-          )}
-          </div>
+          </label>
+          <label>
+            <span>Email or employee ID</span>
+            <input
+              type="text"
+              placeholder="Optional if circle and type are set"
+              value={filters.identifier}
+              onChange={(e) => setFilters((f) => ({ ...f, identifier: e.target.value }))}
+            />
+          </label>
         </div>
+        <div className="um-actions">
+          <button type="button" className="um-primary" onClick={handleSearch} disabled={searchLoading}>
+            <Search size={18} /> {searchLoading ? 'Searching…' : 'Search'}
+          </button>
+        </div>
+        {searchError ? <p className="um-alert um-alert--error">{searchError}</p> : null}
       </div>
-    );
-  }
 
-  // --- SEARCH VIEW ---
-  return (
-      <div className="manager-search-overlay">
-        <div className="manager-content-wrapper">
-        <div className={`search-manager-card ${employees.length > 0 ? 'has-results' : ''}`}>
-        <div className="manager-card-top-bar">
-          <button type="button" className="manager-in-card-back" onClick={() => setView('landing')}>
-            <ArrowLeft size={16} /> Back
-          </button>
-        </div>
-        <h2>Search Employees</h2>
-
-        <div className="search-field-box">
-          <label>Circle</label>
-          <select value={filters.circle} onChange={(e) => setFilters((f) => ({ ...f, circle: e.target.value }))}>
-            <option value="">Any</option>
-            {circleOptions.map((c) => (
-              <option key={c} value={c}>{c}</option>
-            ))}
-          </select>
-        </div>
-
-        <div className="search-field-box">
-          <label>Employee Type</label>
-          <select value={filters.emp_type} onChange={(e) => setFilters((f) => ({ ...f, emp_type: e.target.value }))}>
-            <option value="">Any</option>
-            {empTypeOptions.map((t) => (
-              <option key={t} value={t}>{t}</option>
-            ))}
-          </select>
-        </div>
-
-        <div className="search-field-box">
-          <label>Employee Email / ID</label>
-          <input
-            type="text"
-            placeholder="Search by email or emp_id (or use circle + type above)"
-            value={filters.identifier}
-            onChange={(e) => setFilters((f) => ({ ...f, identifier: e.target.value }))}
-          />
-        </div>
-
-        <button type="button" className="btn-execute-search" onClick={handleSearch} disabled={searchLoading}>
-          <Search size={18} /> {searchLoading ? 'Searching...' : 'Search'}
-        </button>
-
-        {searchError && (
-          <div className="manager-search-error">{searchError}</div>
-        )}
-
-        {employees.length > 0 && (
-          <div className="manager-results-table-wrap">
-            <p className="manager-results-title">Select an employee to edit manager contact</p>
-            <table className="manager-results-table">
-              <thead>
-                <tr>
-                  <th>Name</th>
-                  <th>Email</th>
-                  <th>Action</th>
+      {employees.length > 0 ? (
+        <div className="um-table-wrap">
+          <div className="um-table-head">
+            <h2>Results</h2>
+            <span>{employees.length} employee{employees.length === 1 ? '' : 's'}</span>
+          </div>
+          <table className="um-table">
+            <thead>
+              <tr>
+                <th>Employee</th>
+                <th>Email</th>
+                <th>ID</th>
+                <th>Circle</th>
+                <th>Department</th>
+                <th></th>
+              </tr>
+            </thead>
+            <tbody>
+              {employees.map((emp) => (
+                <tr key={emp.id}>
+                  <td><strong>{emp.name || '—'}</strong></td>
+                  <td>{emp.email || '—'}</td>
+                  <td>{emp.emp_id || '—'}</td>
+                  <td>{emp.circle || '—'}</td>
+                  <td>{emp.emp_type || '—'}</td>
+                  <td>
+                    <button
+                      type="button"
+                      className="um-row-btn"
+                      onClick={() => handleEditManager(emp)}
+                      disabled={contactLoading}
+                    >
+                      Edit managers
+                    </button>
+                  </td>
                 </tr>
-              </thead>
-              <tbody>
-                {employees.map((emp) => (
-                  <tr key={emp.id}>
-                    <td>{emp.name || '-'}</td>
-                    <td>{emp.email || '-'}</td>
-                    <td>
-                      <button
-                        type="button"
-                        className="view-balance-link"
-                        onClick={() => handleEditManager(emp)}
-                        disabled={contactLoading}
-                      >
-                        Edit Manager
-                      </button>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        )}
+              ))}
+            </tbody>
+          </table>
         </div>
-      </div>
-    </div>
+      ) : null}
+    </PageShell>
   );
 };

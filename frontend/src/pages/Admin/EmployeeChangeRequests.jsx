@@ -140,7 +140,6 @@ export default function EmployeeChangeRequests({
               <tr>
                 <th>Employee</th>
                 <th>Type</th>
-                <th>Changes</th>
                 <th>Requested by</th>
                 <th>Status</th>
                 <th>Decided by</th>
@@ -159,7 +158,6 @@ export default function EmployeeChangeRequests({
                     <div>{row.emp_id || row.employee_email}</div>
                   </td>
                   <td>{row.request_label || 'Profile change'}</td>
-                  <td>{(row.fields || []).map((field) => field.label).join(', ') || '—'}</td>
                   <td>{row.requested_by_name || row.requested_by_email || '—'}</td>
                   <td>{row.status}</td>
                   <td>{row.decided_by_name || '—'}</td>
@@ -183,34 +181,41 @@ export default function EmployeeChangeRequests({
         <section className="admin-change-detail" ref={detailRef}>
           <h2>{selected.employee_name || 'Employee'}</h2>
           <p>
+            {selected.request_label || 'Profile change'}
+            {' · '}
             Requested by {selected.requested_by_name || 'HR'}
             {selected.requested_by_email ? ` (${selected.requested_by_email})` : ''}
             {' · '}
             {when(selected.created_at)}
             {selected.decided_by_name ? ` · ${selected.status} by ${selected.decided_by_name}` : ''}
           </p>
-          <table>
-            <thead>
-              <tr>
-                <th>Field</th>
-                <th>Current</th>
-                <th>Requested</th>
-              </tr>
-            </thead>
-            <tbody>
-              {(selected.fields || []).map((field) => (
-                <tr key={field.field}>
-                  <td>
-                    {field.label}
-                    {field.effective_from ? ` · effective ${field.effective_from}` : ''}
-                    {field.notes ? ` · ${field.notes}` : ''}
-                  </td>
-                  <td>{field.from}</td>
-                  <td>{field.to}</td>
+          <h3 className="admin-change-detail-heading">Changes</h3>
+          {(selected.fields || []).length ? (
+            <table>
+              <thead>
+                <tr>
+                  <th>Field</th>
+                  <th>Current</th>
+                  <th>Requested</th>
                 </tr>
-              ))}
-            </tbody>
-          </table>
+              </thead>
+              <tbody>
+                {(selected.fields || []).map((field) => (
+                  <tr key={field.field || field.label}>
+                    <td>
+                      {field.label}
+                      {field.effective_from ? ` · effective ${field.effective_from}` : ''}
+                      {field.notes ? ` · ${field.notes}` : ''}
+                    </td>
+                    <td>{field.from || '—'}</td>
+                    <td>{field.to || '—'}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          ) : (
+            <p>No field-level changes on this request.</p>
+          )}
           {selected.decision_note ? <p>Note: {selected.decision_note}</p> : null}
           {isAdmin && selected.status === 'pending' ? (
             <div className="admin-change-actions">

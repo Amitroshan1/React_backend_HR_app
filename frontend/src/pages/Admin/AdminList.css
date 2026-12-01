@@ -440,6 +440,13 @@
   font-size: 13px;
 }
 
+.admin-change-detail-heading {
+  margin: 4px 0 8px;
+  font-size: 14px;
+  font-weight: 650;
+  color: #2c3e50;
+}
+
 .admin-change-detail table {
   width: 100%;
   border-collapse: collapse;
