@@ -347,6 +347,12 @@ class ITParcelExportItem(db.Model):
     parcel_export_id = db.Column(db.Integer, db.ForeignKey("it_parcel_exports.id", ondelete="CASCADE"), nullable=False, index=True)
 
     asset_unit_id = db.Column(db.Integer, db.ForeignKey("it_asset_units.id"), nullable=True, index=True)
+    inventory_item_id = db.Column(
+        db.Integer,
+        db.ForeignKey("it_inventory_items.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
     asset_name = db.Column(db.String(150), nullable=False)
     serial_number = db.Column(db.String(120), nullable=True, index=True)
     brand = db.Column(db.String(100), nullable=True)
@@ -356,6 +362,7 @@ class ITParcelExportItem(db.Model):
 
     parcel_export = db.relationship("ITParcelExport", back_populates="items")
     asset_unit = db.relationship("ITAssetUnit", back_populates="parcel_export_items")
+    inventory_item = db.relationship("ITInventoryItem", foreign_keys=[inventory_item_id])
 
 
 class ITParcelImport(db.Model):

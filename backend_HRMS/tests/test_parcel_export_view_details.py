@@ -8,7 +8,13 @@ PNG = (
 
 from it_perf_support import it_headers, make_app, seed
 from website import db
-from website.models.it_models import ITAssetUnit, ITInventoryItem, ITParcelExport, ITParcelExportItem
+from website.models.it_models import (
+    ITAssetTransition,
+    ITAssetUnit,
+    ITInventoryItem,
+    ITParcelExport,
+    ITParcelExportItem,
+)
 
 
 def test_export_list_fills_asset_details_from_linked_unit():
@@ -167,3 +173,74 @@ def test_export_list_shows_unit_photo_as_file_url(tmp_path):
 
     again = client.get("/api/it/parcels/exports?page=1&per_page=50", headers=it_headers(app))
     assert again.status_code == 200, again.get_json()
+
+
+def test_qty_export_detail_uses_stock_photo_from_export_log(tmp_path):
+    """Keyboard-style qty exports have no unit. The photo lives on the inventory item."""
+    app = make_app()
+    app.static_folder = str(tmp_path / "static")
+    (tmp_path / "static").mkdir()
+    with app.app_context():
+        db.create_all()
+        seed(n=1)
+        db.session.add(
+            ITInventoryItem(
+                id=42,
+                tenant_id=1,
+                inventory_code="INV-42",
+                name="zebronics key board",
+                category="Stock",
+                inventory_category="IT Assets",
+                photos_json=[PNG],
+            )
+        )
+        db.session.flush()
+        export = ITParcelExport(
+            tenant_id=1,
+            export_code="EXP-0004",
+            destination="wqdwqw",
+            exported_by_name="qdsawdqsdws",
+            inventory_category="IT Assets",
+        )
+        db.session.add(export)
+        db.session.flush()
+        for _ in range(2):
+            db.session.add(
+                ITParcelExportItem(
+                    parcel_export_id=export.id,
+                    asset_unit_id=None,
+                    inventory_item_id=None,
+                    asset_name="zebronics key board",
+                    serial_number=None,
+                    individual_photo_json=None,
+                )
+            )
+        db.session.add(
+            ITAssetTransition(
+                tenant_id=1,
+                transition_code="TR-EXP-0004",
+                action_code="EXPORT",
+                inventory_item_id=42,
+                remark="Parcel export EXP-0004 to wqdwqw — shipment recorded for parcel log",
+                related_json={
+                    "kind": "parcel_export",
+                    "parcel_export_id": export.id,
+                    "asset_name": "zebronics key board",
+                },
+            )
+        )
+        db.session.commit()
+
+    client = app.test_client()
+    res = client.get("/api/it/parcels/exports?page=1&per_page=50", headers=it_headers(app))
+    body = res.get_json() or {}
+    assert res.status_code == 200, body
+    row = next((e for e in body.get("exports") or [] if e.get("exportCode") == "EXP-0004"), None)
+    assert row, body
+    assets = row.get("assets") or []
+    assert len(assets) == 2
+    for asset in assets:
+        assert asset["assetName"] == "zebronics key board"
+        assert asset["individualPhoto"]
+        assert asset["individualPhoto"].startswith("/api/files/signed/")
+        assert "data:" not in asset["individualPhoto"]

@@ -5,7 +5,7 @@ import { toast } from "react-toastify";
 import { useRefreshOnNavigate } from "../../../../hooks/useRefreshOnNavigate";
 import ClickableImage from "../../../../components/ClickableImage";
 import { openImageInNewTab } from "../../../../utils/openImageInNewTab";
-import {getParcelExports, getParcelImports, toastITApiFailure, syncParcelsFromAPI} from "../../Data";
+import {getInventoryFromStorage, getParcelExports, getParcelImports, toastITApiFailure, syncParcelsFromAPI} from "../../Data";
 import {
   formatParcelBrandModel,
   getParcelAssetDisplayName,
@@ -34,6 +34,16 @@ function parcelMonthKey(value) {
 }
 
 function photoSrc(value) {
+  if (Array.isArray(value)) {
+    for (const item of value) {
+      const src = photoSrc(item);
+      if (src) return src;
+    }
+    return "";
+  }
+  if (value && typeof value === "object") {
+    return photoSrc(value.url || value.data || "");
+  }
   if (typeof value !== "string") return "";
   const src = value.trim();
   if (!src || src === "true" || src === "null") return "";
@@ -46,6 +56,16 @@ function photoSrc(value) {
     return src;
   }
   return "";
+}
+
+function linePhoto(shipment, line) {
+  const own = photoSrc(line?.individualPhoto);
+  if (own) return own;
+  const name = String(line?.assetName || shipment?.assetName || "").trim().toLowerCase();
+  if (!name) return "";
+  const rows = getInventoryFromStorage() || [];
+  const match = rows.find((row) => String(row?.name || "").trim().toLowerCase() === name);
+  return photoSrc(match?.photos);
 }
 
 // ─── Shared modal primitives ──────────────────────────────────────────────────
@@ -197,11 +217,11 @@ function DetailsModal({ asset, onClose }) {
                 {asset.assets.map((a, idx) => (
                   <li key={a.id || idx} className="pcl-sn-item-rich">
                     <div className="pcl-sn-photo-cell">
-                      {photoSrc(a.individualPhoto)
+                      {linePhoto(asset, a)
                         ? (
                           <ClickableImage
-                            src={photoSrc(a.individualPhoto)}
-                            alt={a.serialNo}
+                            src={linePhoto(asset, a)}
+                            alt={a.assetName || a.serialNo || "Exported asset"}
                             className="pcl-sn-indiv-photo"
                           />
                         )

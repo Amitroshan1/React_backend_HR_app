@@ -32,6 +32,7 @@ from .itam.media import persist_itam_media, present_itam_media
 from .models.it_models import (
     ITAssetAssignment,
     ITAssetReturnRequest,
+    ITAssetTransition,
     ITAssetUnit,
     ITDeviceType,
     ITDeletedAssetLog,
@@ -285,6 +286,7 @@ def _ensure_it_write_schema():
         addcol("it_parcel_exports", "exported_by_name")
         addcol("it_parcel_exports", "inventory_category")
         addcol("it_parcel_export_items", "make")
+        addcol("it_parcel_export_items", "inventory_item_id", "INTEGER NULL")
         addcol("it_asset_units", "project_code")
         addcol("it_asset_units", "device_location")
         addcol("it_asset_units", "device_type", "VARCHAR(40) NULL")
@@ -860,7 +862,7 @@ def _media_for_response(row, column, folder):
             column,
             getattr(row, "id", None),
         )
-        return _without_data_urls(value)
+        return value
     try:
         setattr(row, column, stored)
         db.session.commit()
@@ -872,7 +874,7 @@ def _media_for_response(row, column, folder):
             column,
             getattr(row, "id", None),
         )
-        return _without_data_urls(value)
+        return value
     return stored
 
 
@@ -889,8 +891,118 @@ def _present_photos(value):
 
 
 def _present_one_photo(value):
-    photos = _present_photos(value)
-    return photos[0] if photos else None
+    """One image for an exported line. A filed URL wins; an inline image still displays."""
+    shown = _shown_media(value) if value else []
+    if isinstance(shown, str):
+        shown = [shown]
+    if not isinstance(shown, list):
+        return None
+    inline = None
+    for item in shown:
+        if not isinstance(item, str) or not item:
+            continue
+        if item.startswith(("http://", "https://", "/")):
+            return item
+        if item.startswith("data:image/") and inline is None:
+            inline = item
+    return inline
+
+
+def _export_stock_by_name(export_row):
+    """Inventory rows recorded when this shipment was exported, keyed by asset name."""
+    code = (getattr(export_row, "export_code", None) or "").strip()
+    mapping = {}
+    if not code:
+        return mapping
+    needle = f"Parcel export {code}"
+    rows = (
+        it_query(ITAssetTransition)
+        .filter(ITAssetTransition.action_code == "EXPORT")
+        .filter(ITAssetTransition.inventory_item_id.isnot(None))
+        .filter(ITAssetTransition.remark.like(f"{needle}%"))
+        .all()
+    )
+    for row in rows:
+        item = it_get(ITInventoryItem, row.inventory_item_id)
+        if item is None:
+            continue
+        related = row.related_json if isinstance(row.related_json, dict) else {}
+        name = str(related.get("asset_name") or item.name or "").strip().lower()
+        if name:
+            mapping.setdefault(name, item)
+    return mapping
+
+
+def _single_named_inventory(asset_name):
+    name = (asset_name or "").strip()
+    if not name:
+        return None
+    rows = (
+        it_query(ITInventoryItem)
+        .filter(db.func.lower(ITInventoryItem.name) == name.lower())
+        .all()
+    )
+    if len(rows) == 1:
+        return rows[0]
+    with_photo = [row for row in rows if row.photos_json]
+    if len(with_photo) == 1:
+        return with_photo[0]
+    return None
+
+
+def _stock_for_export_line(export_row, item, unit):
+    """Inventory card that owns the photo for a qty export line with no unit."""
+    if unit is not None and getattr(unit, "inventory_item", None) is not None:
+        return unit.inventory_item
+    inv_id = getattr(item, "inventory_item_id", None)
+    if inv_id:
+        found = it_get(ITInventoryItem, inv_id)
+        if found is not None:
+            return found
+    from flask import g
+
+    cache = getattr(g, "_parcel_export_stock", None)
+    if cache is None:
+        cache = {}
+        g._parcel_export_stock = cache
+    export_id = getattr(export_row, "id", None)
+    if export_id not in cache:
+        cache[export_id] = _export_stock_by_name(export_row)
+    mapping = cache[export_id]
+    key = (getattr(item, "asset_name", None) or "").strip().lower()
+    if key and mapping.get(key) is not None:
+        return mapping[key]
+    unique = {row.id: row for row in mapping.values()}
+    if len(unique) == 1:
+        return next(iter(unique.values()))
+    return _single_named_inventory(getattr(item, "asset_name", None))
+
+
+def _attach_stock_photo(item, stock):
+    """Show the inventory photo on this exported line and keep the link for the next sync."""
+    if stock is None:
+        return None
+    source = _media_for_response(stock, "photos_json", "inventory")
+    photo = _present_one_photo(source)
+    try:
+        dirty = False
+        if not item.individual_photo_json and source:
+            copied = persist_itam_media(source, "parcels")
+            if copied:
+                item.individual_photo_json = copied
+                dirty = True
+        if not getattr(item, "inventory_item_id", None):
+            item.inventory_item_id = stock.id
+            dirty = True
+        if dirty:
+            db.session.commit()
+    except Exception:
+        db.session.rollback()
+        current_app.logger.exception(
+            "Could not attach stock photo to export item %s",
+            getattr(item, "id", None),
+        )
+    return photo
 
 
 def _serialize_parcel_import(i):
@@ -919,9 +1031,11 @@ def _parcel_nz(*values):
     return ""
 
 
-def _serialize_parcel_export_item(it):
+def _serialize_parcel_export_item(it, export_row=None):
     unit = it.asset_unit
     inv = unit.inventory_item if unit else None
+    if inv is None and export_row is not None:
+        inv = _stock_for_export_line(export_row, it, unit)
     hw_type = _parcel_nz(getattr(unit, "hw_type", None), getattr(inv, "hw_type", None))
     serial = _parcel_nz(it.serial_number, getattr(unit, "serial_number", None), getattr(unit, "asset_tag", None))
     brand = _parcel_nz(it.brand, getattr(unit, "brand", None))
@@ -938,7 +1052,7 @@ def _serialize_parcel_export_item(it):
     if not photo and unit is not None:
         photo = _present_one_photo(_media_for_response(unit, "photos_json", "units"))
     if not photo and inv is not None:
-        photo = _present_one_photo(_media_for_response(inv, "photos_json", "inventory"))
+        photo = _attach_stock_photo(it, inv)
     purchase = None
     if inv and inv.purchase_date:
         purchase = inv.purchase_date.isoformat()
@@ -976,7 +1090,7 @@ def _serialize_parcel_export(e):
         "photos": _present_photos(_media_for_response(e, "parcel_photos_json", "parcels")),
         "inventoryCategory": (e.inventory_category or "").strip() or None,
         "count": len(items),
-        "assets": [_serialize_parcel_export_item(it) for it in items],
+        "assets": [_serialize_parcel_export_item(it, e) for it in items],
     }
 
 
@@ -4176,9 +4290,27 @@ def create_parcel_export():
         if photo_err:
             db.session.rollback()
             return photo_err
+        linked_inventory_id = inventory_item_id
+        if unit_snapshot is not None and unit_snapshot.inventory_item_id:
+            linked_inventory_id = unit_snapshot.inventory_item_id
+        if not photo:
+            source = None
+            if unit_snapshot is not None and unit_snapshot.photos_json:
+                source = unit_snapshot.photos_json
+            elif linked_inventory_id:
+                stock = it_get(ITInventoryItem, linked_inventory_id)
+                if stock is not None and stock.photos_json:
+                    source = stock.photos_json
+            if source:
+                try:
+                    photo = persist_itam_media(source, "parcels")
+                except (ValueError, OSError, TypeError):
+                    current_app.logger.exception("Export continued without a copied stock photo")
+                    photo = None
         export_item = ITParcelExportItem(
             parcel_export_id=row.id,
             asset_unit_id=asset_unit_id,
+            inventory_item_id=linked_inventory_id,
             asset_name=asset_name,
             serial_number=serial_val,
             brand=brand_val,

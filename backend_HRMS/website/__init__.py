@@ -449,16 +449,16 @@ def create_app():
             tables = set(insp.get_table_names())
             dialect = db.engine.dialect.name
 
-            def addcol(table, col):
+            def addcol(table, col, coltype="VARCHAR(120) NULL"):
                 if table not in tables:
                     return
                 existing = {c["name"] for c in insp.get_columns(table)}
                 if col in existing:
                     return
                 if dialect == "postgresql":
-                    stmt = text(f'ALTER TABLE "{table}" ADD COLUMN {col} VARCHAR(120) NULL')
+                    stmt = text(f'ALTER TABLE "{table}" ADD COLUMN {col} {coltype}')
                 else:
-                    stmt = text(f"ALTER TABLE {table} ADD COLUMN {col} VARCHAR(120) NULL")
+                    stmt = text(f"ALTER TABLE {table} ADD COLUMN {col} {coltype}")
                 with db.engine.begin() as conn:
                     conn.execute(stmt)
                 app.logger.info("Added column %s.%s for parcel free-text tracking", table, col)
@@ -467,6 +467,7 @@ def create_app():
             addcol("it_parcel_exports", "exported_by_name")
             addcol("it_parcel_exports", "inventory_category")
             addcol("it_parcel_export_items", "make")
+            addcol("it_parcel_export_items", "inventory_item_id", "INTEGER NULL")
             addcol("it_asset_units", "project_code")
             addcol("it_asset_units", "device_location")
             addcol("it_asset_units", "device_type")
