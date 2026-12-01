@@ -64,6 +64,8 @@ def _stored_media(values, folder):
         return persist_itam_media(values, folder), None
     except ValueError as exc:
         return None, _err(str(exc))
+    except TypeError:
+        return None, _err("Photo could not be read. Upload the image again.")
     except OSError:
         current_app.logger.exception("IT photo store failed folder=%s", folder)
         return None, _err("Photo could not be stored on the server. Try a smaller image.")
@@ -816,7 +818,83 @@ def _serialize_deleted_log(d):
     }
 
 
+def _contains_data_url(value):
+    if isinstance(value, str):
+        return value.startswith("data:")
+    if isinstance(value, dict):
+        return _contains_data_url(value.get("data") or value.get("url") or "")
+    if isinstance(value, (list, tuple)):
+        return any(_contains_data_url(item) for item in value)
+    return False
+
+
+def _without_data_urls(value):
+    """Drop inline image data so a list response stays small when a file write fails."""
+    if isinstance(value, str):
+        return None if value.startswith("data:") else value
+    if isinstance(value, dict):
+        raw = str(value.get("data") or value.get("url") or "")
+        return None if raw.startswith("data:") else value
+    if isinstance(value, (list, tuple)):
+        return [item for item in (_without_data_urls(v) for v in value) if item]
+    return None
+
+
+def _media_for_response(row, column, folder):
+    """
+    Photo value safe to put in a parcel list.
+
+    Inline ``data:`` images are written to the company file store and the row keeps
+    the short key. A failed write is left out of the response so one oversized photo
+    cannot fail the whole import/export sync.
+    """
+    value = getattr(row, column, None)
+    if not _contains_data_url(value):
+        return value
+    try:
+        stored = persist_itam_media(value, folder)
+    except (ValueError, OSError, TypeError):
+        current_app.logger.exception(
+            "Could not store inline photo %s.%s id=%s",
+            getattr(row, "__tablename__", type(row).__name__),
+            column,
+            getattr(row, "id", None),
+        )
+        return _without_data_urls(value)
+    try:
+        setattr(row, column, stored)
+        db.session.commit()
+    except Exception:
+        db.session.rollback()
+        current_app.logger.exception(
+            "Could not save stored photo key %s.%s id=%s",
+            getattr(row, "__tablename__", type(row).__name__),
+            column,
+            getattr(row, "id", None),
+        )
+        return _without_data_urls(value)
+    return stored
+
+
+def _present_photos(value):
+    shown = _shown_media(value) if value else []
+    if isinstance(shown, str):
+        shown = [shown]
+    if not isinstance(shown, list):
+        return []
+    return [
+        item for item in shown
+        if isinstance(item, str) and item and not item.startswith("data:")
+    ]
+
+
+def _present_one_photo(value):
+    photos = _present_photos(value)
+    return photos[0] if photos else None
+
+
 def _serialize_parcel_import(i):
+    photos = _present_photos(_media_for_response(i, "photos_json", "parcels"))
     return {
         "id": i.id,
         "importCode": i.import_code,
@@ -827,7 +905,7 @@ def _serialize_parcel_import(i):
         "receivedByAdminId": i.received_by_admin_id,
         "receivedBy": (i.received_by_name or "").strip() or _admin_name(i.received_by_admin),
         "date": _iso(i.received_at),
-        "photos": _shown_media(i.photos_json or []),
+        "photos": photos,
     }
 
 
@@ -856,13 +934,11 @@ def _serialize_parcel_export_item(it):
     laptop_code = ""
     if hw_type.lower() == "laptop":
         laptop_code = _parcel_nz(model, unit_code)
-    photo_raw = it.individual_photo_json
-    if isinstance(photo_raw, list):
-        photo_raw = photo_raw[0] if photo_raw else None
-    photo = _shown_media(photo_raw) if photo_raw else None
-    if not photo and unit and unit.photos_json:
-        unit_photos = _shown_media(unit.photos_json or [])
-        photo = unit_photos[0] if unit_photos else None
+    photo = _present_one_photo(_media_for_response(it, "individual_photo_json", "parcels"))
+    if not photo and unit is not None:
+        photo = _present_one_photo(_media_for_response(unit, "photos_json", "units"))
+    if not photo and inv is not None:
+        photo = _present_one_photo(_media_for_response(inv, "photos_json", "inventory"))
     purchase = None
     if inv and inv.purchase_date:
         purchase = inv.purchase_date.isoformat()
@@ -888,6 +964,7 @@ def _serialize_parcel_export_item(it):
 
 
 def _serialize_parcel_export(e):
+    items = list(e.items or [])
     return {
         "id": e.id,
         "exportCode": e.export_code,
@@ -896,10 +973,27 @@ def _serialize_parcel_export(e):
         "exportedByAdminId": e.exported_by_admin_id,
         "exportedBy": (e.exported_by_name or "").strip() or _admin_name(e.exported_by_admin),
         "date": _iso(e.exported_at),
-        "photos": _shown_media(e.parcel_photos_json or []),
+        "photos": _present_photos(_media_for_response(e, "parcel_photos_json", "parcels")),
         "inventoryCategory": (e.inventory_category or "").strip() or None,
-        "count": len(e.items),
-        "assets": [_serialize_parcel_export_item(it) for it in e.items],
+        "count": len(items),
+        "assets": [_serialize_parcel_export_item(it) for it in items],
+    }
+
+
+def _serialize_parcel_export_bare(e):
+    """Shipment row without photos, used when photo loading fails for that row."""
+    return {
+        "id": e.id,
+        "exportCode": e.export_code,
+        "to": e.destination,
+        "idNo": e.id_no,
+        "exportedByAdminId": e.exported_by_admin_id,
+        "exportedBy": (e.exported_by_name or "").strip() or _admin_name(e.exported_by_admin),
+        "date": _iso(e.exported_at),
+        "photos": [],
+        "inventoryCategory": (e.inventory_category or "").strip() or None,
+        "count": 0,
+        "assets": [],
     }
 
 
@@ -966,7 +1060,7 @@ def _next_code(prefix, model, field_name):
     return f"{prefix}-{str(n).zfill(4)}"
 
 
-def _paginate_parcel_rows(model, *, page, per_page):
+def _paginate_parcel_rows(model, *, page, per_page, options=()):
     """
     Page by primary key id only, then load full rows.
 
@@ -990,7 +1084,7 @@ def _paginate_parcel_rows(model, *, page, per_page):
     if not ids:
         items = []
     else:
-        found = model.query.filter(model.id.in_(ids)).all()
+        found = model.query.options(*options).filter(model.id.in_(ids)).all()
         by_id = {row.id: row for row in found}
         items = [by_id[i] for i in ids if i in by_id]
     return {
@@ -3769,10 +3863,34 @@ def list_parcel_imports():
         per_page = 50
     per_page = min(max(per_page, 1), 100)
 
-    pagination = _paginate_parcel_rows(ITParcelImport, page=page, per_page=per_page)
+    pagination = _paginate_parcel_rows(
+        ITParcelImport,
+        page=page,
+        per_page=per_page,
+        options=(defer(ITParcelImport.photos_json),),
+    )
+    imports = []
+    for row in pagination["items"]:
+        try:
+            imports.append(_serialize_parcel_import(row))
+        except Exception:
+            current_app.logger.exception("Parcel import %s could not be serialized", getattr(row, "id", None))
+            db.session.rollback()
+            imports.append({
+                "id": row.id,
+                "importCode": row.import_code,
+                "from": row.source,
+                "assetName": row.asset_name,
+                "count": row.count,
+                "idNo": row.id_no,
+                "receivedByAdminId": row.received_by_admin_id,
+                "receivedBy": (row.received_by_name or "").strip() or _admin_name(row.received_by_admin),
+                "date": _iso(row.received_at),
+                "photos": [],
+            })
     return _ok(
         {
-            "imports": [_serialize_parcel_import(r) for r in pagination["items"]],
+            "imports": imports,
             "page": pagination["page"],
             "per_page": pagination["per_page"],
             "total": pagination["total"],
@@ -3853,10 +3971,32 @@ def list_parcel_exports():
         per_page = 50
     per_page = min(max(per_page, 1), 100)
 
-    pagination = _paginate_parcel_rows(ITParcelExport, page=page, per_page=per_page)
+    pagination = _paginate_parcel_rows(
+        ITParcelExport,
+        page=page,
+        per_page=per_page,
+        options=(
+            defer(ITParcelExport.parcel_photos_json),
+            selectinload(ITParcelExport.items).options(
+                defer(ITParcelExportItem.individual_photo_json),
+                selectinload(ITParcelExportItem.asset_unit).options(
+                    defer(ITAssetUnit.photos_json),
+                    selectinload(ITAssetUnit.inventory_item).defer(ITInventoryItem.photos_json),
+                ),
+            ),
+        ),
+    )
+    exports = []
+    for row in pagination["items"]:
+        try:
+            exports.append(_serialize_parcel_export(row))
+        except Exception:
+            current_app.logger.exception("Parcel export %s could not be serialized", getattr(row, "id", None))
+            db.session.rollback()
+            exports.append(_serialize_parcel_export_bare(row))
     return _ok(
         {
-            "exports": [_serialize_parcel_export(r) for r in pagination["items"]],
+            "exports": exports,
             "page": pagination["page"],
             "per_page": pagination["per_page"],
             "total": pagination["total"],

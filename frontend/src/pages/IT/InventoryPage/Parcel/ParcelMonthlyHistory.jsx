@@ -210,7 +210,14 @@ export default function ParcelMonthlyHistory({
                 <button type="button" className="pcl-hist-ghost" onClick={() => onOpenMonthLog(row.month)}>
                   View log
                 </button>
-                <button type="button" className="pcl-hist-solid" onClick={() => onOpenMonthRecords(row.month)}>
+                <button
+                  type="button"
+                  className="pcl-hist-solid"
+                  onClick={() => onOpenMonthRecords(
+                    row.month,
+                    row.imports.shipments === 0 && row.exports.shipments > 0 ? "exported" : "imported",
+                  )}
+                >
                   View records
                 </button>
               </div>

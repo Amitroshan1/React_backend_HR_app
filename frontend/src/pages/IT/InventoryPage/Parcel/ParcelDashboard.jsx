@@ -5,7 +5,7 @@ import { toast } from "react-toastify";
 import { useRefreshOnNavigate } from "../../../../hooks/useRefreshOnNavigate";
 import ClickableImage from "../../../../components/ClickableImage";
 import { openImageInNewTab } from "../../../../utils/openImageInNewTab";
-import {toastITApiFailure, syncParcelsFromAPI} from "../../Data";
+import {getParcelExports, getParcelImports, toastITApiFailure, syncParcelsFromAPI} from "../../Data";
 import {
   formatParcelBrandModel,
   getParcelAssetDisplayName,
@@ -27,15 +27,26 @@ const EXPORT_CATEGORY_FILTERS = [
 ];
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
-const readImported = () => {
-  try { return JSON.parse(localStorage.getItem("pcl_imported") || "[]"); }
-  catch { return []; }
-};
+function parcelMonthKey(value) {
+  const text = String(value || "");
+  const match = text.match(/^(\d{4})-(\d{2})/);
+  return match ? `${match[1]}-${match[2]}` : "";
+}
 
-const readExported = () => {
-  try { return JSON.parse(localStorage.getItem("pcl_exported") || "[]"); }
-  catch { return []; }
-};
+function photoSrc(value) {
+  if (typeof value !== "string") return "";
+  const src = value.trim();
+  if (!src || src === "true" || src === "null") return "";
+  if (
+    src.startsWith("data:image/")
+    || src.startsWith("http://")
+    || src.startsWith("https://")
+    || src.startsWith("/")
+  ) {
+    return src;
+  }
+  return "";
+}
 
 // ─── Shared modal primitives ──────────────────────────────────────────────────
 
@@ -72,12 +83,13 @@ function ModalDetailRow({ label, value }) {
 }
 
 function ModalPhotoGrid({ photos, label }) {
-  if (!photos?.length) return null;
+  const sources = (photos || []).map(photoSrc).filter(Boolean);
+  if (!sources.length) return null;
   return (
     <div className="pcl-modal-sn-section">
-      <span className="pcl-modal-label">📦 {label} ({photos.length})</span>
+      <span className="pcl-modal-label">📦 {label} ({sources.length})</span>
       <div className="pcl-parcel-photo-grid">
-        {photos.map((src, i) => (
+        {sources.map((src, i) => (
           <button
             key={i}
             type="button"
@@ -185,10 +197,10 @@ function DetailsModal({ asset, onClose }) {
                 {asset.assets.map((a, idx) => (
                   <li key={a.id || idx} className="pcl-sn-item-rich">
                     <div className="pcl-sn-photo-cell">
-                      {a.individualPhoto
+                      {photoSrc(a.individualPhoto)
                         ? (
                           <ClickableImage
-                            src={a.individualPhoto}
+                            src={photoSrc(a.individualPhoto)}
                             alt={a.serialNo}
                             className="pcl-sn-indiv-photo"
                           />
@@ -228,10 +240,10 @@ function DetailsModal({ asset, onClose }) {
                 {serialNumbers.map((sn) => (
                   <li key={sn} className="pcl-sn-item-rich">
                     <div className="pcl-sn-photo-cell">
-                      {photoBySerial[sn]
+                      {photoSrc(photoBySerial[sn])
                         ? (
                           <ClickableImage
-                            src={photoBySerial[sn]}
+                            src={photoSrc(photoBySerial[sn])}
                             alt={sn}
                             className="pcl-sn-indiv-photo"
                           />
@@ -284,25 +296,28 @@ export default function Parcel() {
   const monthFilter = /^\d{4}-\d{2}$/.test(searchParams.get("month") || "")
     ? searchParams.get("month")
     : "";
+  const recordsSide = searchParams.get("side") === "exported" ? "exported" : "imported";
 
   const [importedData, setImportedData] = useState([]);
   const [exportedData, setExportedData] = useState([]);
-  const [activeTab,         setActiveTab]         = useState("imported");
+  const [manualTab,         setManualTab]         = useState(null);
   const [exportCategory,    setExportCategory]    = useState("All");
   const [search,            setSearch]            = useState("");
   const [page,              setPage]              = useState(1);
+  const navKey = `${view}|${monthFilter}|${recordsSide}`;
+  const [navSeen, setNavSeen] = useState(navKey);
+  if (navSeen !== navKey) {
+    setNavSeen(navKey);
+    setManualTab(null);
+    setExportCategory("All");
+    setSearch("");
+    setPage(1);
+  }
+  const activeTab = manualTab || recordsSide;
 
   const [detailAsset,   setDetailAsset]   = useState(null);
   const [importDetail,  setImportDetail]  = useState(null);
   const [photoPreview,  setPhotoPreview]  = useState(null);
-
-  useEffect(() => {
-    if (view !== "parcels") return;
-    setActiveTab("imported");
-    setExportCategory("All");
-    setSearch("");
-    setPage(1);
-  }, [view]);
 
   const setView = useCallback(
     (next, extra = {}) => {
@@ -310,6 +325,9 @@ export default function Parcel() {
       if (next === "log") params.tab = "log";
       if (next === "history") params.tab = "history";
       if (extra.month && /^\d{4}-\d{2}$/.test(extra.month)) params.month = extra.month;
+      if ((extra.side === "exported" || extra.side === "imported") && extra.month) {
+        params.side = extra.side;
+      }
       setSearchParams(params);
     },
     [setSearchParams],
@@ -322,16 +340,18 @@ export default function Parcel() {
   // ── Data loading ───────────────────────────────────────────────────────────
   const loadData = useCallback(async () => {
     try {
-      await syncParcelsFromAPI();
+      const data = await syncParcelsFromAPI({ quiet: true });
+      setImportedData(data?.imports || []);
+      setExportedData(data?.exports || []);
     } catch (err) {
       console.error("[ParcelDashboard] API sync failed, using cached parcels:", err);
       toastITApiFailure(
           err,
           "Could not sync parcels from the server. Showing cached data.",
         );
+      setImportedData(getParcelImports());
+      setExportedData(getParcelExports());
     }
-    setImportedData(readImported());
-    setExportedData(readExported());
   }, []);
 
   useRefreshOnNavigate(loadData);
@@ -346,25 +366,38 @@ export default function Parcel() {
   }, [loadData]);
 
   // ── Derived state ──────────────────────────────────────────────────────────
-  const rawData = activeTab === "exported" ? exportedData : importedData;
+  const inSelectedMonth = useCallback(
+    (rows) => (
+      monthFilter
+        ? rows.filter((r) => parcelMonthKey(r.date) === monthFilter)
+        : rows
+    ),
+    [monthFilter],
+  );
+  const monthImports = useMemo(
+    () => inSelectedMonth(importedData),
+    [importedData, inSelectedMonth],
+  );
+  const monthExports = useMemo(
+    () => inSelectedMonth(exportedData),
+    [exportedData, inSelectedMonth],
+  );
+  const rawData = activeTab === "exported" ? monthExports : monthImports;
 
   const exportCountByCategory = useMemo(() => {
     const counts = Object.fromEntries(
       EXPORT_CATEGORY_FILTERS.map((c) => [c.id, 0])
     );
-    exportedData.forEach((r) => {
+    monthExports.forEach((r) => {
       const cat = r.category || "";
       if (counts[cat] !== undefined) counts[cat]++;
       counts.All++;
     });
     return counts;
-  }, [exportedData]);
+  }, [monthExports]);
 
   const filtered = useMemo(() => {
     let rows = rawData;
-    if (monthFilter) {
-      rows = rows.filter((r) => String(r.date || "").slice(0, 7) === monthFilter);
-    }
     if (activeTab === "exported" && exportCategory !== "All") {
       rows = rows.filter((r) => r.category === exportCategory);
     }
@@ -380,14 +413,14 @@ export default function Parcel() {
         String(r.exportedBy ?? "").toLowerCase().includes(q) ||
         String(r.category ?? "").toLowerCase().includes(q)
     );
-  }, [rawData, search, activeTab, exportCategory, monthFilter]);
+  }, [rawData, search, activeTab, exportCategory]);
 
   const totalPages = Math.max(1, Math.ceil(filtered.length / PER_PAGE));
   const paginated  = filtered.slice((page - 1) * PER_PAGE, page * PER_PAGE);
 
   // ── Handlers ───────────────────────────────────────────────────────────────
   const handleTabChange = useCallback((tab) => {
-    setActiveTab(tab);
+    setManualTab(tab);
     setExportCategory("All");
     setSearch("");
     setPage(1);
@@ -467,7 +500,7 @@ export default function Parcel() {
           imports={importedData}
           exports={exportedData}
           onOpenMonthLog={(month) => setView("log", { month })}
-          onOpenMonthRecords={(month) => setView("parcels", { month })}
+          onOpenMonthRecords={(month, side) => setView("parcels", { month, side })}
         />
       ) : (
         <>
@@ -480,7 +513,7 @@ export default function Parcel() {
             onClick={() => handleTabChange("imported")}
           >
             📥 Imported
-            <span className="pcl-tab-badge">{importedData.length}</span>
+            <span className="pcl-tab-badge">{monthImports.length}</span>
           </button>
           <button
             type="button"
@@ -488,7 +521,7 @@ export default function Parcel() {
             onClick={() => handleTabChange("exported")}
           >
             📤 Exported
-            <span className="pcl-tab-badge">{exportedData.length}</span>
+            <span className="pcl-tab-badge">{monthExports.length}</span>
           </button>
         </div>
 
@@ -588,12 +621,12 @@ export default function Parcel() {
               {paginated.length === 0 ? (
                 <tr>
                   <td colSpan={8} className="pcl-empty">
-                    {rawData.length === 0
+                    {monthFilter && rawData.length === 0
+                      ? `No ${activeTab} records in ${monthFilter}.`
+                      : (activeTab === "exported" ? exportedData : importedData).length === 0
                       ? activeTab === "imported"
                         ? 'No imports yet. Use "+ Add in Import" to add records.'
                         : "No exports yet. Export assets to see them here."
-                      : monthFilter
-                        ? `No ${activeTab} records in ${monthFilter}.`
                       : activeTab === "exported" && exportCategory !== "All"
                         ? `No exports in ${EXPORT_CATEGORY_FILTERS.find((c) => c.id === exportCategory)?.label || exportCategory}.`
                         : `No ${activeTab} records match your search.`}

@@ -108,6 +108,9 @@ def _write_data_url(raw: str, tenant_id: int, folder: str) -> str:
 
 def persist_itam_media(value, folder: str, tenant_id: Optional[int] = None):
     """Stored key, or a list of keys. ``value`` may be one item or a list."""
+    # Slim caches sometimes send ``true`` after dropping a photo blob. Ignore scalars.
+    if isinstance(value, bool) or isinstance(value, (int, float)):
+        value = None
     tid = int(tenant_id if tenant_id is not None else get_current_tenant_id())
     single = isinstance(value, (str, dict)) or value is None
     items = [value] if single else list(value or [])

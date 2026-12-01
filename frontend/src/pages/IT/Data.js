@@ -49,6 +49,27 @@ const HEAVY_MEDIA_KEYS = new Set([
   "individualPhoto",
 ]);
 
+/** Keep short file/signed URLs. Drop inline data URLs so localStorage stays under quota. */
+function _isStoredMediaUrl(value) {
+  return (
+    typeof value === "string" &&
+    value.length > 0 &&
+    value.length <= 2000 &&
+    !value.startsWith("data:")
+  );
+}
+
+function _slimMediaValue(value) {
+  if (Array.isArray(value)) {
+    return value.map(_slimMediaValue).filter(_isStoredMediaUrl);
+  }
+  if (_isStoredMediaUrl(value)) return value;
+  if (value && typeof value === "object") {
+    return _slimMediaValue(value.url || value.data || null);
+  }
+  return null;
+}
+
 /** Strip base64 / media blobs so localStorage stays under browser quota. */
 function _slimForLocalStorage(value) {
   if (Array.isArray(value)) return value.map(_slimForLocalStorage);
@@ -56,7 +77,8 @@ function _slimForLocalStorage(value) {
   const out = {};
   for (const [k, v] of Object.entries(value)) {
     if (HEAVY_MEDIA_KEYS.has(k)) {
-      out[k] = Array.isArray(v) ? [] : v ? true : null;
+      const slim = _slimMediaValue(v);
+      out[k] = Array.isArray(v) ? slim : slim || null;
       continue;
     }
     out[k] = _slimForLocalStorage(v);
@@ -1180,6 +1202,30 @@ const _toLocalTicket = (t) => ({
   status: t.status || "pending",
 });
 
+function _photoUrl(value) {
+  if (typeof value === "string") {
+    const src = value.trim();
+    if (!src || src === "true" || src === "null") return null;
+    return src;
+  }
+  if (Array.isArray(value)) {
+    for (const item of value) {
+      const src = _photoUrl(item);
+      if (src) return src;
+    }
+    return null;
+  }
+  if (value && typeof value === "object") {
+    return _photoUrl(value.url || value.data || "");
+  }
+  return null;
+}
+
+function _photoList(value) {
+  const list = Array.isArray(value) ? value : value ? [value] : [];
+  return list.map(_photoUrl).filter(Boolean);
+}
+
 const _toLocalParcelImport = (r) => ({
   id: r.importCode || r.id,
   assetName: r.assetName || "",
@@ -1188,7 +1234,7 @@ const _toLocalParcelImport = (r) => ({
   date: (r.date || "").split("T")[0] || "",
   idNo: r.idNo || "",
   receivedBy: r.receivedBy || "",
-  photos: r.photos || [],
+  photos: _photoList(r.photos),
 });
 
 const _toLocalParcelExport = (r) => ({
@@ -1220,9 +1266,9 @@ const _toLocalParcelExport = (r) => ({
     laptopCode: a.laptopCode || a.laptop_code || "",
     projectCode: a.projectCode || a.project_code || "",
     purchaseDate: a.purchaseDate || a.purchase_date || "",
-    individualPhoto: a.individualPhoto || null,
+    individualPhoto: _photoUrl(a.individualPhoto),
   })),
-  photos: r.photos || [],
+  photos: _photoList(r.photos),
 });
 
 let _itSyncQueued = null;
@@ -1701,17 +1747,37 @@ async function _fetchAllParcelPages(path, listKey) {
   return allRows;
 }
 
-export const syncParcelsFromAPI = async () => {
+const PARCEL_IMPORTS_KEY = "pcl_imported";
+const PARCEL_EXPORTS_KEY = "pcl_exported";
+
+export const getParcelImports = () => _getCached(PARCEL_IMPORTS_KEY, []);
+export const getParcelExports = () => _getCached(PARCEL_EXPORTS_KEY, []);
+
+let _parcelSync = null;
+
+async function _loadParcelsFromAPI() {
   const [importsRows, exportsRows] = await Promise.all([
     _fetchAllParcelPages("/parcels/imports", "imports"),
     _fetchAllParcelPages("/parcels/exports", "exports"),
   ]);
   const imports = importsRows.map(_toLocalParcelImport);
   const exports = exportsRows.map(_toLocalParcelExport);
-  _safePersist("pcl_imported", imports);
-  _safePersist("pcl_exported", exports);
-  notifyInventoryChange();
+  _safePersist(PARCEL_IMPORTS_KEY, imports);
+  _safePersist(PARCEL_EXPORTS_KEY, exports);
   return { imports, exports };
+}
+
+export const syncParcelsFromAPI = async ({ quiet = false } = {}) => {
+  // Share one in-flight load. Callers that only refresh the screen pass quiet so
+  // the inventory-updated listener does not start another sync forever.
+  if (!_parcelSync) {
+    _parcelSync = _loadParcelsFromAPI().finally(() => {
+      _parcelSync = null;
+    });
+  }
+  const data = await _parcelSync;
+  if (!quiet) notifyInventoryChange();
+  return data;
 };
 
 export const fetchParcelMonthlySummaryAPI = async (year) => {

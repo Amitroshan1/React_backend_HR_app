@@ -1,6 +1,11 @@
 """Export View Details must include stored unit identity, not blank brand/serial."""
 from datetime import date
 
+PNG = (
+    "data:image/png;base64,"
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
+)
+
 from it_perf_support import it_headers, make_app, seed
 from website import db
 from website.models.it_models import ITAssetUnit, ITInventoryItem, ITParcelExport, ITParcelExportItem
@@ -84,3 +89,81 @@ def test_export_list_fills_asset_details_from_linked_unit():
     assert asset["purchaseDate"] == "2025-03-12"
     for key in ("assetName", "serialNo", "brand", "make", "model", "hwType"):
         assert str(asset.get(key) or "").strip(), f"blank {key}: {asset}"
+
+
+def test_export_list_shows_unit_photo_as_file_url(tmp_path):
+    """A unit photo stored inline must sync as a file URL, not fail the export list."""
+    app = make_app()
+    app.static_folder = str(tmp_path / "static")
+    (tmp_path / "static").mkdir()
+    with app.app_context():
+        db.create_all()
+        seed(n=1)
+        db.session.add(
+            ITInventoryItem(
+                id=41,
+                tenant_id=1,
+                inventory_code="INV-41",
+                name="Handset",
+                category="Hardware",
+                inventory_category="IT Assets",
+                hw_type="Mobile",
+                photos_json=[PNG],
+            )
+        )
+        db.session.flush()
+        db.session.add(
+            ITAssetUnit(
+                id=501,
+                inventory_item_id=41,
+                unit_code="MOBILE-f85f4711868b",
+                asset_name="ewreew",
+                category="Hardware",
+                hw_type="Mobile",
+                brand="ewreew",
+                model="eewereeew",
+                serial_number="wrererwerwe",
+                imei1="231312312323123",
+                project_code="1122334",
+                status="exported",
+                photos_json=[PNG],
+            )
+        )
+        db.session.flush()
+        export = ITParcelExport(
+            tenant_id=1,
+            export_code="EXP-0006",
+            destination="wefwe",
+            id_no="2432",
+            exported_by_name="sfsf",
+            inventory_category="IT Assets",
+            parcel_photos_json=[PNG],
+        )
+        db.session.add(export)
+        db.session.flush()
+        db.session.add(
+            ITParcelExportItem(
+                parcel_export_id=export.id,
+                asset_unit_id=501,
+                asset_name="ewreew",
+                serial_number="wrererwerwe",
+                individual_photo_json=None,
+            )
+        )
+        db.session.commit()
+
+    client = app.test_client()
+    res = client.get("/api/it/parcels/exports?page=1&per_page=50", headers=it_headers(app))
+    body = res.get_json() or {}
+    assert res.status_code == 200, body
+    row = next((e for e in body.get("exports") or [] if e.get("exportCode") == "EXP-0006"), None)
+    assert row, body
+    assert row["photos"] and row["photos"][0].startswith("/api/files/signed/")
+    assert "data:" not in row["photos"][0]
+    asset = (row.get("assets") or [None])[0]
+    assert asset["individualPhoto"]
+    assert asset["individualPhoto"].startswith("/api/files/signed/")
+    assert "data:" not in asset["individualPhoto"]
+
+    again = client.get("/api/it/parcels/exports?page=1&per_page=50", headers=it_headers(app))
+    assert again.status_code == 200, again.get_json()

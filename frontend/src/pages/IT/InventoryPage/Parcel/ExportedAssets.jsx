@@ -208,6 +208,14 @@ function getAvailableAssetsFromStorage() {
   }
 }
 
+function firstAssetPhoto(value) {
+  if (typeof value === "string" && value.trim() && value !== "true") return value;
+  if (Array.isArray(value)) {
+    return value.find((item) => typeof item === "string" && item.trim() && item !== "true") || null;
+  }
+  return null;
+}
+
 /** Expand selected rows into API payload lines (bulk stock → N inventory lines). */
 function expandAssetsForExport(selectedAssets) {
   const lines = [];
@@ -742,9 +750,11 @@ export default function ReadyForExport() {
           photos: parcelPhotos,
           assets: exportLines.map((a) => ({
             ...a,
-            individualPhoto: individualPhotos[a.id] || individualPhotos[
-              a._source === "inventory" ? `inv-bulk-${a.inventoryId}` : a.id
-            ] || null,
+            individualPhoto:
+              individualPhotos[a.id]
+              || (a._source === "inventory" ? individualPhotos[`inv-bulk-${a.inventoryId}`] : null)
+              || firstAssetPhoto(a.photos)
+              || null,
           })),
         });
         await syncParcelsFromAPI();
