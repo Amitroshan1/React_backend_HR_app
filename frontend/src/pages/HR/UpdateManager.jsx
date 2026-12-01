@@ -21,16 +21,18 @@ const LEVELS = [
 
 function PageShell({ onBack, backLabel, kicker, title, subtitle, wide, children }) {
   return (
-    <div className={`um-page${wide ? ' um-page--wide' : ''}`}>
-      <button type="button" className="um-back" onClick={onBack}>
-        <ArrowLeft size={16} /> {backLabel}
-      </button>
-      <header className="um-head">
-        <p className="um-kicker">{kicker || 'HR · Updates'}</p>
-        <h1>{title}</h1>
-        {subtitle ? <p className="um-sub">{subtitle}</p> : null}
-      </header>
-      {children}
+    <div className="um-shell">
+      <div className={`um-page${wide ? ' um-page--wide' : ''}`}>
+        <button type="button" className="um-back" onClick={onBack}>
+          <ArrowLeft size={16} /> {backLabel}
+        </button>
+        <header className="um-head">
+          <p className="um-kicker">{kicker || 'HR · Updates'}</p>
+          <h1>{title}</h1>
+          {subtitle ? <p className="um-sub">{subtitle}</p> : null}
+        </header>
+        {children}
+      </div>
     </div>
   );
 }
