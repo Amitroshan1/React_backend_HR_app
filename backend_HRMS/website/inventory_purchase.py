@@ -16,6 +16,7 @@ from .datetime_utils import utc_now
 from .manager_utils import (
     get_manager_emails,
     is_manager_in_contact,
+    contact_has_other_manager,
     resolve_manager_contact_for_employee,
 )
 from .company_mailbox import company_mailbox
@@ -127,8 +128,7 @@ def _save_files(files, tenant_id):
 
 def _has_manager(admin):
     contact = resolve_manager_contact_for_employee(admin)
-    emails = get_manager_emails(contact, exclude_email=(admin.email or "").strip())
-    return bool(emails)
+    return contact_has_other_manager(contact, admin)
 
 
 def _normalize_source(raw):

@@ -209,6 +209,90 @@ def test_manager_must_approve_before_finance(app):
     assert received.get_json()["request"]["status"] == "received"
 
 
+def _submit(client, headers):
+    with patch("website.inventory_purchase.can_access_it_or_inventory_panel", return_value=True), \
+         patch("website.email.send_email_via_zeptomail", return_value=(True, "ok")), \
+         _mailboxes():
+        return client.post(
+            "/api/it/inventory/purchase",
+            data={
+                "title": "Keyboards",
+                "justification": "Need stock for the floor.",
+                "source": "inventory",
+            },
+            headers=headers,
+        )
+
+
+def test_inventory_staff_use_the_it_manager_chain(app):
+    """Inventory is not a master department, so HR assigns that chain as IT."""
+    client = app.test_client()
+    with app.app_context():
+        person = db.session.get(Admin, 10)
+        person.emp_type = "Inventory"
+        ManagerContact.query.delete()
+        db.session.add(ManagerContact(
+            tenant_id=1, circle_name="NHQ", user_type="IT", user_email=None, l1_admin_id=11,
+        ))
+        db.session.commit()
+
+    created = _submit(client, _it(app))
+    assert created.status_code == 201, created.get_json()
+    rid = created.get_json()["request"]["id"]
+
+    with patch("website.email.send_email_via_zeptomail", return_value=(True, "ok")), _mailboxes():
+        approved = client.post(
+            f"/api/it/inventory/purchase/{rid}/manager-action",
+            json={"action": "approve"},
+            headers=_mgr(app),
+        )
+    assert approved.status_code == 200, approved.get_json()
+    assert approved.get_json()["request"]["status"] == "pending_finance"
+
+
+def test_empty_employee_manager_row_does_not_hide_group_manager(app):
+    client = app.test_client()
+    with app.app_context():
+        ManagerContact.query.delete()
+        db.session.add(ManagerContact(
+            tenant_id=1, circle_name="NHQ", user_type="IT", user_email="it@one.com",
+        ))
+        db.session.add(ManagerContact(
+            tenant_id=1, circle_name="NHQ", user_type="IT", user_email=None, l1_admin_id=11,
+        ))
+        db.session.commit()
+
+    created = _submit(client, _it(app))
+    assert created.status_code == 201, created.get_json()
+
+
+def test_manager_assigned_by_email_when_circle_is_blank(app):
+    client = app.test_client()
+    with app.app_context():
+        person = db.session.get(Admin, 10)
+        person.circle = None
+        db.session.commit()
+
+    created = _submit(client, _it(app))
+    assert created.status_code == 201, created.get_json()
+
+
+def test_assigning_yourself_still_blocks_the_request(app):
+    client = app.test_client()
+    with app.app_context():
+        row = ManagerContact.query.filter_by(user_email="it@one.com").one()
+        row.l1_admin_id = 10
+        row.l2_admin_id = None
+        row.l3_admin_id = None
+        db.session.commit()
+
+    blocked = _submit(client, _it(app))
+    assert blocked.status_code == 400
+    assert blocked.get_json()["message"] == (
+        "Assign a manager for this employee before raising a purchase request."
+    )
+
+
 def test_finance_can_see_manager_pending(app):
     client = app.test_client()
     row, _ = _create(client, app, source="inventory")

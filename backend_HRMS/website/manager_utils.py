@@ -68,6 +68,21 @@ def emp_types_equivalent(a, b):
     return _emp_type_canon(a) == _emp_type_canon(b)
 
 
+def _it_family(value):
+    """IT and Inventory share one approval chain. Inventory is not its own master department."""
+    t = _emp_type_canon(value)
+    if t in ("it", "it department", "information technology", "inventory"):
+        return "it"
+    return t
+
+
+def emp_types_share_manager_chain(a, b):
+    """Same department, or IT/Inventory, which HR assigns under one chain."""
+    if emp_types_equivalent(a, b):
+        return True
+    return _it_family(a) == _it_family(b) == "it"
+
+
 def manager_scope_matches_contact(manager_admin, contact):
     """
     Strict manager scope check:
@@ -87,32 +102,131 @@ def manager_scope_matches_contact(manager_admin, contact):
     return True
 
 
+def contact_has_other_manager(contact, employee):
+    """
+    True when L1/L2/L3 names someone other than the employee.
+
+    A linked admin counts even when that admin has no email: approval is by id.
+    The employee's own id or email never counts (no self-approval).
+    """
+    if not contact or not employee:
+        return False
+    self_id = getattr(employee, "id", None)
+    self_email = _norm_email(getattr(employee, "email", None))
+    for level in ("l1", "l2", "l3"):
+        admin_id = getattr(contact, f"{level}_admin_id", None)
+        if not admin_id or admin_id == self_id:
+            continue
+        admin = get_admin_in_tenant(admin_id, _contact_tenant_id(contact))
+        if not admin:
+            continue
+        if self_email and _norm_email(admin.email) == self_email:
+            continue
+        return True
+    return False
+
+
+def _circle_key_clause():
+    return func.lower(func.trim(func.coalesce(ManagerContact.circle_name, "")))
+
+
+def _contacts_for_circle(admin, circle_key):
+    if not circle_key:
+        return []
+    return manager_contacts_for(admin).filter(_circle_key_clause() == circle_key).all()
+
+
+def _split_specific_and_group(rows, target_email):
+    specific = []
+    groups = []
+    for row in rows:
+        email = _norm_email(row.user_email)
+        if target_email and email == target_email:
+            specific.append(row)
+        elif not (row.user_email or "").strip():
+            groups.append(row)
+    return specific, groups
+
+
+def _first_serving(rows, employee, target_email):
+    """Employee-specific row first, then the circle/department group row. Skip empty rows."""
+    specific, groups = _split_specific_and_group(rows, target_email)
+    preferred_circle = _norm_circle(getattr(employee, "circle", None))
+    serving = [row for row in specific + groups if contact_has_other_manager(row, employee)]
+    if preferred_circle:
+        for row in serving:
+            if _norm_circle(row.circle_name) == preferred_circle:
+                return row
+    return serving[0] if serving else None
+
+
+def _first_legacy(rows, target_email):
+    """Previous lookup: specific row, else group row, even when no manager is filled in."""
+    specific, groups = _split_specific_and_group(rows, target_email)
+    if specific:
+        return specific[0]
+    return groups[0] if groups else None
+
+
 def resolve_manager_contact_for_employee(target_admin):
     """
-    Find ManagerContact for an employee: circle (trim-insensitive) + emp_type (canonical),
-    prefer user_email-specific row, else group row (empty user_email).
-    Used by homepage manager lookup and manager approval flows.
+    Find ManagerContact for an employee.
+
+    Prefer a row that actually names another person as L1/L2/L3:
+    1. Same circle + department, employee-specific row, else the group row.
+    2. An employee-specific row for this email when circle/department on the
+       profile no longer match the row HR saved (blank circle, circle changed).
+    3. Same circle under the shared IT/Inventory chain, when the exact
+       department has no manager. Inventory is not a master department, so
+       HR assigns that chain as IT.
+    An empty employee-specific row must not hide a group row that has a manager.
     """
     if not target_admin:
         return None
     circle_key = _norm_circle(getattr(target_admin, "circle", None))
-    if not circle_key or not (getattr(target_admin, "emp_type", None) or "").strip():
-        return None
+    emp_type = (getattr(target_admin, "emp_type", None) or "").strip()
     target_email = _norm_email(getattr(target_admin, "email", None))
 
-    candidates = manager_contacts_for(target_admin).filter(
-        func.lower(func.trim(func.coalesce(ManagerContact.circle_name, ""))) == circle_key,
-    ).all()
+    exact = []
+    if circle_key and emp_type:
+        exact = [
+            row for row in _contacts_for_circle(target_admin, circle_key)
+            if emp_types_equivalent(row.user_type, emp_type)
+        ]
+        serving = _first_serving(exact, target_admin, target_email)
+        if serving:
+            return serving
 
-    matching = [c for c in candidates if emp_types_equivalent(c.user_type, target_admin.emp_type)]
+    if circle_key and emp_type:
+        related = [
+            row for row in _contacts_for_circle(target_admin, circle_key)
+            if emp_types_share_manager_chain(row.user_type, emp_type)
+            and not emp_types_equivalent(row.user_type, emp_type)
+        ]
+        serving = _first_serving(related, target_admin, target_email)
+        if serving:
+            return serving
 
-    for c in matching:
-        ue = _norm_email(c.user_email)
-        if ue and ue == target_email:
-            return c
-    for c in matching:
-        if not (c.user_email or "").strip():
-            return c
+    if target_email:
+        emailed = manager_contacts_for(target_admin).filter(
+            func.lower(func.trim(func.coalesce(ManagerContact.user_email, ""))) == target_email
+        ).all()
+        serving = _first_serving(emailed, target_admin, target_email)
+        if serving:
+            return serving
+
+    if not circle_key and emp_type:
+        pooled = [
+            row for row in manager_contacts_for(target_admin).all()
+            if not (row.user_email or "").strip()
+            and emp_types_share_manager_chain(row.user_type, emp_type)
+            and contact_has_other_manager(row, target_admin)
+        ]
+        if len(pooled) == 1:
+            return pooled[0]
+
+    if exact:
+        return _first_legacy(exact, target_email)
     return None
 
 
@@ -137,7 +251,7 @@ def get_manager_emails(contact, exclude_email=None):
     emails = []
     for level in ("l1", "l2", "l3"):
         email = _resolve_email_from_contact(contact, level)
-        if email and email != (exclude_email or ""):
+        if email and _norm_email(email) != _norm_email(exclude_email):
             emails.append(email)
     return list(dict.fromkeys(emails))
 
