@@ -1,9 +1,10 @@
 import React, { useState, useEffect, useMemo, useCallback } from 'react';
 import { createPortal } from 'react-dom';
 import { ArrowLeft, UserRoundPlus, History, X } from 'lucide-react';
-import { useNavigate } from 'react-router-dom';
+import { useLocation, useNavigate } from 'react-router-dom';
 import { useRefreshOnNavigate } from '../../../hooks/useRefreshOnNavigate';
 import { useAdminVisitNav } from '../../../hooks/useAdminVisitNav';
+import { archiveReturnState, labelForArchiveReturn, readArchiveReturn, returnToHrExitCard } from './archiveReturn';
 import { formatDateDDMMYYYY } from '../../../utils/dateFormat';
 import '../offboarding-ui.css';
 import { getAccessToken } from "../../../utils/authSession";
@@ -22,7 +23,9 @@ const mergeFilterOptions = (masterList, records, pickValue) => {
 
 const ArchiveEmployees = () => {
   const navigate = useNavigate();
-  const { backLabel, goBack } = useAdminVisitNav({
+  const location = useLocation();
+  const archiveReturn = readArchiveReturn(location);
+  const { fromAdmin, backLabel, goBack } = useAdminVisitNav({
     fallbackTo: '/exit-employees',
     fallbackLabel: 'Back to Exit Employees',
   });
@@ -162,9 +165,17 @@ const ArchiveEmployees = () => {
     );
   }, [masterOptions.circles, archivedEmployees]);
 
+  const handleArchiveBack = () => {
+    if (fromAdmin) {
+      returnToHrExitCard(navigate, archiveReturn);
+      return;
+    }
+    goBack();
+  };
+
   const handleViewDetails = (employee) => {
     if (!employee?.id) return;
-    navigate(`/archive-employees/${employee.id}`);
+    navigate(`/archive-employees/${employee.id}`, archiveReturn ? { state: archiveReturnState(archiveReturn) } : undefined);
   };
 
   const handleRejoin = async (emp) => {
@@ -296,9 +307,9 @@ const ArchiveEmployees = () => {
     <section className="obx">
         <header className="obx-head">
           <div>
-            <button type="button" className="obx-back" onClick={() => goBack()}>
+            <button type="button" className="obx-back" onClick={handleArchiveBack}>
               <ArrowLeft size={16} />
-              {backLabel}
+              {fromAdmin ? labelForArchiveReturn(archiveReturn) : backLabel}
             </button>
             <h1>Archive</h1>
             <p>Exited employees. A rehire stays here until an Admin approves it.</p>

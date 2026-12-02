@@ -111,9 +111,27 @@ export function usePersistedView({
   return [view, setView, readStored];
 }
 
+export const HR_PANEL_VIEW_KEY = "hr_panel_view";
+
+export function rememberHrPanelView(view) {
+  try {
+    if (view) localStorage.setItem(HR_PANEL_VIEW_KEY, view);
+  } catch {
+    /* ignore */
+  }
+}
+
+export function clearHrPanelView() {
+  try {
+    localStorage.removeItem(HR_PANEL_VIEW_KEY);
+  } catch {
+    /* ignore */
+  }
+}
+
 export function clearPersistedPanelViews() {
   const keys = [
-    "hr_panel_view",
+    HR_PANEL_VIEW_KEY,
     "hr_employee_360_tab",
     "manager_active_tab",
     "update_manager_view",

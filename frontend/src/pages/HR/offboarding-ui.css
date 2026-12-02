@@ -1,4 +1,5 @@
-.obx {
+.obx,
+.obx-overlay {
   --obx-text: #142d52;
   --obx-muted: #667895;
   --obx-border: #e1e7ef;
@@ -15,7 +16,9 @@
   --obx-bad-bg: #fdecec;
   --obx-info: #4778dc;
   --obx-info-bg: #eef3fd;
+}
 
+.obx {
   padding: 4px 8px 40px;
   color: var(--obx-text);
   font-family: inherit;
@@ -77,9 +80,9 @@
   min-height: 38px;
   padding: 0 14px;
   border-radius: 8px;
-  border: 1px solid var(--obx-border);
-  background: var(--obx-surface);
-  color: var(--obx-text);
+  border: 1px solid var(--obx-border, #e1e7ef);
+  background: var(--obx-surface, #ffffff);
+  color: var(--obx-text, #142d52);
   font: inherit;
   font-size: 13px;
   font-weight: 650;
@@ -92,14 +95,14 @@
 }
 
 .obx-btn--primary {
-  background: var(--obx-primary);
-  border-color: var(--obx-primary);
+  background: var(--obx-primary, #13877f);
+  border-color: var(--obx-primary, #13877f);
   color: #fff;
 }
 
-.obx-btn--primary:hover {
-  background: var(--obx-primary-dark);
-  border-color: var(--obx-primary-dark);
+.obx-btn--primary:hover:not(:disabled) {
+  background: var(--obx-primary-dark, #0c716a);
+  border-color: var(--obx-primary-dark, #0c716a);
   color: #fff;
 }
 
@@ -121,6 +124,11 @@
 .obx-alert--ok {
   background: var(--obx-ok-bg);
   color: var(--obx-ok);
+}
+
+.obx-alert--wait {
+  background: var(--obx-warn-bg);
+  color: var(--obx-warn);
 }
 
 .obx-tabs {
@@ -756,18 +764,21 @@
 
 .obx-overlay {
   position: fixed;
-  inset: 0;
+  top: var(--header-height, 80px);
+  right: 0;
+  bottom: 0;
+  left: 0;
   z-index: 70;
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   justify-content: center;
-  padding: 24px;
+  padding: 12px 16px 16px;
   background: rgba(15, 30, 52, 0.45);
 }
 
 .obx-sheet {
-  width: min(980px, 100%);
-  max-height: min(88vh, 860px);
+  width: min(920px, 100%);
+  max-height: calc(100vh - var(--header-height, 80px) - 28px);
   min-width: 0;
   display: flex;
   flex-direction: column;
@@ -781,8 +792,16 @@
   display: flex;
   justify-content: space-between;
   gap: 16px;
-  padding: 18px 20px 14px;
+  padding: 12px 16px 10px;
   border-bottom: 1px solid var(--obx-border);
+  flex-shrink: 0;
+}
+
+.obx-sheet-banner {
+  flex-shrink: 0;
+  margin: 0;
+  padding: 10px 16px;
+  border-bottom: 1px solid #fde68a;
 }
 
 .obx-sheet-head h2 {
@@ -798,9 +817,11 @@
 
 .obx-sheet-body {
   display: grid;
-  grid-template-columns: minmax(260px, 0.9fr) minmax(320px, 1.1fr);
+  grid-template-columns: minmax(220px, 0.85fr) minmax(280px, 1.15fr);
   gap: 0;
   overflow: auto;
+  min-height: 0;
+  flex: 1 1 auto;
 }
 
 .obx-sheet-side,
@@ -842,12 +863,12 @@
   flex-direction: column;
 }
 
-.obx-sheet input,
+.obx-sheet input:not([type="checkbox"]):not([type="radio"]),
 .obx-sheet select,
 .obx-sheet textarea,
-.obx-card input,
+.obx-card input:not([type="checkbox"]):not([type="radio"]),
 .obx-card textarea,
-.obx-dialog input,
+.obx-dialog input:not([type="checkbox"]):not([type="radio"]),
 .obx-dialog textarea {
   width: 100%;
   box-sizing: border-box;
@@ -971,6 +992,15 @@
   margin-bottom: 14px;
 }
 
+.obx-dialog .obx-actions {
+  justify-content: flex-end;
+  margin-top: 14px;
+}
+
+.obx-dialog .obx-actions .obx-btn--primary {
+  min-width: 120px;
+}
+
 .obx-history {
   margin: 0;
   padding: 0;
@@ -1078,13 +1108,15 @@
   word-break: break-word;
 }
 
-.obx-card input[type="checkbox"] {
+.obx-card input[type="checkbox"],
+.obx-dialog input[type="checkbox"],
+.obx-sheet input[type="checkbox"] {
   width: 16px;
   height: 16px;
   min-height: 16px;
   margin: 0;
   flex: none;
-  accent-color: var(--obx-primary);
+  accent-color: var(--obx-primary, #13877f);
 }
 
 .obx-form {

@@ -2,6 +2,7 @@ import { useNavigate } from 'react-router-dom';
 import {
   clearAdminDepartmentVisit,
 } from '../pages/Admin/adminVisit';
+import { clearHrPanelView } from './usePersistedView';
 
 const ADMIN_DEPT_SESSION = 'adminDeptVisit';
 
@@ -18,6 +19,7 @@ export function isAdminVisitActive() {
  * Context-aware back navigation for pages shared between Admin and departments.
  *
  * When opened from Admin Command Center → return to /admin and clear the visit flag.
+ * Nested screens (exit, archive) must step back inside HR instead of calling goBack.
  * Otherwise → department fallback (route string or onFallback callback).
  */
 export function useAdminVisitNav({
@@ -35,6 +37,7 @@ export function useAdminVisitNav({
   const goBack = (navOptions = {}) => {
     if (fromAdmin) {
       clearAdminDepartmentVisit();
+      clearHrPanelView();
       navigate(adminTo, navOptions);
       return;
     }

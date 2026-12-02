@@ -2,6 +2,7 @@ import React from 'react';
 import { useNavigate } from 'react-router-dom';
 import { ArrowLeft, LogOut, Archive } from 'lucide-react';
 import SeparationRequests from './SeparationRequests';
+import { archiveReturnState } from './Archive/archiveReturn';
 import './offboarding-ui.css';
 
 const OffboardingDashboard = ({
@@ -23,7 +24,7 @@ const OffboardingDashboard = ({
           <p>Review resignations, NOC clearances, and submit ready exits to Admin.</p>
         </div>
         <div className="obx-actions">
-          <button type="button" className="obx-btn" onClick={() => navigate('/archive-employees')}>
+          <button type="button" className="obx-btn" onClick={() => navigate('/archive-employees', { state: archiveReturnState('offboarding') })}>
             <Archive size={16} />
             Archive
           </button>

@@ -1,11 +1,12 @@
 import React, { useEffect, useState, useCallback } from 'react';
-import { useParams, useNavigate } from 'react-router-dom';
+import { useLocation, useParams, useNavigate } from 'react-router-dom';
 import { ArrowLeft, FileText } from 'lucide-react';
 import { formatDateDDMMYYYY } from '../../../utils/dateFormat';
 import { fetchAuthenticatedObjectUrl, toAuthContentUrl } from '../../../utils/secureFileUrl';
 import { fetchAndOpenAuthenticatedFile } from '../../../utils/openBlobFile';
 import '../offboarding-ui.css';
 import { getAccessToken } from "../../../utils/authSession";
+import { archiveReturnState, readArchiveReturn } from './archiveReturn';
 
 const HR_API_BASE = '/api/HumanResource';
 
@@ -65,6 +66,8 @@ function SecureArchiveThumb({ path, alt }) {
 const ArchiveEmployeeDetails = () => {
   const { adminId } = useParams();
   const navigate = useNavigate();
+  const location = useLocation();
+  const archiveReturn = readArchiveReturn(location);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [employee, setEmployee] = useState(null);
@@ -194,7 +197,7 @@ const ArchiveEmployeeDetails = () => {
     <section className="obx">
         <header className="obx-hero">
           <div>
-            <button type="button" className="obx-back" onClick={() => navigate('/archive-employees')}>
+            <button type="button" className="obx-back" onClick={() => navigate('/archive-employees', archiveReturn ? { state: archiveReturnState(archiveReturn) } : undefined)}>
               <ArrowLeft size={16} />
               Back to Archive
             </button>

@@ -4,6 +4,7 @@ import { ArrowLeft, Archive, RotateCcw, X } from 'lucide-react';
 import { useNavigate, useLocation } from 'react-router-dom';
 import { useRefreshOnNavigate } from '../../hooks/useRefreshOnNavigate';
 import { useAdminVisitNav } from '../../hooks/useAdminVisitNav';
+import { archiveReturnState, returnToHrExitCard } from './Archive/archiveReturn';
 import { formatDateDDMMYYYY } from '../../utils/dateFormat';
 import './offboarding-ui.css';
 import { getAccessToken } from "../../utils/authSession";
@@ -35,7 +36,7 @@ const ExitEmployee = ({onBack}) => {
   // Check if employee data was passed from Archive and where we came from
   const employeeFromArchive = location.state?.selectedEmployee;
   const sourceFrom = location.state?.from; // 'archive' or undefined (from HR)
-  const { fromAdmin, backLabel, goBack } = useAdminVisitNav({
+  const { fromAdmin, goBack } = useAdminVisitNav({
     fallbackTo: sourceFrom === 'archive' ? '/archive-employees' : '/hr',
     fallbackLabel: sourceFrom === 'archive'
       ? 'Back to Archive'
@@ -374,6 +375,27 @@ const ExitEmployee = ({onBack}) => {
     setError('');
   };
 
+  const handleExitBack = () => {
+    if (!fromAdmin) {
+      goBack({ replace: true });
+      return;
+    }
+    if (sourceFrom === 'archive') {
+      const origin = location.state?.archiveReturn;
+      navigate('/archive-employees', origin ? { state: archiveReturnState(origin) } : undefined);
+      return;
+    }
+    if (typeof onBack === 'function') {
+      onBack();
+      return;
+    }
+    returnToHrExitCard(navigate, 'offboarding');
+  };
+
+  const exitBackLabel = sourceFrom === 'archive'
+    ? 'Back to Archive'
+    : (onBack || fromAdmin ? 'Back to Offboarding' : 'Back to Updates');
+
   const resetFilters = () => {
     setEmployeeType('');
     setCircle('');
@@ -389,16 +411,16 @@ const ExitEmployee = ({onBack}) => {
           <button
             type="button"
             className="obx-back"
-            onClick={() => goBack({ replace: true })}
+            onClick={handleExitBack}
           >
             <ArrowLeft size={16} />
-            {fromAdmin ? backLabel : (sourceFrom === 'archive' ? 'Back to Archive' : (onBack ? 'Back to Offboarding' : 'Back to Updates'))}
+            {exitBackLabel}
           </button>
           <h1>Exit an employee</h1>
           <p>The request goes to Admin. The person stays active until it is approved.</p>
         </div>
         <div className="obx-actions">
-          <button type="button" className="obx-btn" onClick={() => navigate('/archive-employees')}>
+          <button type="button" className="obx-btn" onClick={() => navigate('/archive-employees', { state: archiveReturnState(onBack ? 'hr-exit' : 'exit-route') })}>
             <Archive size={16} />
             Archive
           </button>
@@ -539,15 +561,22 @@ const ExitEmployee = ({onBack}) => {
               <div>
                 <h2 id="confirm-modal-title">Exit {selectedEmployee?.name}</h2>
                 <p>
-                  {offboardingPreview
-                    ? (offboardingPreview.can_exit
-                      ? `${offboardingPreview.status_label}. No hard blockers.`
-                      : `${offboardingPreview.status_label}. ${offboardingPreview.hard_blocker_count} hard blocker(s).`)
-                    : 'Fill the leaving reason, then send this to Admin for approval.'}
+                  {pendingAdminMessage
+                    ? 'This exit is already with Admin. Nothing else to send from here.'
+                    : offboardingPreview
+                      ? (offboardingPreview.can_exit
+                        ? `${offboardingPreview.status_label}. No hard blockers.`
+                        : `${offboardingPreview.status_label}. ${offboardingPreview.hard_blocker_count} hard blocker(s).`)
+                      : 'Fill the leaving reason, then send this to Admin for approval.'}
                 </p>
               </div>
               <button type="button" className="obx-btn" onClick={handleCancelExit} aria-label="Close"><X size={16} /></button>
             </div>
+            {pendingAdminMessage ? (
+              <p className="obx-alert obx-alert--wait obx-sheet-banner" role="status">
+                {pendingAdminMessage} Open Admin → Request & Approval → Requests for approval (Pending) to review it. Type: Employee exit.
+              </p>
+            ) : null}
             <div className="obx-sheet-body">
               <aside className="obx-sheet-side">
                 <h3>Checklist</h3>
@@ -596,7 +625,7 @@ const ExitEmployee = ({onBack}) => {
                   </div>
                   <div className="obx-span">
                     <label htmlFor="exit-reason">Leaving reason (required)</label>
-                    <textarea id="exit-reason" value={exitReason} onChange={(e) => setExitReason(e.target.value)} rows={4} placeholder="Why is this person leaving? For example: other job, personal, performance, end of contract." required />
+                    <textarea id="exit-reason" value={exitReason} onChange={(e) => setExitReason(e.target.value)} rows={2} placeholder="Why is this person leaving? For example: other job, personal, performance, end of contract." required />
                   </div>
                   {offboardingPreview && !offboardingPreview.can_exit ? (
                     <div className="obx-span">
@@ -610,10 +639,10 @@ const ExitEmployee = ({onBack}) => {
                     </div>
                   ) : null}
                 </div>
-                <p className="obx-muted">This does not exit the employee yet. Admin must approve first. Settlement starts after approval.</p>
-                {pendingAdminMessage ? (
-                  <p className="obx-alert" role="status">{pendingAdminMessage}</p>
-                ) : error ? (
+                {pendingAdminMessage ? null : (
+                  <p className="obx-muted">This does not exit the employee yet. Admin must approve first. Settlement starts after approval.</p>
+                )}
+                {pendingAdminMessage ? null : error ? (
                   <p className="obx-alert" role="alert">{error}</p>
                 ) : !canSubmitExit && !(exitReason || '').trim() ? (
                   <p className="obx-muted">Enter a leaving reason to enable Send for Admin approval.</p>
@@ -633,7 +662,11 @@ const ExitEmployee = ({onBack}) => {
                     || (!(exitReason || '').trim() ? 'Enter a leaving reason to send this exit for Admin approval.' : undefined)
                 }
               >
-                {submitting ? 'Sending…' : 'Send exit for Admin approval'}
+                {submitting
+                  ? 'Sending…'
+                  : pendingAdminMessage
+                    ? 'Waiting for Admin approval'
+                    : 'Send exit for Admin approval'}
               </button>
             </div>
           </div>

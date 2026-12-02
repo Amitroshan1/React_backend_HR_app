@@ -1,5 +1,6 @@
 import { useNavigate, useLocation } from 'react-router-dom';
 import { clearAdminDepartmentVisit } from '../../pages/Admin/adminVisit';
+import { clearHrPanelView } from '../../hooks/usePersistedView';
 import './AdminBreadcrumb.css';
 
 /**
@@ -39,6 +40,7 @@ export function AdminBreadcrumb({ items = [], className = '' }) {
                     }
                     if (item.to === '/admin') {
                       clearAdminDepartmentVisit();
+                      clearHrPanelView();
                     }
                     navigate(item.to);
                   }}
