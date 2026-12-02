@@ -128,6 +128,7 @@ export function clearPersistedPanelViews() {
   });
   try {
     sessionStorage.removeItem("hr_selected_employee");
+    sessionStorage.removeItem("hr_signup_edit_email");
   } catch {
     /* ignore */
   }

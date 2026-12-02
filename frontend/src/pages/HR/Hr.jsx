@@ -103,6 +103,8 @@ const HR_PANEL_VIEWS = [
 const HR_API_BASE = '/api/HumanResource';
 const ACCOUNTS_API_BASE = '/api/accounts';
 const HR_SELECTED_EMPLOYEE_KEY = 'hr_selected_employee';
+const HR_SIGNUP_EDIT_EMAIL_KEY = 'hr_signup_edit_email';
+const HR_SIGNUP_EDIT_PARAM = 'edit_email';
 const HR_EMPLOYEE_360_TAB_KEY = 'hr_employee_360_tab';
 const HR_SEARCH_RESULTS_PARAM = 'hr_search';
 const EMPLOYMENT_STATUS_OPTIONS = [
@@ -216,6 +218,44 @@ function readStoredSelectedEmployee() {
     return parsed;
   } catch {
     return null;
+  }
+}
+
+function readSignupEditEmail() {
+  try {
+    const fromUrl = new URLSearchParams(window.location.search).get(HR_SIGNUP_EDIT_PARAM);
+    if (fromUrl && fromUrl.trim()) return fromUrl.trim();
+  } catch {
+    /* ignore */
+  }
+  try {
+    return (sessionStorage.getItem(HR_SIGNUP_EDIT_EMAIL_KEY) || '').trim() || null;
+  } catch {
+    return null;
+  }
+}
+
+function persistSignupEditEmail(email) {
+  const value = (email || '').trim();
+  try {
+    if (!value) sessionStorage.removeItem(HR_SIGNUP_EDIT_EMAIL_KEY);
+    else sessionStorage.setItem(HR_SIGNUP_EDIT_EMAIL_KEY, value);
+  } catch {
+    /* ignore */
+  }
+  if (typeof window === 'undefined') return;
+  try {
+    const params = new URLSearchParams(window.location.search);
+    if (!value) params.delete(HR_SIGNUP_EDIT_PARAM);
+    else params.set(HR_SIGNUP_EDIT_PARAM, value);
+    const search = params.toString();
+    const nextUrl = `${window.location.pathname}${search ? `?${search}` : ''}${window.location.hash || ''}`;
+    const current = `${window.location.pathname}${window.location.search}${window.location.hash || ''}`;
+    if (nextUrl !== current) {
+      window.history.replaceState(window.history.state, '', nextUrl);
+    }
+  } catch {
+    /* ignore */
   }
 }
 
@@ -1364,9 +1404,12 @@ export const Hr = () => {
   const [signupSuccessMessage, setSignupSuccessMessage] = useState('');
   const [signupOfferCtc, setSignupOfferCtc] = useState(null);
   const [signupCandidateId, setSignupCandidateId] = useState(null);
-  const [signupEditEmail, setSignupEditEmail] = useState(null); // when set, signup form is in "update" mode
+  const [signupEditEmail, setSignupEditEmail] = useState(() => (view === 'signup' ? readSignupEditEmail() : null));
   /** Snapshot when opening edit — used to send only changed fields on update. */
   const [signupEditOriginal, setSignupEditOriginal] = useState(null);
+  const [signupRestoreLoading, setSignupRestoreLoading] = useState(
+    () => view === 'signup' && Boolean(readSignupEditEmail())
+  );
   /** Required when circle changes in edit mode (business effective date). */
   const [circleEffectiveFrom, setCircleEffectiveFrom] = useState('');
   const [circleTransferNotes, setCircleTransferNotes] = useState('');
@@ -1378,6 +1421,8 @@ export const Hr = () => {
     setSignupForm({ ...EMPTY_SIGNUP_FORM });
     setSignupEditEmail(null);
     setSignupEditOriginal(null);
+    persistSignupEditEmail(null);
+    setSignupRestoreLoading(false);
     setSignupOfferCtc(null);
     setSignupCandidateId(null);
     setCircleEffectiveFrom('');
@@ -1387,7 +1432,7 @@ export const Hr = () => {
     setSignupError('');
   }, []);
 
-  const openSignupForEdit = (employeeData) => {
+  const applyEmployeeToSignupForm = useCallback((employeeData) => {
     const snapshot = {
       user_name: employeeData.user_name || '',
       first_name: employeeData.first_name || '',
@@ -1408,14 +1453,59 @@ export const Hr = () => {
     setSignupEditOriginal(snapshot);
     setCircleEffectiveFrom(new Date().toISOString().slice(0, 10));
     setCircleTransferNotes('');
-    setSignupForm({
-      ...snapshot,
-    });
+    setSignupForm({ ...snapshot });
     setSignupEditEmail(employeeData.email || null);
+    persistSignupEditEmail(employeeData.email || null);
     setSignupSuccess(false);
     setSignupError('');
+  }, []);
+
+  const openSignupForEdit = useCallback((employeeData) => {
+    applyEmployeeToSignupForm(employeeData);
+    setSignupRestoreLoading(false);
     setView('signup');
-  };
+  }, [applyEmployeeToSignupForm, setView]);
+
+  useEffect(() => {
+    if (view !== 'signup' || !signupEditEmail) {
+      setSignupRestoreLoading(false);
+      return undefined;
+    }
+    if (signupEditOriginal) {
+      setSignupRestoreLoading(false);
+      persistSignupEditEmail(signupEditEmail);
+      return undefined;
+    }
+
+    let cancelled = false;
+    setSignupRestoreLoading(true);
+    (async () => {
+      try {
+        const res = await fetch(
+          `${HR_API_BASE}/employee/by-email/${encodeURIComponent(signupEditEmail)}`,
+          { headers: getAuthHeaders() }
+        );
+        const data = await res.json().catch(() => ({}));
+        if (cancelled) return;
+        const employee = data.employee;
+        if (!res.ok || !employee || !employee.email) {
+          setSignupError(data.message || 'Could not reload this employee. Go back to search and try again.');
+          return;
+        }
+        applyEmployeeToSignupForm(employee);
+      } catch {
+        if (!cancelled) {
+          setSignupError('Could not reload this employee. Go back to search and try again.');
+        }
+      } finally {
+        if (!cancelled) setSignupRestoreLoading(false);
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [view, signupEditEmail, signupEditOriginal, applyEmployeeToSignupForm]);
 
   const openSignupFromCandidate = (signupData, offerAnnualCtc = null, candidateId = null) => {
     const snapshot = {
@@ -1443,6 +1533,8 @@ export const Hr = () => {
     }
     setSignupEditOriginal(null);
     setSignupEditEmail(null);
+    persistSignupEditEmail(null);
+    setSignupRestoreLoading(false);
     setSignupForm({ ...snapshot });
     setSignupOfferCtc(offerAnnualCtc != null ? String(offerAnnualCtc) : null);
     setSignupCandidateId(candidateId != null ? Number(candidateId) : null);
@@ -1636,6 +1728,7 @@ export const Hr = () => {
           const updatedEmail = (updateBody.email || signupEditEmail || '').toLowerCase();
           if (updateBody.email) {
             setSignupEditEmail(updateBody.email);
+            persistSignupEditEmail(updateBody.email);
             setSignupEditOriginal((prev) => (prev ? { ...prev, email: updateBody.email } : prev));
           }
           setUpdateSignupSearchSnapshot((prev) => {
@@ -2644,6 +2737,8 @@ if (view === 'generate_official_email') {
         setSignupSuccess(false);
         setSignupError('');
         setSignupEditEmail(null);
+        persistSignupEditEmail(null);
+        setSignupRestoreLoading(false);
         setSignupForm((prev) => ({
           ...prev,
           email: row.generated_email || prev.email,
@@ -2771,6 +2866,8 @@ if (view === 'noc_requests') {
               const backToUpdateSignUpSearch = !!signupEditEmail;
               setSignupEditEmail(null);
               setSignupEditOriginal(null);
+              persistSignupEditEmail(null);
+              setSignupRestoreLoading(false);
               setCircleTransferNotes('');
               setSignupError("");
               if (backToUpdateSignUpSearch) {
@@ -2785,8 +2882,19 @@ if (view === 'noc_requests') {
           <div className="signup-card">
             <div className="card-header">
               <h2>{isEditMode ? 'Update Employee Details' : 'Create New Employee Account'}</h2>
-              <p>{isEditMode ? 'Department, circle, designation, and employment status go to Admin for approval. Other fields save immediately.' : 'This signup goes to Admin for approval. The employee can sign in only after it is approved.'}</p>
+              <p>
+                {signupRestoreLoading
+                  ? 'Reloading this employee so you stay on the update form.'
+                  : isEditMode
+                    ? 'Department, circle, designation, and employment status go to Admin for approval. Other fields save immediately.'
+                    : 'This signup goes to Admin for approval. The employee can sign in only after it is approved.'}
+              </p>
             </div>
+            {signupRestoreLoading && (
+              <div className="signup-success-msg" style={{ padding: '12px', marginBottom: '16px', background: '#eff6ff', color: '#1e40af', borderRadius: '8px' }}>
+                Loading employee details…
+              </div>
+            )}
             {signupSuccess && (
               <div className="signup-success-msg" style={{ padding: '12px', marginBottom: '16px', background: '#dcfce7', color: '#166534', borderRadius: '8px' }}>
                 {signupSuccessMessage
@@ -2808,7 +2916,8 @@ if (view === 'noc_requests') {
                 ) : null}
               </div>
             ) : null}
-            <form className="signup-form" onSubmit={handleSignupSubmit}>
+            <form className="signup-form" onSubmit={handleSignupSubmit} aria-busy={signupRestoreLoading}>
+              <fieldset disabled={signupRestoreLoading} style={{ border: 0, margin: 0, padding: 0, minInlineSize: 0 }}>
               <div className="form-row">
                 <div className="form-group">
                   <label>UserName {!isEditMode && <span style={{ color: '#b91c1c' }}>*</span>}</label>
@@ -2952,10 +3061,11 @@ if (view === 'noc_requests') {
               ) : null}
 
               <div className="form-actions">
-                <button type="submit" className="btn-create-account" disabled={signupSubmitting}>
+                <button type="submit" className="btn-create-account" disabled={signupSubmitting || signupRestoreLoading}>
                   {signupSubmitting ? (signupEditEmail ? 'Updating...' : 'Creating...') : (signupEditEmail ? 'Update Details' : 'Create Account')}
                 </button>
               </div>
+              </fieldset>
             </form>
           </div>
         </div>

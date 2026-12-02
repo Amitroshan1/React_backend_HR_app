@@ -52,9 +52,16 @@ export function ExEmployeeDocumentSharing({ onBack }) {
     setRows((prev) =>
       prev.map((r) => {
         if (r.localKey !== localKey) return r;
-        const base = r.displayName?.trim();
-        const suggested = base || file.name;
-        return { ...r, file, displayName: suggested };
+        const previousFileName = r.file?.name || '';
+        const previousDisplay = (r.displayName || '').trim();
+        const keepCustomName =
+          previousDisplay &&
+          previousDisplay.toLowerCase() !== previousFileName.toLowerCase();
+        return {
+          ...r,
+          file,
+          displayName: keepCustomName ? r.displayName : file.name,
+        };
       })
     );
   };
@@ -213,12 +220,26 @@ export function ExEmployeeDocumentSharing({ onBack }) {
               <div key={row.localKey} className="ex-doc-share__row">
                 <label className="ex-doc-share__file">
                   <span className="ex-doc-share__mini-label">File</span>
-                  <input
-                    type="file"
-                    key={`${row.localKey}-${row.file?.name || 'empty'}`}
-                    onChange={(e) => onFilePick(row.localKey, e.target.files)}
-                    disabled={submitting}
-                  />
+                  <div className="ex-doc-share__file-control">
+                    <input
+                      type="file"
+                      className="ex-doc-share__native-file"
+                      onChange={(e) => {
+                        onFilePick(row.localKey, e.target.files);
+                        e.target.value = '';
+                      }}
+                      disabled={submitting}
+                    />
+                    <span className="ex-doc-share__choose-btn">
+                      {row.file ? 'Replace file' : 'Choose File'}
+                    </span>
+                    <span
+                      className={`ex-doc-share__file-chosen${row.file ? '' : ' is-empty'}`}
+                      title={row.file?.name || ''}
+                    >
+                      {row.file ? row.file.name : 'No file chosen'}
+                    </span>
+                  </div>
                 </label>
                 <label className="ex-doc-share__name">
                   <span className="ex-doc-share__mini-label">Display name</span>

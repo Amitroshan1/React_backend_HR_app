@@ -265,7 +265,7 @@ export default function SeparationDetail({ resignationId, onBack }) {
                                 <Download size={14} /> View / download
                               </button>
                             ) : null}
-                            {noc.can_upload ? (
+                            {noc.can_upload && !detail.is_exited && !detail.pending_admin_exit ? (
                               <label className="obx-link obx-upload-label">
                                 <Upload size={14} />
                                 {uploading ? 'Uploading…' : 'Upload HR NOC'}
@@ -278,7 +278,7 @@ export default function SeparationDetail({ resignationId, onBack }) {
                                 />
                               </label>
                             ) : null}
-                            {!noc.can_download && !noc.can_upload ? (
+                            {!noc.can_download && !(noc.can_upload && !detail.is_exited && !detail.pending_admin_exit) ? (
                               <span className="obx-muted">Waiting</span>
                             ) : null}
                           </div>
@@ -293,52 +293,74 @@ export default function SeparationDetail({ resignationId, onBack }) {
 
           <section className="obx-panel">
             <div className="obx-panel-head">
-              <h2>Submit exit to Admin</h2>
+              <h2>
+                {detail.is_exited
+                  ? 'Exit complete'
+                  : detail.pending_admin_exit
+                    ? 'Exit with Admin'
+                    : 'Submit exit to Admin'}
+              </h2>
             </div>
-            {detail.pending_admin_exit ? (
-              <p className="obx-alert obx-alert--ok" role="status">
-                An exit request is already waiting for Admin approval
-                {detail.pending_exit?.id ? ` (#${detail.pending_exit.id})` : ''}.
-                If Admin rejects it, check Request history.
-              </p>
-            ) : null}
-            {detail.can_submit_to_admin && detail.noc_applied === false ? (
-              <p className="obx-alert" role="status" style={{ background: 'var(--obx-warn-bg)', color: 'var(--obx-warn)' }}>
-                No exit NOC applied — proceeding without department clearances.
-              </p>
-            ) : null}
-            {!detail.can_submit_to_admin && !detail.pending_admin_exit ? (
-              <p className="obx-muted">{detail.submit_blocked_reason}</p>
-            ) : null}
-            <label className="obx-sep-remarks">
-              HR remarks
-              <textarea
-                rows={4}
-                value={remarks}
-                onChange={(e) => setRemarks(e.target.value)}
-                placeholder="Summarize clearance and any notes for Admin (min 10 characters)"
-                disabled={detail.pending_admin_exit || detail.is_exited}
-              />
-            </label>
-            <div className="obx-actions" style={{ marginTop: 12 }}>
-              <button
-                type="button"
-                className="obx-btn obx-btn--primary"
-                disabled={
-                  submitting ||
-                  !detail.can_submit_to_admin ||
-                  detail.pending_admin_exit ||
-                  detail.is_exited
-                }
-                onClick={submitToAdmin}
-              >
-                {submitting ? 'Submitting…' : 'Submit to Admin for exit approval'}
-              </button>
-            </div>
-            <p className="obx-muted" style={{ marginTop: 8 }}>
-              On Admin approve, the employee is exited and cannot log in. On reject, the outcome
-              appears in Request history.
-            </p>
+            {detail.is_exited ? (
+              <>
+                <p className="obx-alert obx-alert--ok" role="status">
+                  This employee is already exited and cannot log in. There is nothing left to submit to Admin.
+                </p>
+                {(detail.hr_remarks || '').trim() ? (
+                  <div className="obx-sep-field obx-sep-field--full" style={{ marginTop: 12 }}>
+                    <span>HR remarks submitted</span>
+                    <strong className="obx-sep-reason">{detail.hr_remarks}</strong>
+                  </div>
+                ) : null}
+              </>
+            ) : detail.pending_admin_exit ? (
+              <>
+                <p className="obx-alert obx-alert--ok" role="status">
+                  An exit request is already waiting for Admin approval
+                  {detail.pending_exit?.id ? ` (#${detail.pending_exit.id})` : ''}.
+                  If Admin rejects it, the outcome appears in Request history and you can submit again.
+                </p>
+                {(detail.hr_remarks || remarks || '').trim() ? (
+                  <div className="obx-sep-field obx-sep-field--full" style={{ marginTop: 12 }}>
+                    <span>HR remarks submitted</span>
+                    <strong className="obx-sep-reason">{detail.hr_remarks || remarks}</strong>
+                  </div>
+                ) : null}
+              </>
+            ) : detail.can_submit_to_admin ? (
+              <>
+                {detail.noc_applied === false ? (
+                  <p className="obx-alert" role="status" style={{ background: 'var(--obx-warn-bg)', color: 'var(--obx-warn)' }}>
+                    No exit NOC applied — proceeding without department clearances.
+                  </p>
+                ) : null}
+                <label className="obx-sep-remarks">
+                  HR remarks
+                  <textarea
+                    rows={4}
+                    value={remarks}
+                    onChange={(e) => setRemarks(e.target.value)}
+                    placeholder="Summarize clearance and any notes for Admin (min 10 characters)"
+                  />
+                </label>
+                <div className="obx-actions" style={{ marginTop: 12 }}>
+                  <button
+                    type="button"
+                    className="obx-btn obx-btn--primary"
+                    disabled={submitting}
+                    onClick={submitToAdmin}
+                  >
+                    {submitting ? 'Submitting…' : 'Submit to Admin for exit approval'}
+                  </button>
+                </div>
+                <p className="obx-muted" style={{ marginTop: 8 }}>
+                  On Admin approve, the employee is exited and cannot log in. On reject, the outcome
+                  appears in Request history.
+                </p>
+              </>
+            ) : (
+              <p className="obx-muted">{detail.submit_blocked_reason || 'Not ready to submit to Admin.'}</p>
+            )}
           </section>
         </>
       )}
