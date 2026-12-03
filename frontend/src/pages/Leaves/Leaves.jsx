@@ -2,6 +2,7 @@ import React, { useState, useMemo, useCallback, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { FiSun, FiStar, FiRefreshCw, FiPlus } from 'react-icons/fi';
 import { ApplyLeaveModal } from './ApplyLeaveModal';
+import { AttendanceChanges } from '../Attendance/AttendanceChanges';
 import './Leaves.css';
 import { useUser } from '../../components/layout/UserContext';
 import { useRefreshOnNavigate } from '../../hooks/useRefreshOnNavigate';
@@ -62,6 +63,7 @@ export const Leaves= () => {
     const [filterYear, setFilterYear] = useState("");
     const [filterMonth, setFilterMonth] = useState("");
     const [cancellingId, setCancellingId] = useState(null);
+    const [changeSource, setChangeSource] = useState(null);
 
     const isFilterActive = Boolean(filterYear);
 
@@ -339,6 +341,19 @@ export const Leaves= () => {
 
             const result = await response.json();
 
+            if (!response.ok && result.wfh_conflict?.status === "Approved") {
+                const overlap = result.wfh_conflict;
+                setChangeSource({
+                    id: overlap.id,
+                    kind: "wfh",
+                    from: overlap.start_date,
+                    to: overlap.end_date,
+                    day: requestData.fromDate > overlap.start_date ? requestData.fromDate : overlap.start_date,
+                    leave_type: backendLeaveType,
+                    reason: requestData.reason,
+                });
+                return true;
+            }
             if (!response.ok) {
                 alert(result.message || "Failed to apply leave");
                 return false; // Return false to prevent modal from closing
@@ -500,8 +515,12 @@ export const Leaves= () => {
                                                 >
                                                     {cancellingId === request.id ? "Cancelling..." : "Cancel"}
                                                 </button>
-                                            ) : (
-                                                "—"
+                                            ) : null}
+                                            {["Pending", "L1 Approved", "Approved"].includes(request.status) && (
+                                                <button type="button" className="leave-cancel-btn"
+                                                    onClick={() => setChangeSource({ ...request, kind: "leave" })}>
+                                                    Request change
+                                                </button>
                                             )}
                                         </td>
                                     </tr>
@@ -512,6 +531,8 @@ export const Leaves= () => {
                 </div>
             </div>
             
+            <AttendanceChanges kind="leave" source={changeSource} onClose={() => setChangeSource(null)}
+                onUpdated={fetchLeaveRequests} />
             <ApplyLeaveModal
                 isOpen={isModalOpen}
                 onClose={() => setIsModalOpen(false)}

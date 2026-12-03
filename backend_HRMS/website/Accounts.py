@@ -32,6 +32,7 @@ from datetime import datetime,date,timedelta
 from .datetime_utils import utc_now, isoformat_api
 from zoneinfo import ZoneInfo
 import calendar
+import math
 import re
 from .email import asset_email,update_asset_email
 from .expense_utils import generate_expense_claim_excel
@@ -549,6 +550,33 @@ _CTC_ALLOWANCE_FIELDS = (
     "medical_allowance",
     "lta_allowance",
 )
+
+
+def _is_unsigned_amount(value):
+    if isinstance(value, bool) or (
+        isinstance(value, str) and not re.fullmatch(r"(?:[0-9]+\.?[0-9]*|\.[0-9]+)", value)
+    ):
+        return False
+    try:
+        number = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return False
+    return math.isfinite(number) and math.copysign(1, number) >= 0
+
+
+def _validate_ctc_amounts(data):
+    for field in (
+        "default_hra_pct", "conveyance_cap_monthly", "medical_cap_monthly",
+        "require_admin_if_increment_pct_over", "annual_ctc", "variable_ctc_annual",
+        "mediclaim_yearly", "vpf_monthly", "nps_employer_pct", "reimbursement_monthly",
+        "basic_salary", "dearness_allowance", "hra_pct", "special_allowance",
+        "conveyance_allowance", "medical_allowance", "lta_allowance", "epf_pct",
+        "other_allowance",
+    ):
+        value = data.get(field)
+        if value is not None and value != "" and not _is_unsigned_amount(value):
+            label = field.replace("_", " ")
+            raise ValueError(f"Enter zero or a positive number without a sign for {label}.")
 
 
 def _parse_ctc_allowances(data):
@@ -2145,6 +2173,7 @@ def ctc_policy():
 
     data = request.get_json(silent=True) or {}
     try:
+        _validate_ctc_amounts(data)
         saved = save_ctc_settings(data, admin_id=admin.id)
         return jsonify({"success": True, "policy": ctc_policy_payload()}), 200
     except Exception as e:
@@ -2298,6 +2327,7 @@ def calculate_ctc_breakup():
     gender = _resolve_employee_gender(admin_id, data=data)
 
     try:
+        _validate_ctc_amounts(data)
         heads, _allowance_total = _parse_ctc_allowances(data)
         include_pf, include_edli = _ctc_include_flags_from_data(data)
         include_bonus, include_lwf, bonus_pct, lwf_y = _ctc_bonus_lwf_from_data(data)
@@ -2384,6 +2414,10 @@ def reverse_calculate_ctc_breakup():
 
     gender = _resolve_employee_gender(admin_id, data=data)
 
+    try:
+        _validate_ctc_amounts(data)
+    except ValueError as exc:
+        return jsonify(success=False, message=str(exc)), 400
     annual_ctc = _parse_amount(data.get("annual_ctc"))
     if not annual_ctc or annual_ctc <= 0:
         return jsonify({
@@ -2569,6 +2603,11 @@ def upsert_ctc_breakup():
         }), 404
 
     from . import ctc_approval_service as ctc_appr
+
+    try:
+        _validate_ctc_amounts(data)
+    except ValueError as exc:
+        return jsonify(success=False, message=str(exc)), 400
 
     try:
         effective_from = ctc_rev.parse_effective_from(data.get("effective_from"))
@@ -4272,6 +4311,16 @@ def payroll_deductions_update():
         payroll_batch.assert_row_not_batch_frozen(row)
     except ValueError as e:
         return jsonify({"success": False, "message": str(e)}), 409
+
+    for field, label in (
+        ("epf_final", "EPF"), ("ptax_final", "P.Tax"), ("esic_final", "ESIC"),
+        ("lwf_final", "LWF"), ("arrears_gross_final", "Arrears"),
+        ("tds_final", "TDS"), ("actual_working_days", "Working days"),
+    ):
+        if field not in data:
+            continue
+        if not _is_unsigned_amount(data[field]):
+            return jsonify(success=False, message=f"{label} must be zero or a positive number without a sign."), 400
 
     before = payroll_gov.snapshot_payroll_fields(row)
     prev_awd = float(row.actual_working_days or 0)

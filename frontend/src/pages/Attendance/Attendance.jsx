@@ -1,3 +1,4 @@
+import { AttendanceChanges } from "./AttendanceChanges";
 // import React, { useState, useMemo, useEffect } from 'react';
 // import { MdOutlineWatchLater } from 'react-icons/md';
 // import { FiArrowRight, FiDownload, FiChevronDown, FiCalendar } from 'react-icons/fi';
@@ -449,9 +450,13 @@ const CalendarDayCell = ({ day, status, isFuture, date, details = {} }) => {
     else if (status === 'Abs') displayStatus = 'Absent';
     else if (status === 'Hol') displayStatus = 'Public Holiday';
     else if (status === 'HolOpt') displayStatus = 'Optional Holiday';
-    if (status === 'Pres' && details?.worked_on_holiday) {
+    if (details?.half_day_leave && details?.wfh) {
+        displayStatus = status === 'Pend' ? 'WFH · Punch out due · Half-day leave' : 'WFH + half-day leave';
+    } else if (details?.half_day_leave && status === 'Half') {
+        displayStatus = 'Worked + half-day leave';
+    } else if (status === 'Pres' && details?.worked_on_holiday) {
         displayStatus = 'Worked (Holiday)';
-    } else if (status === 'Pres' && details?.worked_on_leave) {
+    } else if ((status === 'Pres' || status === 'Half') && details?.worked_on_leave) {
         displayStatus = 'Worked (Leave)';
     } else if (status === 'Pend' && details?.worked_on_holiday) {
         displayStatus = 'Holiday · In';
@@ -686,6 +691,7 @@ export const Attendance = () => {
 
     return (
         <div className="attendance-dashboard-container">
+            <AttendanceChanges kind="correction" />
             {error && (
                 <div className="attendance-error">
                     {error}

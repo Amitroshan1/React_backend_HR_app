@@ -476,8 +476,13 @@ def act_on_leave_request(leave_id):
     if not _is_manager_for_target(approver, leave_obj.admin):
         return jsonify({"success": False, "message": "Not allowed for this employee"}), 403
 
+    from .attendance_changes import lock_attendance_employee, source_has_open_change
     from .leave_two_step import ApprovalError, decide_request
 
+    lock_attendance_employee(leave_obj.admin_id)
+    db.session.refresh(leave_obj, with_for_update=True)
+    if source_has_open_change("leave", leave_obj.id):
+        return jsonify(success=False, message="Decide the linked Attendance Changes request first."), 409
     try:
         outcome = decide_request(leave_obj, approver, action)
     except ApprovalError as exc:
@@ -575,8 +580,11 @@ def act_on_wfh_request(wfh_id):
     if not _is_manager_for_target(approver, wfh_obj.admin):
         return jsonify({"success": False, "message": "Not allowed for this employee"}), 403
 
+    from .attendance_changes import lock_attendance_employee
     from .leave_two_step import ApprovalError, decide_request
 
+    lock_attendance_employee(wfh_obj.admin_id)
+    db.session.refresh(wfh_obj, with_for_update=True)
     try:
         decide_request(wfh_obj, approver, action)
     except ApprovalError as exc:
@@ -619,7 +627,19 @@ def give_approval_consent():
     if not leave_ids and not wfh_ids:
         return jsonify({"success": False, "message": "Select at least one request."}), 400
 
+    from .attendance_changes import lock_attendance_employee, source_has_open_change
     from .leave_two_step import ApprovalError, decide_request, send_consent_email
+
+    rows = [db.session.get(LeaveApplication, row_id) for row_id in leave_ids]
+    rows += [db.session.get(WorkFromHomeApplication, row_id) for row_id in wfh_ids]
+    if any(row is None or _other_tenant(approver, row.admin) for row in rows):
+        return jsonify(success=False, message="One of the requests was not found."), 404
+    for admin_id in sorted({row.admin_id for row in rows}):
+        lock_attendance_employee(admin_id)
+    for row in rows:
+        db.session.refresh(row, with_for_update=True)
+        if isinstance(row, LeaveApplication) and source_has_open_change("leave", row.id):
+            return jsonify(success=False, message="Decide the linked Attendance Changes request first."), 409
 
     approved = []
     try:

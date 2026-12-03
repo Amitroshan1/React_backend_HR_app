@@ -116,8 +116,32 @@ export default function CompanyKybPublic() {
         setError(data.message || 'Could not upload file.');
         return;
       }
-      applyCtx(data);
+      applyCtx(data, { keepProfile: false });
       setInfo('File uploaded.');
+    } catch {
+      setError('Network error. Please try again.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const removeDocument = async (id) => {
+    setBusy(true);
+    setError('');
+    setInfo('');
+    try {
+      const res = await fetch(`${API}/documents/${id}`, {
+        method: 'DELETE',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ token }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.success) {
+        setError(data.message || 'Could not remove file.');
+        return;
+      }
+      applyCtx(data, { keepProfile: false });
+      setInfo('File removed.');
     } catch {
       setError('Network error. Please try again.');
     } finally {
@@ -344,7 +368,8 @@ export default function CompanyKybPublic() {
             <h2>Documents</h2>
             <p className="kyb-hint">PDF, JPG or PNG. Max 8 MB each. Companies: incorporation + PAN + authorization. Add GST certificate if you entered GSTIN.</p>
             {(ctx.doc_types || []).map((doc) => (
-              <label key={doc.id}>
+              <div key={doc.id}>
+                <label>
                 {doc.label}
                 <input
                   type="file"
@@ -356,13 +381,21 @@ export default function CompanyKybPublic() {
                     if (file) upload(doc.id, file);
                   }}
                 />
-              </label>
+                </label>
+                {(ctx.documents || []).filter((file) => file.doc_type === doc.id).map((file) => (
+                  <div className="kyb-uploaded-file" key={file.id}>
+                    <span>{file.original_filename}</span>
+                    {!readOnly && (
+                      <button type="button" disabled={busy}
+                        aria-label={`Remove ${file.original_filename} from ${doc.label}`}
+                        onClick={() => removeDocument(file.id)}>
+                        ×
+                      </button>
+                    )}
+                  </div>
+                ))}
+              </div>
             ))}
-            <ul className="kyb-files">
-              {(ctx.documents || []).map((doc) => (
-                <li key={doc.id}>{doc.doc_type}: {doc.original_filename}</li>
-              ))}
-            </ul>
             {!readOnly ? (
               <div className="kyb-actions">
                 <button type="button" className="kyb-btn kyb-btn--ghost" disabled={busy} onClick={saveDraft}>

@@ -264,6 +264,7 @@ def create_app():
     # Import Models
     # ---------------------------
     from .models.Admin_models import Admin
+    from .models.attendance import AttendanceChangeRequest
     from .models.tenant_crypto_key import TenantCryptoKey  # noqa: F401
     from .models.payroll_finance_fact import PayrollFinanceFact  # noqa: F401
     from .models.tenant import Tenant  # noqa: F401 — register for db.create_all
@@ -402,6 +403,7 @@ def create_app():
     from .biometric import biometric_bp
     from .biometric.hr_views import biometric_hr_bp
     from .attendance_realtime import attendance_realtime_bp
+    from .attendance_changes import attendance_changes
     from .attendance_realtime import routes as attendance_realtime_routes  # noqa: F401
     from .jobs_api import jobs_bp
     from .tenant_kyb import tenant_kyb_bp
@@ -410,6 +412,7 @@ def create_app():
     app.register_blueprint(admin_bp, url_prefix="/api/admin")
     app.register_blueprint(crm_bp, url_prefix="/api/admin/crm")
     app.register_blueprint(leave, url_prefix="/api/leave")
+    app.register_blueprint(attendance_changes, url_prefix="/api/attendance-changes")
     app.register_blueprint(hr, url_prefix="/api/HumanResource")
     app.register_blueprint(Accounts, url_prefix="/api/accounts")
     app.register_blueprint(finance_bp, url_prefix="/api/finance")
@@ -2611,6 +2614,7 @@ def create_app():
             from .models.attendance import AttendanceRegularization
 
             AttendanceRegularization.__table__.create(bind=db.engine, checkfirst=True)
+            AttendanceChangeRequest.__table__.create(bind=db.engine, checkfirst=True)
             app.logger.info("Ensured table attendance_regularizations")
         except Exception as e:
             app.logger.warning("attendance_regularizations table ensure skipped: %s", e)

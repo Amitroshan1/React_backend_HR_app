@@ -26,7 +26,7 @@ export const Input = ({
             {label && (
                 <label
                     htmlFor={id}
-                    className={`input-label ${hasValue ? 'label-float' : ''}`}
+                    className={`input-label ${type === 'date' || hasValue ? 'label-float' : ''}`}
                 >
                     {label}
                     {isMandatory && (

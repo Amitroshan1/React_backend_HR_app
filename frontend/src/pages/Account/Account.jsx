@@ -34,12 +34,30 @@ const BULK_PAYROLL_MONTHS = [
   'July', 'August', 'September', 'October', 'November', 'December',
 ];
 
-/** Allow clearing a field while typing; coerce empty/invalid to '' (not 0). */
-function parsePayrollAmountInput(raw) {
-  if (raw === '' || raw === null || raw === undefined) return '';
-  const n = parseFloat(raw);
-  if (!Number.isFinite(n)) return '';
-  return Math.max(0, n);
+function isUnsignedPayrollInput(raw) {
+  return /^\d*(?:\.\d*)?$/.test(raw) && (raw === '.' || Number.isFinite(Number(raw)));
+}
+
+function CtcNumberInput({ onChange, ...props }) {
+  return (
+    <input
+      {...props}
+      type="number"
+      min="0"
+      onKeyDown={(event) => {
+        if (['+', '-', 'e', 'E'].includes(event.key)) event.preventDefault();
+      }}
+      onPaste={(event) => {
+        if (!isUnsignedPayrollInput(event.clipboardData.getData('text'))) event.preventDefault();
+      }}
+      onDrop={(event) => {
+        if (!isUnsignedPayrollInput(event.dataTransfer.getData('text'))) event.preventDefault();
+      }}
+      onChange={(event) => {
+        if (!event.target.validity.badInput && isUnsignedPayrollInput(event.target.value)) onChange(event);
+      }}
+    />
+  );
 }
 
 function payrollAmountDisplay(value) {
@@ -2620,7 +2638,8 @@ export const Account = ()  => {
   );
 
   const updatePayrollAmountField = (adminId, field, raw) => {
-    const next = parsePayrollAmountInput(raw);
+    if (!isUnsignedPayrollInput(raw)) return;
+    const next = raw === '.' ? '0.' : raw;
     setPayrollRows((prev) =>
       prev.map((r) => (r.adminId === adminId ? { ...r, [field]: next } : r))
     );
@@ -4710,27 +4729,24 @@ export const Account = ()  => {
                   </div>
                   <div className="input-group">
                     <label>Default HRA %</label>
-                    <input
+                    <CtcNumberInput
                       className="custom-select"
-                      type="number"
                       value={ctcPolicyDraft.default_hra_pct ?? 40}
                       onChange={(e) => setCtcPolicyDraft((p) => ({ ...p, default_hra_pct: Number(e.target.value) }))}
                     />
                   </div>
                   <div className="input-group">
                     <label>Conveyance cap / month</label>
-                    <input
+                    <CtcNumberInput
                       className="custom-select"
-                      type="number"
                       value={ctcPolicyDraft.conveyance_cap_monthly ?? 1600}
                       onChange={(e) => setCtcPolicyDraft((p) => ({ ...p, conveyance_cap_monthly: Number(e.target.value) }))}
                     />
                   </div>
                   <div className="input-group">
                     <label>Medical cap</label>
-                    <input
+                    <CtcNumberInput
                       className="custom-select"
-                      type="number"
                       value={ctcPolicyDraft.medical_cap_monthly ?? 1250}
                       onChange={(e) => setCtcPolicyDraft((p) => ({ ...p, medical_cap_monthly: Number(e.target.value) }))}
                     />
@@ -4806,9 +4822,8 @@ export const Account = ()  => {
                 </div>
                 <div className="input-group">
                   <label>Admin extra step if increment % exceeds</label>
-                  <input
+                  <CtcNumberInput
                     className="custom-select"
-                    type="number"
                     min="0"
                     value={ctcPolicyDraft.require_admin_if_increment_pct_over ?? 0}
                     onChange={(e) => setCtcPolicyDraft((p) => ({ ...p, require_admin_if_increment_pct_over: Number(e.target.value) }))}
@@ -4889,9 +4904,8 @@ export const Account = ()  => {
               <div className="ctc-field-row-2">
                 <div className="input-group">
                   <label>Annual Fixed CTC (₹ p.a.)</label>
-                  <input
+                  <CtcNumberInput
                     className="custom-select"
-                    type="number"
                     step="1"
                     min="0"
                     placeholder="e.g. 500000"
@@ -4905,9 +4919,8 @@ export const Account = ()  => {
                 </div>
                 <div className="input-group">
                   <label>Variable Pay (₹ p.a.)</label>
-                  <input
+                  <CtcNumberInput
                     className="custom-select"
-                    type="number"
                     step="1"
                     min="0"
                     placeholder="e.g. 100000"
@@ -4923,9 +4936,8 @@ export const Account = ()  => {
               <p className="ctc-inline-note">Fixed CTC derives Basic (40–50% band). Total CTC = Fixed + Variable.</p>
               <div className="input-group">
                 <label>Mediclaim (₹ per annum)</label>
-                <input
+                <CtcNumberInput
                   className="custom-select"
-                  type="number"
                   step="1"
                   min="0"
                   placeholder="e.g. 4000"
@@ -5000,9 +5012,8 @@ export const Account = ()  => {
               </div>
               <div className="input-group">
                 <label>VPF (₹ / month)</label>
-                <input
+                <CtcNumberInput
                   className="custom-select"
-                  type="number"
                   step="0.01"
                   min="0"
                   placeholder="Voluntary PF above statutory EPF"
@@ -5020,9 +5031,8 @@ export const Account = ()  => {
               {ctcIncludeNps && (
                 <div className="input-group">
                   <label>Employer NPS % of Basic+DA</label>
-                  <input
+                  <CtcNumberInput
                     className="custom-select"
-                    type="number"
                     step="0.01"
                     min="0"
                     max="10"
@@ -5057,9 +5067,8 @@ export const Account = ()  => {
               </div>
               <div className="input-group">
                 <label>FBP Reimbursement (₹ / month)</label>
-                <input
+                <CtcNumberInput
                   className="custom-select"
-                  type="number"
                   step="0.01"
                   min="0"
                   placeholder="Flexible benefit payout in payroll"
@@ -5074,9 +5083,8 @@ export const Account = ()  => {
               <div className="ctc-field-row-2">
                 <div className="input-group">
                   <label>Basic Salary</label>
-                  <input
+                  <CtcNumberInput
                     className="custom-select"
-                    type="number"
                     step="0.01"
                     value={ctcForm.basic_salary}
                     onWheel={blockCtcNumberWheel}
@@ -5090,9 +5098,8 @@ export const Account = ()  => {
                 </div>
                 <div className="input-group">
                   <label>Dearness Allowance (DA)</label>
-                  <input
+                  <CtcNumberInput
                     className="custom-select"
-                    type="number"
                     step="0.01"
                     value={ctcForm.dearness_allowance}
                     onWheel={blockCtcNumberWheel}
@@ -5106,9 +5113,8 @@ export const Account = ()  => {
               <p className="ctc-inline-note">Basic + DA: 40–50% of monthly fixed CTC (PF &amp; gratuity wage).</p>
               <div className="input-group">
                 <label>HRA (%)</label>
-                <input
+                <CtcNumberInput
                   className="custom-select"
-                  type="number"
                   step="0.01"
                   placeholder="HRA should be between 5% to 50%"
                   value={ctcHraPct}
@@ -5136,9 +5142,8 @@ export const Account = ()  => {
               <div className="ctc-field-row-2">
                 <div className="input-group">
                   <label>Special Allowance</label>
-                  <input
+                  <CtcNumberInput
                     className="custom-select"
-                    type="number"
                     step="0.01"
                     value={ctcForm.special_allowance}
                     onWheel={blockCtcNumberWheel}
@@ -5150,9 +5155,8 @@ export const Account = ()  => {
                 </div>
                 <div className="input-group">
                   <label>Conveyance</label>
-                  <input
+                  <CtcNumberInput
                     className="custom-select"
-                    type="number"
                     step="0.01"
                     value={ctcForm.conveyance_allowance}
                     onWheel={blockCtcNumberWheel}
@@ -5166,9 +5170,8 @@ export const Account = ()  => {
               <div className="ctc-field-row-2">
                 <div className="input-group">
                   <label>Medical Allowance</label>
-                  <input
+                  <CtcNumberInput
                     className="custom-select"
-                    type="number"
                     step="0.01"
                     value={ctcForm.medical_allowance}
                     onWheel={blockCtcNumberWheel}
@@ -5180,9 +5183,8 @@ export const Account = ()  => {
                 </div>
                 <div className="input-group">
                   <label>LTA</label>
-                  <input
+                  <CtcNumberInput
                     className="custom-select"
-                    type="number"
                     step="0.01"
                     value={ctcForm.lta_allowance}
                     onWheel={blockCtcNumberWheel}
@@ -5202,9 +5204,8 @@ export const Account = ()  => {
                     <option value="percent">Percentage (Basic + DA ≥ ₹{pfCap})</option>
                   </select>
                   {ctcEpfMode === 'percent' && ctcBasicWage(ctcForm) >= pfCap && (
-                    <input
+                    <CtcNumberInput
                       className="custom-select"
-                      type="number"
                       step="0.01"
                       placeholder="Enter EPF % (e.g. 8)"
                       value={ctcEpfPct}
@@ -5992,8 +5993,8 @@ export const Account = ()  => {
                     <td className="bulk-payroll-col-num" data-label="EPF">
                       <input
                         className="bulk-payroll-input"
-                        type="number"
-                        step="0.01"
+                        type="text"
+                        inputMode="decimal"
                         value={payrollAmountDisplay(row.epf_final)}
                         disabled={!editable}
                         onFocus={selectPayrollZeroOnFocus}
@@ -6004,8 +6005,8 @@ export const Account = ()  => {
                     <td className="bulk-payroll-col-num" data-label="P.Tax">
                       <input
                         className="bulk-payroll-input"
-                        type="number"
-                        step="0.01"
+                        type="text"
+                        inputMode="decimal"
                         value={payrollAmountDisplay(row.ptax_final)}
                         disabled={!editable}
                         onFocus={selectPayrollZeroOnFocus}
@@ -6016,8 +6017,8 @@ export const Account = ()  => {
                     <td className="bulk-payroll-col-num" data-label="ESIC">
                       <input
                         className="bulk-payroll-input"
-                        type="number"
-                        step="0.01"
+                        type="text"
+                        inputMode="decimal"
                         value={payrollAmountDisplay(row.esic_final)}
                         disabled={!editable}
                         onFocus={selectPayrollZeroOnFocus}
@@ -6028,8 +6029,8 @@ export const Account = ()  => {
                     <td className="bulk-payroll-col-num" data-label="LWF">
                       <input
                         className="bulk-payroll-input"
-                        type="number"
-                        step="0.01"
+                        type="text"
+                        inputMode="decimal"
                         value={payrollAmountDisplay(row.lwf_final)}
                         disabled={!editable}
                         onFocus={selectPayrollZeroOnFocus}
@@ -6040,8 +6041,8 @@ export const Account = ()  => {
                     <td className="bulk-payroll-col-num" data-label="Arrears">
                       <input
                         className="bulk-payroll-input"
-                        type="number"
-                        step="0.01"
+                        type="text"
+                        inputMode="decimal"
                         value={payrollAmountDisplay(row.arrears_gross_final)}
                         disabled={!editable}
                         onFocus={selectPayrollZeroOnFocus}
@@ -6053,8 +6054,8 @@ export const Account = ()  => {
                     <td className="bulk-payroll-col-num" data-label="TDS">
                       <input
                         className="bulk-payroll-input"
-                        type="number"
-                        step="0.01"
+                        type="text"
+                        inputMode="decimal"
                         value={payrollAmountDisplay(row.tds_final)}
                         disabled={!editable}
                         onFocus={selectPayrollZeroOnFocus}
@@ -6065,8 +6066,8 @@ export const Account = ()  => {
                     <td className="bulk-payroll-col-num" data-label="Actual Working Days">
                       <input
                         className="bulk-payroll-input bulk-payroll-input--days"
-                        type="number"
-                        step="0.1"
+                        type="text"
+                        inputMode="decimal"
                         value={payrollAmountDisplay(row.actual_working_days)}
                         disabled={!editable}
                         onFocus={selectPayrollZeroOnFocus}

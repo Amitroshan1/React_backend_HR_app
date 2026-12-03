@@ -3322,7 +3322,7 @@ if (view === 'noc_requests') {
                 </div>
                 <div className="hr-dash-panel__body">
                   <div className="hr-search-filters">
-                    <div className="input-group">
+                    <div className="hr-search-field">
                       <label htmlFor="hr-dash-circle">Circle</label>
                       <select id="hr-dash-circle" value={selectedCircle} onChange={(e) => setSelectedCircle(e.target.value)}>
                         <option value="">Choose circle</option>
@@ -3331,7 +3331,7 @@ if (view === 'noc_requests') {
                         ))}
                       </select>
                     </div>
-                    <div className="input-group">
+                    <div className="hr-search-field">
                       <label htmlFor="hr-dash-dept">Employee type</label>
                       <select id="hr-dash-dept" value={selectedEmployeeType} onChange={(e) => setSelectedEmployeeType(e.target.value)}>
                         <option value="">Select type</option>
@@ -3340,11 +3340,9 @@ if (view === 'noc_requests') {
                         ))}
                       </select>
                     </div>
-                    <div className="search-btn-wrapper">
-                      <button type="button" className="btn-search" onClick={handleSearch} disabled={searchLoading || masterLoading}>
-                        <Search size={16} /> {searchLoading || masterLoading ? 'Searching…' : 'Search'}
-                      </button>
-                    </div>
+                    <button type="button" className="hr-search-button" onClick={handleSearch} disabled={searchLoading || masterLoading}>
+                      <Search size={16} /> {searchLoading || masterLoading ? 'Searching…' : 'Search'}
+                    </button>
                   </div>
                 </div>
               </div>

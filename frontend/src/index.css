@@ -125,6 +125,25 @@ img {
   width: 100%;
 }
 
+/* Keep wide data grids scrollable inside their own page panels. */
+@media (max-width: 64rem) {
+  .app-layout :where([class*="table-wrap"], [class*="table-scroll"]):has(> table) {
+    max-inline-size: 100%;
+    min-inline-size: 0;
+    overflow-x: auto;
+  }
+
+  .app-layout :where(form, fieldset, [role="dialog"]) {
+    min-inline-size: 0;
+    max-inline-size: 100%;
+  }
+
+  .app-layout [role="dialog"][aria-modal="true"] {
+    max-block-size: 100dvh;
+    overflow-y: auto;
+  }
+}
+
 /* ---- Full height loader (consistent across pages) ---- */
 .full-height-center {
   display: flex;

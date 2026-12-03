@@ -29,6 +29,7 @@ import { useAttendanceUpdatedListener } from "../../hooks/useAttendanceEvents";
 import { formatDateDDMMYYYY, parseAppDate } from "../../utils/dateFormat";
 import { PolicyAckModal } from "../../components/PolicyAckModal";
 import { usePunchGps } from "../../hooks/usePunchGps";
+import { useNetworkOnline } from "../../hooks/useNetworkOnline";
 import {
   acquireGpsFix,
   zoneToLocationLabel,
@@ -487,6 +488,7 @@ export const Dashboard = () => {
         message: ""
     });
     const punchGps = usePunchGps();
+    const online = useNetworkOnline();
     /** Fresh measurement from last Punch click (shared by In/Out + reason modal). */
     const punchMeasurementRef = useRef(null);
     /**
@@ -1252,6 +1254,7 @@ export const Dashboard = () => {
     }, [punchInDateTime, dynamicData.punch.punch_out, dynamicData.punch.has_open_session, dynamicData.punch.punch_in]);
 
     const handlePunchIn = async (geoReason = "", repeatPunchReasonParam = "", measurement = null, { isWfh = false } = {}) => {
+        if (navigator.onLine === false) return;
         const fix = measurement || punchMeasurementRef.current;
         if (isPunching || !fix?.lat || !fix?.lon) {
             alert(
@@ -1354,6 +1357,7 @@ export const Dashboard = () => {
     };
 
     const handlePunchOut = async (geoReason = "", extendedHoursReasonParam = "", measurement = null) => {
+        if (navigator.onLine === false) return;
         const fix = measurement || punchMeasurementRef.current;
         if (isPunching || !fix?.lat || !fix?.lon) {
             alert(
@@ -1384,6 +1388,7 @@ export const Dashboard = () => {
                         ...prev.punch,
                         punch_out: result.punch_out, 
                         punch_in: prev.punch.punch_in,
+                        has_open_session: false,
                         working_hours: workHours
                     }
                 }));
@@ -1408,10 +1413,12 @@ export const Dashboard = () => {
                     setLocation(prev => ({ ...prev, isInRange: false }));
                 }
                 if (result.requires_geo_reason) {
+                    setExtendedHoursModalOpen(false);
                     punchGps.setPunchState(punchGps.PunchGpsState.OUTSIDE);
                     setGeoReasonMode("out");
                     setGeoReasonModalOpen(true);
                 } else if (result.requires_extended_hours_reason) {
+                    setGeoReasonModalOpen(false);
                     setExtendedHoursModalOpen(true);
                     punchGps.setPunchState(punchGps.PunchGpsState.READY);
                 } else {
@@ -1448,6 +1455,7 @@ export const Dashboard = () => {
 
     /** Prefer trusted INSIDE cache; otherwise acquire fresh GPS. Backend always re-validates. */
     const prepareFreshPunchMeasurement = async () => {
+        if (navigator.onLine === false) return null;
         markPunchTiming("gpsStart");
         let acquired = null;
         let usedTrustedCache = false;
@@ -1477,7 +1485,7 @@ export const Dashboard = () => {
             acquired = await punchGps.acquireForPunch();
         }
         markPunchTiming("gpsEnd");
-        if (acquired.cancelled) return null;
+        if (navigator.onLine === false || acquired.cancelled) return null;
         if (!acquired.ok || !acquired.measurement) {
             alert(
                 acquired.message ||
@@ -1494,6 +1502,7 @@ export const Dashboard = () => {
             acquired.measurement.accuracy_m,
         );
         markPunchTiming("locCheckEnd");
+        if (navigator.onLine === false) return null;
         const inRange = !!locationData?.in_range;
         const zone = locationData?.zone || "NO_GPS";
         const geoDecision = locationData?.geo_decision || null;
@@ -1683,7 +1692,7 @@ export const Dashboard = () => {
         setGeoReasonModalOpen(false);
 
         if (geoReasonMode === "out") {
-            await handlePunchOut(t, "", punchMeasurementRef.current);
+            await handlePunchOut(t, extendedHoursReason.trim(), punchMeasurementRef.current);
             return;
         }
         const repeatTrim = repeatPunchReason.trim();
@@ -1692,7 +1701,7 @@ export const Dashboard = () => {
             return;
         }
         // Outside + written reason: punch immediately (do not stack NHQ notice).
-        await handlePunchIn(t, repeatTrim, punchMeasurementRef.current);
+        await handlePunchIn(t, repeatTrim, punchMeasurementRef.current, { isWfh: !!location.wfhApproved });
     };
 
     const submitWorkOverridePunch = async () => {
@@ -1718,14 +1727,16 @@ export const Dashboard = () => {
             if (!prepared) return;
             if (prepared.requiresReason || prepared.lowSignal) {
                 setGeoReasonMode("out");
+                setExtendedHoursModalOpen(false);
                 setGeoReasonModalOpen(true);
                 return;
             }
         }
+        setExtendedHoursModalOpen(false);
         runWithNhqWarningIfNeeded(
             "out",
             { wfhApproved: !!location.wfhApproved },
-            () => handlePunchOut("", t, punchMeasurementRef.current),
+            () => handlePunchOut(geoReason.trim(), t, punchMeasurementRef.current),
         );
     };
     useEffect(() => {
@@ -1872,8 +1883,7 @@ export const Dashboard = () => {
     const isCheckedOut = !punchHasOpenSession() && !!(dynamicData.punch.punch_in || dynamicData.punch.punch_out);
     const isActive = isCheckedIn;
     const locationPill = useMemo(() => {
-        const offline = typeof navigator !== "undefined" && navigator.onLine === false;
-        if (offline || location.error === NO_INTERNET_MESSAGE) {
+        if (!online || location.error === NO_INTERNET_MESSAGE) {
             return { text: "Offline", tone: "off" };
         }
         if (location.isAcquiring && !location.isAvailable) {
@@ -1883,9 +1893,11 @@ export const Dashboard = () => {
             return { text: "Off", tone: "off" };
         }
         return zoneToLocationLabel(geo.zone, location.isInRange);
-    }, [geo.zone, location.isInRange, location.isAvailable, location.isAcquiring, location.error]);
+    }, [online, geo.zone, location.isInRange, location.isAvailable, location.isAcquiring, location.error]);
     const punchBusy = isPunching || punchGps.isBusy;
-    const punchStatusLine =
+    const punchStatusLine = !online
+        ? `You're offline. Reconnect to the internet, then select Punch ${isCheckedIn ? "Out" : "In"} again.`
+        :
         punchGps.statusMessage ||
         (punchGps.errorMessage && punchGps.state === punchGps.PunchGpsState.ERROR
             ? punchGps.errorMessage
@@ -2185,7 +2197,7 @@ export const Dashboard = () => {
                                         <button
                                             className="btn-punch btn-punch-in"
                                             onClick={onPunchInClick}
-                                            disabled={punchHasOpenSession() || punchBusy}
+                                            disabled={!online || punchHasOpenSession() || punchBusy}
                                         >
                                             <FiCheckCircle className="btn-icon" />
                                             {punchBusy && !isCheckedIn
@@ -2197,7 +2209,7 @@ export const Dashboard = () => {
                                         <button
                                             className="btn-punch btn-punch-out"
                                             onClick={onPunchOutClick}
-                                            disabled={!punchHasOpenSession() || punchBusy}
+                                            disabled={!online || !punchHasOpenSession() || punchBusy}
                                         >
                                             {punchBusy && punchHasOpenSession()
                                                 ? punchGps.isBusy
@@ -2208,6 +2220,10 @@ export const Dashboard = () => {
                                     </div>
                                 </div>
 
+                                <NavLink to="/attendance">Request a punch correction</NavLink>
+                                {dynamicData.punch.work_override_kind === "leave" && (
+                                    <NavLink to="/leaves">View leave change requests</NavLink>
+                                )}
                                 <PunchSessionsList
                                     sessions={dynamicData.punch.sessions}
                                     sessionAttendanceDate={dynamicData.punch.session_attendance_date}

@@ -229,4 +229,26 @@ class AttendanceRegularization(db.Model):
     admin = db.relationship('Admin', foreign_keys=[admin_id], back_populates='attendance_regularizations')
     reviewed_by = db.relationship('Admin', foreign_keys=[reviewed_by_admin_id])
     leave_application = db.relationship('LeaveApplication', foreign_keys=[leave_application_id])
-   
+
+
+class AttendanceChangeRequest(db.Model):
+    """A dated proposal against a leave or WFH request, with its original state."""
+    __tablename__ = "attendance_change_requests"
+
+    id = db.Column(db.Integer, primary_key=True)
+    admin_id = db.Column(db.Integer, db.ForeignKey("admins.id"), nullable=False, index=True)
+    day = db.Column(db.Date, nullable=False)
+    kind = db.Column(db.String(20), nullable=False)
+    source_id = db.Column(db.Integer, nullable=False)
+    original = db.Column(db.JSON, nullable=False)
+    leave_type = db.Column(db.String(50), nullable=False)
+    reason = db.Column(db.String(255), nullable=False)
+    status = db.Column(db.String(24), nullable=False, default="Pending", index=True)
+    active_key = db.Column(db.String(60), unique=True, nullable=True)
+    revision = db.Column(db.Integer, nullable=False, default=1)
+    first_approver_id = db.Column(db.Integer, nullable=True)
+    history = db.Column(db.JSON, nullable=False, default=list)
+    support_query_id = db.Column(db.Integer, nullable=True)
+    proposed_times = db.Column(db.JSON, nullable=True)
+    created_at = db.Column(db.DateTime, nullable=False, default=datetime.now)
+

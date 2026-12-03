@@ -1012,6 +1012,10 @@
     cursor: pointer;
 }
 
+.personal-info-body .form-group input[name="dateOfBirth"] {
+    padding-block: 0;
+}
+
 .form-group select.form-control {
     min-width: 0;
 }

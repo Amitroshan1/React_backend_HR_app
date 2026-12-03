@@ -223,7 +223,7 @@ def _has_optional_leave_for_year(admin_id: int, year: int) -> bool:
     existing = LeaveApplication.query.filter(
         LeaveApplication.admin_id == admin_id,
         LeaveApplication.leave_type == "Optional Leave",
-        LeaveApplication.status.in_(["Pending", "Approved"]),
+        LeaveApplication.status.in_(["Pending", "L1 Approved", "Approved"]),
         LeaveApplication.start_date >= year_start,
         LeaveApplication.start_date <= year_end,
     ).first()
@@ -754,9 +754,12 @@ def apply_leave_api():
             "message": "Employee not found"
         }), 404
 
+    from .attendance_changes import lock_attendance_employee
+
+    lock_attendance_employee(admin.id)
     leave_balance = LeaveBalance.query.filter_by(
         admin_id=admin.id
-    ).first()
+    ).with_for_update().first()
 
     if not leave_balance:
         return jsonify({
@@ -878,7 +881,7 @@ def apply_leave_api():
     if leave_type != "Optional Leave":  # Optional Leave can overlap with other leaves
         overlapping_leave = LeaveApplication.query.filter(
             LeaveApplication.admin_id == admin.id,
-            LeaveApplication.status.in_(["Pending", "Approved"]),
+            LeaveApplication.status.in_(["Pending", "L1 Approved", "Approved"]),
             LeaveApplication.start_date <= end_date,
             LeaveApplication.end_date >= start_date
         ).first()
@@ -896,7 +899,7 @@ def apply_leave_api():
 
     overlapping_wfh = WorkFromHomeApplication.query.filter(
         WorkFromHomeApplication.admin_id == admin.id,
-        WorkFromHomeApplication.status.in_(["Pending", "Approved"]),
+        WorkFromHomeApplication.status.in_(["Pending", "L1 Approved", "Approved"]),
         WorkFromHomeApplication.start_date <= end_date,
         WorkFromHomeApplication.end_date >= start_date,
     ).first()
@@ -909,6 +912,12 @@ def apply_leave_api():
                 f"{overlapping_wfh.end_date} (Status: {overlapping_wfh.status}). "
                 f"Cannot apply leave on the same dates."
             ),
+            "wfh_conflict": {
+                "id": overlapping_wfh.id,
+                "status": overlapping_wfh.status,
+                "start_date": overlapping_wfh.start_date.isoformat(),
+                "end_date": overlapping_wfh.end_date.isoformat(),
+            },
         }), 409
 
     # -------------------------
@@ -1118,6 +1127,9 @@ def submit_wfh():
             "message": "Employee not found"
         }), 404
 
+    from .attendance_changes import lock_attendance_employee
+
+    lock_attendance_employee(admin.id)
     data = request.get_json() or {}
 
     start_date = data.get("start_date")
@@ -1161,7 +1173,7 @@ def submit_wfh():
     # Prevent re-application for same/overlapping dates (Pending or Approved)
     overlapping_wfh = WorkFromHomeApplication.query.filter(
         WorkFromHomeApplication.admin_id == admin.id,
-        WorkFromHomeApplication.status.in_(["Pending", "Approved"]),
+        WorkFromHomeApplication.status.in_(["Pending", "L1 Approved", "Approved"]),
         WorkFromHomeApplication.start_date <= end_d,
         WorkFromHomeApplication.end_date >= start_d
     ).first()
@@ -1177,7 +1189,7 @@ def submit_wfh():
 
     overlapping_leave = LeaveApplication.query.filter(
         LeaveApplication.admin_id == admin.id,
-        LeaveApplication.status.in_(["Pending", "Approved"]),
+        LeaveApplication.status.in_(["Pending", "L1 Approved", "Approved"]),
         LeaveApplication.start_date <= end_d,
         LeaveApplication.end_date >= start_d,
     ).first()
@@ -1262,9 +1274,12 @@ def cancel_leave_request(leave_id):
     if not admin:
         return jsonify({"success": False, "message": "Employee not found"}), 404
 
+    from .attendance_changes import lock_attendance_employee
+
+    lock_attendance_employee(admin.id)
     leave_obj = LeaveApplication.query.filter_by(
         id=leave_id, admin_id=admin.id
-    ).first()
+    ).with_for_update().first()
     if not leave_obj:
         return jsonify({"success": False, "message": "Leave request not found"}), 404
     if leave_obj.status != "Pending":
@@ -1274,6 +1289,9 @@ def cancel_leave_request(leave_id):
         }), 409
 
     leave_obj.status = "Cancelled"
+    from .attendance_changes import retire_open_source_changes
+
+    retire_open_source_changes("leave", leave_obj.id)
     db.session.commit()
 
     return jsonify({
@@ -1290,9 +1308,12 @@ def cancel_wfh_request(wfh_id):
     if not admin:
         return jsonify({"success": False, "message": "Employee not found"}), 404
 
+    from .attendance_changes import lock_attendance_employee
+
+    lock_attendance_employee(admin.id)
     wfh_obj = WorkFromHomeApplication.query.filter_by(
         id=wfh_id, admin_id=admin.id
-    ).first()
+    ).with_for_update().first()
     if not wfh_obj:
         return jsonify({"success": False, "message": "WFH request not found"}), 404
     if wfh_obj.status != "Pending":

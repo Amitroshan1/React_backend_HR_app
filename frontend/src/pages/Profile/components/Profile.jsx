@@ -792,6 +792,15 @@ export const Profile = () => {
     };
 
     const handleEducationChange = (index, name, value) => {
+        if (name === 'qualification' && value) {
+            const key = `education_${index}_qualification`;
+            setErrors(prev => {
+                if (!prev[key]) return prev;
+                const next = { ...prev };
+                delete next[key];
+                return next;
+            });
+        }
         let finalValue = value;
         if (name === 'institution' || name === 'university') {
             finalValue = String(value || '').slice(0, EDU_INST_UNIV_MAX_LEN);
@@ -1093,7 +1102,6 @@ export const Profile = () => {
     const handleSectionSave = async (sectionName) => {
         let isValid = true;
         let documentSaveErrors = null;
-        let educationSaveErrors = null;
 
         switch (sectionName) {
             case 'personal':
@@ -1112,9 +1120,10 @@ export const Profile = () => {
                 break;
             }
             case 'education': {
-                educationSaveErrors = validateEducationSection();
-                isValid = Object.keys(educationSaveErrors).length === 0;
-                if (!isValid) setExpandedSection('education');
+                if (Object.keys(validateEducationSection()).length > 0) {
+                    setExpandedSection('education');
+                    return false;
+                }
                 break;
             }
             default:
@@ -1132,9 +1141,6 @@ export const Profile = () => {
                         ? messages[0]
                         : `${messages[0]} (+${messages.length - 1} more — see list below)`;
                 }
-            }
-            if (sectionName === 'education' && educationSaveErrors && Object.keys(educationSaveErrors).length > 0) {
-                return false;
             }
             showToast(msg, 'error');
             return false;

@@ -453,6 +453,8 @@ def resolve_day_status(ctx: AttendanceMonthContext, current_day: date) -> dict:
             day_status["details"]["worked_on_holiday"] = True
         if ctx.is_on_leave_approved(current_day):
             day_status["details"]["worked_on_leave"] = True
+        if ctx.is_on_half_day_leave_approved(current_day):
+            day_status["details"]["half_day_leave"] = True
 
     elif holiday:
         day_status["status"] = "HOLIDAY_OPTIONAL" if holiday.is_optional else "HOLIDAY"
@@ -484,6 +486,9 @@ def resolve_day_status(ctx: AttendanceMonthContext, current_day: date) -> dict:
             day_status["details"]["half_day_leave"] = True
         else:
             day_status["status"] = "ABSENT"
+
+    if day_status["details"].get("wfh") and ctx.is_on_half_day_leave_approved(current_day):
+        day_status["details"]["half_day_leave"] = True
 
     return day_status
 
@@ -644,12 +649,11 @@ def calculate_accounts_totals(ctx: AttendanceMonthContext) -> Tuple[float, float
             current += timedelta(days=1)
             continue
 
+        units = float(leave_units.get(current, 0.0) or 0.0)
         if current in ctx.worked_half_dates:
-            absent_days += 0.5
+            absent_days += 0.0 if units >= 0.5 else 0.5
             current += timedelta(days=1)
             continue
-
-        units = float(leave_units.get(current, 0.0) or 0.0)
         if units >= 1.0:
             current += timedelta(days=1)
             continue

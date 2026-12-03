@@ -465,6 +465,9 @@ export default function AssetDetailPage() {
     inventoryItemId: unit?.id == null ? item.id : null,
   };
 
+  const totalQuantity = item.totalQuantity ?? item.total ?? 0;
+  const unitCount = qtyManaged ? totalQuantity : units.length;
+
   const showItemMeta =
     !stockMode &&
     (isVehicleInventoryCategory(inventoryCategory) ||
@@ -484,9 +487,9 @@ export default function AssetDetailPage() {
             {software ? (
               <span>{licenses.length} license{licenses.length !== 1 ? "s" : ""}</span>
             ) : !stockMode ? (
-              <span>{units.length} unit{units.length !== 1 ? "s" : ""}</span>
+              <span>{unitCount} unit{unitCount !== 1 ? "s" : ""}</span>
             ) : (
-              <span>Qty {item.totalQuantity ?? item.total ?? 0}</span>
+              <span>Qty {totalQuantity}</span>
             )}
             {unit ? <span>{unitStatusLabel(unit)}</span> : null}
           </div>
@@ -681,7 +684,7 @@ export default function AssetDetailPage() {
             )}
             {(qtyManaged || software) && (
               <dl className="adp-stats">
-                <div><dt>Total</dt><dd>{item.totalQuantity ?? item.total ?? 0}</dd></div>
+                <div><dt>Total</dt><dd>{totalQuantity}</dd></div>
                 <div><dt>Available</dt><dd>{qtyManaged ? qtyManagedAvailable(item) : (item.availableQuantity ?? item.available ?? 0)}</dd></div>
                 <div><dt>Assigned</dt><dd>{item.assignedQuantity ?? item.assigned ?? 0}</dd></div>
                 <div><dt>In Repair</dt><dd>{item.repairQuantity ?? 0}</dd></div>

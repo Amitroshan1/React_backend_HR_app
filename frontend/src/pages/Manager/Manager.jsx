@@ -8,6 +8,7 @@ import { NocRequests } from "./comps/LeaveRequests/NocRequests";
 import { PurchaseRequests } from "./comps/LeaveRequests/PurchaseRequests";
 import { ManagerPerformanceReviews } from "./ManagerPerformanceReviews";
 import { ManagerProbationReviews } from "./ManagerProbationReviews";
+import { AttendanceChanges } from "../Attendance/AttendanceChanges";
 import { ManagerTeamAttendance } from "./ManagerTeamAttendance";
 import { ManagerProfileCard } from "./comps/ManagerProfileCard/ManagerProfileCard";
 import { fetchPendingCounts, fetchManagerProfile, fetchPendingPerformanceReviewsCount, fetchProbationReviewsDue } from "./api";
@@ -26,6 +27,7 @@ const MANAGER_TABS = [
   "performance",
   "probation",
   "attendance",
+  "attendance-changes",
 ];
 
 const APPROVAL_TABS = [
@@ -232,6 +234,8 @@ export const Manager = () => {
         return <ManagerPerformanceReviews />;
       case "probation":
         return <ManagerProbationReviews />;
+      case "attendance-changes":
+        return <AttendanceChanges manager updateSignal={updateSignal} onUpdated={reloadCounts} />;
       case "attendance":
         return <ManagerTeamAttendance scope={managerProfile?.scope} />;
       case "leave":
@@ -295,6 +299,12 @@ export const Manager = () => {
           >
             {getCount(PROBATION_TAB.countKey)}
           </span>
+        </button>
+        <button type="button" role="tab"
+          aria-selected={activeTab === "attendance-changes"}
+          className={`manager-tab ${activeTab === "attendance-changes" ? "active" : ""}`}
+          onClick={() => setActiveTab("attendance-changes")}>
+          Attendance Changes
         </button>
         {showTeamAttendance && (
           <button

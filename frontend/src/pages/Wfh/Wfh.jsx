@@ -163,12 +163,14 @@ import './Wfh.css';
 import { useRefreshOnNavigate } from '../../hooks/useRefreshOnNavigate';
 import { formatDate } from '../../utils/dateFormat';
 import { errorFromApiResponse, getApiErrorMessage } from '../../utils/apiError';
+import { AttendanceChanges } from "../Attendance/AttendanceChanges";
 import { notifyApiFailure } from '../../utils/notify';
 import { getAccessToken } from "../../utils/authSession";
 
 const API_BASE_URL = "/api/leave";
 
 export const Wfh = () => {
+  const [changeSource, setChangeSource] = useState(null);
   const [requests, setRequests] = useState([]);
   const [form, setForm] = useState({ from: '', to: '', reason: '' });
   const [toast, setToast] = useState({ show: false, message: '', type: 'success' });
@@ -410,9 +412,11 @@ export const Wfh = () => {
                         >
                           {cancellingId === req.id ? 'Cancelling...' : 'Cancel'}
                         </button>
-                      ) : (
-                        '—'
-                      )}
+                      ) : req.status === "Approved" ? (
+                        <button type="button" className="wfh-cancel-btn" onClick={() => setChangeSource({
+                          id: req.id, kind: "wfh", from: req.start_date, to: req.end_date,
+                        })}>Convert to Leave</button>
+                      ) : "—"}
                     </td>
                   </tr>
                 ))
@@ -421,6 +425,8 @@ export const Wfh = () => {
           </table>
         </div>
       </div>
+      <AttendanceChanges kind="wfh" source={changeSource} onClose={() => setChangeSource(null)}
+        onUpdated={fetchWfhRequests} />
     </div>
   );
 };

@@ -171,6 +171,18 @@ def test_public_draft_upload_submit_and_duplicate_gstin(app):
             content_type="multipart/form-data",
         )
         assert up.status_code == 200, up.get_json()
+    documents = up.get_json()["documents"]
+    gst = next(doc for doc in documents if doc["doc_type"] == "gst_cert")
+    removed = client.delete(f"/api/public/company-kyb/documents/{gst['id']}", json={"token": token})
+    assert removed.status_code == 200
+    remaining = {doc["id"] for doc in documents} - {gst["id"]}
+    refreshed = client.get("/api/public/company-kyb", query_string={"t": token}).get_json()
+    assert {doc["id"] for doc in refreshed["documents"]} == remaining
+    replacement = client.post(
+        "/api/public/company-kyb/documents",
+        data={"token": token, "doc_type": "gst_cert", "file": (_pdf(), "replacement.pdf")},
+    )
+    assert replacement.status_code == 200
     with patch("website.email.send_company_kyb_submitted_ops_email", return_value=(True, "ok")):
         sub = client.post("/api/public/company-kyb/submit", json={"token": token})
     assert sub.status_code == 200, sub.get_json()

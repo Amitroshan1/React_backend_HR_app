@@ -2,6 +2,8 @@
 
 A full-stack HR (Human Resource) Management application with a React frontend and Flask backend. It provides role-based access for Employees, HR, Managers, Admin, IT, and Accounts teams.
 
+For feature changes, start with the [module map](docs/MODULE_MAP.md) to find the relevant screens, API handlers, and tests.
+
 ---
 
 ## Project Structure

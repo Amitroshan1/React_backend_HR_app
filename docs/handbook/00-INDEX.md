@@ -3,7 +3,7 @@
 This folder is the **developer handbook** for the Solviotec / React HRMS monorepo.  
 Each module doc is written for engineers who need to understand, change, and safely extend the system.
 
-**How to use:** read [01-ARCHITECTURE](./01-ARCHITECTURE.md) first, then follow modules in order (or jump via the table below).
+For a feature change, start with the [module map](../MODULE_MAP.md) and open the handbook page for that workflow. For a system overview, start with [Architecture](./01-ARCHITECTURE.md).
 
 ---
 

@@ -195,6 +195,8 @@ def latest_outbox_id() -> int:
 
 
 def _after_commit(session: Session) -> None:
+    if session.in_nested_transaction():
+        return
     pending = session.info.pop(_SESSION_KEY, None) or []
     if not pending:
         return
@@ -206,6 +208,8 @@ def _after_commit(session: Session) -> None:
 
 
 def _after_rollback(session: Session) -> None:
+    if session.in_nested_transaction():
+        return
     session.info.pop(_SESSION_KEY, None)
 
 

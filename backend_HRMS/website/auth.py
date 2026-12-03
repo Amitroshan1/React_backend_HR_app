@@ -2279,6 +2279,21 @@ def punch_in():
     if not employee:
         return jsonify({"success": False, "message": "Employee not found"}), 404
 
+    # Geo via Validation Service only (never call geo_fence_engine from attendance)
+    t_geo = time.perf_counter()
+    geo_result = validate_employee_location(
+        payload=_geo_payload_from_request(data),
+        admin_id=employee.id,
+        direction="in",
+        write_audit=True,
+    )
+    timings["geo_validation_ms"] = round((time.perf_counter() - t_geo) * 1000, 2)
+    zone = geo_result.zone
+    location_status = geo_result.location_status
+
+    from .attendance_changes import lock_attendance_employee, stage_worked_during_leave
+
+    employee = lock_attendance_employee(employee.id)
     today = date.today()
 
     override_ctx = punch_work_override_context(
@@ -2320,8 +2335,7 @@ def punch_in():
         db.session.flush()
 
     if ensure_punch_sessions_backfill(punch):
-        db.session.commit()
-        punch = Punch.query.filter_by(admin_id=employee.id, punch_date=today).first()
+        db.session.flush()
 
     closed_count = (
         PunchSession.query.filter(
@@ -2361,18 +2375,6 @@ def punch_in():
             "message": "Repeat punch reason is required (at least 3 characters).",
             "requires_repeat_punch_reason": True,
         }), 400
-
-    # Geo via Validation Service only (never call geo_fence_engine from attendance)
-    t_geo = time.perf_counter()
-    geo_result = validate_employee_location(
-        payload=_geo_payload_from_request(data),
-        admin_id=employee.id,
-        direction="in",
-        write_audit=True,
-    )
-    timings["geo_validation_ms"] = round((time.perf_counter() - t_geo) * 1000, 2)
-    zone = geo_result.zone
-    location_status = geo_result.location_status
 
     # Outside geofence OR unapproved WFH request → approved WFH or written reason.
     needs_reason = bool(geo_result.requires_reason) or wfh_requested_unapproved
@@ -2446,6 +2448,7 @@ def punch_in():
     recompute_punch_aggregate(punch)
     t_db = time.perf_counter()
     db.session.flush()
+    stage_worked_during_leave(employee.id, today, work_override_reason)
     # Commit first so punch_sessions row lock is released before audit FK attach
     # (attach uses a separate connection; linking while this txn holds X-lock → lock wait).
     try:

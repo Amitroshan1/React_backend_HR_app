@@ -22,6 +22,7 @@ def create_proxy_leave_application(
     status: str,
     applied_by_admin_id: int | None = None,
     applied_on_behalf: bool = False,
+    ignore_wfh_id: int | None = None,
 ):
     from .Human_resource import (
         _apply_approved_leave_effect,
@@ -31,11 +32,11 @@ def create_proxy_leave_application(
     )
     from .models.Admin_models import Admin
 
-    admin = Admin.query.get(admin_id)
+    admin = Admin.query.filter_by(id=admin_id).with_for_update().populate_existing().first()
     if not admin:
         raise LeaveProxyError("Employee not found", 404)
 
-    leave_balance = LeaveBalance.query.filter_by(admin_id=admin_id).first()
+    leave_balance = LeaveBalance.query.filter_by(admin_id=admin_id).with_for_update().first()
     if not leave_balance:
         raise LeaveProxyError("Leave balance not configured for employee", 400)
 
@@ -45,7 +46,7 @@ def create_proxy_leave_application(
             raise LeaveProxyError(opt_err, 400)
 
     conflict = _check_leave_application_conflicts(
-        admin_id, start_date, end_date, leave_type=leave_type
+        admin_id, start_date, end_date, leave_type=leave_type, ignore_wfh_id=ignore_wfh_id
     )
     if conflict:
         raise LeaveProxyError(conflict, 409)

@@ -4544,12 +4544,12 @@ def _apply_approved_leave_effect(leave_obj, leave_balance):
     return None
 
 
-def _check_leave_application_conflicts(admin_id, start_date, end_date, *, leave_type=None):
+def _check_leave_application_conflicts(admin_id, start_date, end_date, *, leave_type=None, ignore_wfh_id=None):
     """Return an error message when dates overlap pending/approved leave or WFH."""
     if leave_type != "Optional Leave":
         overlapping_leave = LeaveApplication.query.filter(
             LeaveApplication.admin_id == admin_id,
-            LeaveApplication.status.in_(["Pending", "Approved"]),
+            LeaveApplication.status.in_(["Pending", "L1 Approved", "Approved"]),
             LeaveApplication.start_date <= end_date,
             LeaveApplication.end_date >= start_date,
         ).first()
@@ -4559,12 +4559,15 @@ def _check_leave_application_conflicts(admin_id, start_date, end_date, *, leave_
                 f"{overlapping_leave.end_date} (Status: {overlapping_leave.status})"
             )
 
-    overlapping_wfh = WorkFromHomeApplication.query.filter(
+    wfh_query = WorkFromHomeApplication.query.filter(
         WorkFromHomeApplication.admin_id == admin_id,
-        WorkFromHomeApplication.status.in_(["Pending", "Approved"]),
+        WorkFromHomeApplication.status.in_(["Pending", "L1 Approved", "Approved"]),
         WorkFromHomeApplication.start_date <= end_date,
         WorkFromHomeApplication.end_date >= start_date,
-    ).first()
+    )
+    if ignore_wfh_id is not None:
+        wfh_query = wfh_query.filter(WorkFromHomeApplication.id != ignore_wfh_id)
+    overlapping_wfh = wfh_query.first()
     if overlapping_wfh:
         return (
             f"WFH already applied from {overlapping_wfh.start_date} to "
@@ -5332,6 +5335,10 @@ def _hr_update_leave(
     if not leave_obj or not admin_id_in_tenant(leave_obj.admin_id):
         return {"success": False, "message": "Leave request not found"}, 404
 
+    from .attendance_changes import lock_attendance_employee
+
+    lock_attendance_employee(leave_obj.admin_id)
+    db.session.refresh(leave_obj, with_for_update=True)
     next_leave_type = (payload.get("leave_type") or leave_obj.leave_type or "").strip()
     next_status = (payload.get("status") or leave_obj.status or "").strip().title()
     if next_status not in {"Pending", "Approved", "Rejected"}:
@@ -5548,6 +5555,11 @@ def _hr_update_wfh(wfh_id, payload, *, actor=None, actor_email=None, dry_run=Fal
     wfh_obj = db.session.get(WorkFromHomeApplication, wfh_id)
     if not wfh_obj or not admin_id_in_tenant(wfh_obj.admin_id):
         return {"success": False, "message": "WFH request not found"}, 404
+
+    from .attendance_changes import lock_attendance_employee
+
+    lock_attendance_employee(wfh_obj.admin_id)
+    db.session.refresh(wfh_obj, with_for_update=True)
 
     next_status = (payload.get("status") or wfh_obj.status or "").strip().title()
     if next_status not in {"Pending", "Approved", "Rejected"}:

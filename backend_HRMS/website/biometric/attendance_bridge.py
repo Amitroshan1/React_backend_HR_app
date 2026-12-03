@@ -1126,6 +1126,9 @@ def process_biometric_log(
         scan_at=clock_in_at,
     )
     recompute_punch_aggregate(punch)
+    from ..attendance_changes import stage_worked_during_leave
+
+    stage_worked_during_leave(admin_id, punch_date, sess.work_override_reason if bio_override else None)
 
     log.status = "processed"
     log.punch_session_id = sess.id
