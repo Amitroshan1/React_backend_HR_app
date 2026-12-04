@@ -27,6 +27,7 @@ def build_offer_letter_payload(candidate_id: int) -> dict:
 
     return {
         "generated_at": isoformat_api(utc_now()),
+        "tenant_id": row.tenant_id,
         "employer": employer,
         "candidate": {
             "full_name": row.full_name,
@@ -52,7 +53,7 @@ def generate_offer_letter_pdf(candidate_id: int) -> BytesIO:
     buffer = BytesIO()
     c = canvas.Canvas(buffer, pagesize=A4)
     width, height = A4
-    install_page_watermark(c, A4)
+    install_page_watermark(c, A4, tenant_id=payload["tenant_id"])
     left = 48
     y = height - 56
 

@@ -1,6 +1,7 @@
 """Rollout step 5: suspended/cancelled tenants blocked; employee ids in URLs stay in tenant."""
 import importlib
 import pkgutil
+from datetime import date
 from unittest.mock import patch
 from urllib.parse import unquote
 
@@ -19,6 +20,7 @@ for _mod in pkgutil.iter_modules(models_pkg.__path__):
 from website import auth as auth_mod  # noqa: E402
 from website.datetime_utils import utc_now  # noqa: E402
 from website.models.Admin_models import Admin  # noqa: E402
+from website.models.education import Education  # noqa: E402
 from website.models.otp import OTP  # noqa: E402
 from website.models.tenant import Tenant  # noqa: E402
 from website.offboarding_service import admin_login_allowed, employee_login_allowed  # noqa: E402
@@ -261,3 +263,49 @@ def test_get_admin_in_tenant(app):
         with patch("website.tenant_context.get_current_tenant_id", return_value=2):
             assert get_admin_in_tenant(4).id == 4
             assert get_admin_in_tenant(1) is None
+
+
+@pytest.mark.parametrize("marks", ["-10", "-0.25%", -5])
+def test_rejects_negative_marks_without_changing_saved_education(app, marks):
+    Education.__table__.create(bind=db.engine)
+    db.session.add(Education(
+        admin_id=4, qualification="Diploma", institution="Saved College", board="Board",
+        start=date(2020, 1, 1), end=date(2022, 1, 1), marks="65%",
+    ))
+    db.session.commit()
+    client = app.test_client()
+    headers = {"Authorization": f"Bearer {_token(app, 4, 2)}"}
+    row = {
+        "qualification": "High School", "institution": "New School", "board": "Board",
+        "fromDate": "2017-01-01", "toDate": "2019-01-01",
+    }
+    bulk = client.post("/api/auth/education-replace", headers=headers, json={
+        "items": [{**row, "marks": "82%"}, {**row, "marks": marks}],
+    })
+    assert bulk.status_code == 400
+    assert bulk.get_json()["message"] == "Marks Percentage cannot be negative."
+    assert bulk.get_json()["field"] == "education_1_marks"
+    legacy = client.post("/api/auth/education", headers=headers, json={
+        "admin_id": 4, "institution": "Changed College", "marks": marks,
+    })
+    assert legacy.status_code == 400
+    assert legacy.get_json()["message"] == "Marks Percentage cannot be negative."
+    db.session.expire_all()
+    existing = Education.query.filter_by(admin_id=4).one()
+    assert (existing.institution, existing.marks) == ("Saved College", "65%")
+
+
+def test_education_accepts_zero_and_decimal_marks(app):
+    Education.__table__.create(bind=db.engine)
+    client = app.test_client()
+    headers = {"Authorization": f"Bearer {_token(app, 4, 2)}"}
+    row = {
+        "qualification": "Diploma", "institution": "College", "board": "Board",
+        "fromDate": "2020-01-01", "toDate": "2022-01-01",
+    }
+    result = client.post("/api/auth/education-replace", headers=headers, json={
+        "items": [{**row, "marks": marks} for marks in [0, "8.25", "87.5%"]],
+    })
+    assert result.status_code == 200, result.get_json()
+    rows = Education.query.filter_by(admin_id=4).order_by(Education.id).all()
+    assert [row.marks for row in rows] == ["0", "8.25", "87.5%"]

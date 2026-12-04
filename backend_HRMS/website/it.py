@@ -52,7 +52,7 @@ from .email import (
     send_it_return_request_email,
     send_it_return_request_status_email,
 )
-from .noc_department_service import download_noc_document, list_noc_requests, upload_noc_document
+from .noc_department_service import count_noc_requests, download_noc_document, list_noc_requests, upload_noc_document
 from .employee_photo import photo_url_for_admin, prime_photo_urls
 
 
@@ -129,7 +129,8 @@ def _allow_manager_purchase_access():
 @it_bp.before_request
 def _it_plan_guard():
     from flask_jwt_extended import get_jwt, verify_jwt_in_request
-    from .plan_features import can_access_it_or_inventory_panel, plan_forbidden_response
+    from .plan_features import can_access_inventory_panel, can_access_it_panel, plan_forbidden_response
+    from .module_access import is_protected_operation, module_denied, operation_allowed, override_mode
 
     if request.method == "OPTIONS":
         return None
@@ -140,15 +141,30 @@ def _it_plan_guard():
         return jsonify({"success": False, "message": "Unauthorized"}), 401
 
     claims = get_jwt() or {}
-    if not can_access_it_or_inventory_panel(claims):
-        if _allow_self_asset_access_for_non_it():
-            return None
-        if _allow_finance_purchase_access(claims):
-            return None
-        if _allow_manager_purchase_access():
-            return None
-        return plan_forbidden_response("it_panel")
-    return None
+    if _allow_self_asset_access_for_non_it():
+        return None
+    if _allow_finance_purchase_access(claims) or _allow_manager_purchase_access():
+        return None  # Purchase handlers enforce workflow-specific access.
+
+    panels = {"it": can_access_it_panel(claims), "inventory": can_access_inventory_panel(claims)}
+    protected = is_protected_operation()
+    if any(override_mode(module) is not None for module in panels):
+        route = (request.url_rule.rule if request.url_rule else request.path).lower()
+        route = route.removeprefix("/api/it")
+        if route.startswith(("/inventory/items", "/summary", "/units", "/employees/lookup", "/employees/options",
+                             "/device-types", "/itam/meta", "/activity-log", "/removed-assets")):
+            providers = ("it", "inventory")
+        elif route.startswith(("/inventory/", "/inventory-stock/", "/office-stock/", "/parcels/")):
+            providers = ("inventory",)
+        else:
+            providers = ("it",)
+    else:
+        providers = ("it", "inventory")  # Existing access without an override follows current roles.
+    if any(panels[module] and operation_allowed(module, protected=protected) for module in providers):
+        return None
+    if any(panels.values()):
+        return module_denied(providers[0])
+    return plan_forbidden_response("it_panel")
 
 
 def _ok(payload=None, message="OK", code=200):
@@ -1446,16 +1462,13 @@ def it_summary():
         ).count()
     except Exception:
         pending_assignments = 0
-    try:
-        admin = _current_admin()
-        if admin:
-            items = list_noc_requests("it", admin, "Pending")
-            pending_noc = len(items or [])
-            inventory_items = list_noc_requests("inventory", admin, "Pending")
-            pending_inventory_noc = len(inventory_items or [])
-    except Exception:
-        pending_noc = 0
-        pending_inventory_noc = 0
+    admin = _current_admin()
+    if admin:
+        try:
+            pending_noc = count_noc_requests("it", admin, "Pending")
+            pending_inventory_noc = count_noc_requests("inventory", admin, "Pending")
+        except Exception:
+            current_app.logger.exception("Failed to read pending IT or Inventory NOC counts")
 
     pending_purchase = 0
     try:
@@ -4743,7 +4756,7 @@ def unit_timeline_csv(unit_id):
         return _err("Unit not found", 404)
 
     # Export up to 5000 newest events
-    result = query_transitions(asset_unit_id=unit_id, page=1, limit=5000)
+    result = query_transitions(asset_unit_id=unit_id, for_export=True)
     csv_text = timeline_to_csv(result.get("transitions") or [])
     filename = f"asset-{unit.unit_code or unit_id}-timeline.csv"
     return Response(
@@ -4771,77 +4784,49 @@ def unit_timeline_xlsx(unit_id):
     if not unit:
         return _err("Unit not found", 404)
 
-    result = query_transitions(asset_unit_id=unit_id, page=1, limit=5000)
+    result = query_transitions(asset_unit_id=unit_id, for_export=True)
     buf = timeline_to_xlsx(result.get("transitions") or [])
     filename = f"asset-{unit.unit_code or unit_id}-timeline.xlsx"
     return send_excel_file(buf, filename)
+
+
+def _activity_log_result(*, for_export=False):
+    from .itam.activity_log_service import query_activity_log
+
+    args = request.args
+    actions = args.get("action") or args.get("actions") or ""
+    return query_activity_log(
+        scope=args.get("scope"),
+        actions=actions.split(","),
+        q=args.get("q"),
+        date_from=args.get("from"),
+        date_to=args.get("to"),
+        inventory_category=args.get("inventory_category") or args.get("category"),
+        actor_admin_id=args.get("actor_id", type=int) or args.get("actor", type=int),
+        asset_unit_id=args.get("unit_id", type=int) or args.get("asset_unit_id", type=int),
+        inventory_item_id=args.get("inventory_item_id", type=int) or args.get("item_id", type=int),
+        page=args.get("page", 1, type=int),
+        limit=args.get("limit", 50, type=int),
+        for_export=for_export,
+    )
 
 
 @it_bp.route("/activity-log", methods=["GET"])
 @jwt_required()
 def it_activity_log():
     """Org-wide audit log. Always available (not gated on timeline flag)."""
-    from .itam.activity_log_service import query_activity_log
-
-    actions_raw = (request.args.get("action") or request.args.get("actions") or "").strip()
-    actions = [a for a in actions_raw.split(",") if a.strip()] if actions_raw else None
-    actor_raw = request.args.get("actor_id") or request.args.get("actor")
-    actor_id = None
-    if actor_raw:
-        try:
-            actor_id = int(actor_raw)
-        except (TypeError, ValueError):
-            actor_id = None
-    unit_raw = request.args.get("unit_id") or request.args.get("asset_unit_id")
-    unit_id = None
-    if unit_raw:
-        try:
-            unit_id = int(unit_raw)
-        except (TypeError, ValueError):
-            unit_id = None
-    item_raw = request.args.get("inventory_item_id") or request.args.get("item_id")
-    item_id = None
-    if item_raw:
-        try:
-            item_id = int(item_raw)
-        except (TypeError, ValueError):
-            item_id = None
-    result = query_activity_log(
-        scope=request.args.get("scope"),
-        actions=actions,
-        q=request.args.get("q"),
-        date_from=request.args.get("from"),
-        date_to=request.args.get("to"),
-        inventory_category=request.args.get("inventory_category")
-        or request.args.get("category"),
-        actor_admin_id=actor_id,
-        asset_unit_id=unit_id,
-        inventory_item_id=item_id,
-        page=request.args.get("page", 1, type=int),
-        limit=request.args.get("limit", 50, type=int),
-    )
-    return _ok(result)
+    return _ok(_activity_log_result())
 
 
 @it_bp.route("/activity-log.csv", methods=["GET"])
 @jwt_required()
 def it_activity_log_csv():
     from flask import Response
-    from .itam.activity_log_service import activity_log_to_csv, query_activity_log
+    from .itam.activity_log_service import activity_log_to_csv
 
-    actions_raw = (request.args.get("action") or request.args.get("actions") or "").strip()
-    actions = [a for a in actions_raw.split(",") if a.strip()] if actions_raw else None
-    result = query_activity_log(
-        scope=request.args.get("scope"),
-        actions=actions,
-        q=request.args.get("q"),
-        date_from=request.args.get("from"),
-        date_to=request.args.get("to"),
-        inventory_category=request.args.get("inventory_category")
-        or request.args.get("category"),
-        page=1,
-        limit=5000,
-    )
+    result = _activity_log_result(for_export=True)
+    if result["pagination"]["total"] > result["pagination"]["limit"]:
+        return _err("More than 5,000 events match. Narrow the filters before exporting.", 422)
     csv_text = activity_log_to_csv(result)
     scope = (request.args.get("scope") or "all").strip() or "all"
     filename = f"it-activity-log-{scope}.csv"
@@ -4855,22 +4840,12 @@ def it_activity_log_csv():
 @it_bp.route("/activity-log.xlsx", methods=["GET"])
 @jwt_required()
 def it_activity_log_xlsx():
-    from .itam.activity_log_service import activity_log_to_xlsx, query_activity_log
+    from .itam.activity_log_service import activity_log_to_xlsx
     from .utility import send_excel_file
 
-    actions_raw = (request.args.get("action") or request.args.get("actions") or "").strip()
-    actions = [a for a in actions_raw.split(",") if a.strip()] if actions_raw else None
-    result = query_activity_log(
-        scope=request.args.get("scope"),
-        actions=actions,
-        q=request.args.get("q"),
-        date_from=request.args.get("from"),
-        date_to=request.args.get("to"),
-        inventory_category=request.args.get("inventory_category")
-        or request.args.get("category"),
-        page=1,
-        limit=5000,
-    )
+    result = _activity_log_result(for_export=True)
+    if result["pagination"]["total"] > result["pagination"]["limit"]:
+        return _err("More than 5,000 events match. Narrow the filters before exporting.", 422)
     buf = activity_log_to_xlsx(result)
     scope = (request.args.get("scope") or "all").strip() or "all"
     filename = f"it-activity-log-{scope}.xlsx"

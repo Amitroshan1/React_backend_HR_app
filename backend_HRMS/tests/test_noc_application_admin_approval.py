@@ -1,5 +1,6 @@
 """Non-exit NOC: HR upload -> Admin approval -> employee download; reject in history."""
 import importlib
+import json
 import pkgutil
 from datetime import date
 from unittest.mock import patch
@@ -93,12 +94,14 @@ def _emp(app):
     return _headers(app, 3, "emp@one.com", "Engineering")
 
 
-def _stage(client, app, app_id=70):
-    with patch("website.plan_features.can_access_hr_operations", return_value=True), \
-         patch("website.approval_settings.approval_required", return_value=True):
+HR_REMARKS = "Bonafide letter prepared and verified."
+
+
+def _stage(client, app, app_id=70, remarks=HR_REMARKS):
+    with patch("website.plan_features.can_access_hr_operations", return_value=True):
         res = client.post(
             f"/api/HumanResource/noc-applications/{app_id}/submit-admin",
-            json={"remarks": "Bonafide letter prepared and verified."},
+            json={"remarks": remarks},
             headers=_hr(app),
         )
     assert res.status_code == 200, res.get_json()
@@ -107,14 +110,25 @@ def _stage(client, app, app_id=70):
 
 def test_hr_submit_stages_admin_and_employee_cannot_download_yet(app):
     client = app.test_client()
-    _stage(client, app)
+    with patch("website.approval_settings.approval_required", return_value=False):
+        _stage(client, app)
     with app.app_context():
         application = NocApplicationRequest.query.get(70)
         assert application.status == "Pending Admin"
+        assert application.hr_remarks == HR_REMARKS
         req = EmployeeProfileChangeRequest.query.filter_by(
             request_type="noc_application", status="pending"
         ).first()
         assert req is not None
+        assert json.loads(req.signup_payload)["hr_remarks"] == HR_REMARKS
+        req_id = req.id
+
+    review_url = f"/api/admin/employee-change-requests/{req_id}"
+    review = client.get(review_url, headers=_admin(app))
+    assert review.status_code == 200
+    fields = {field["field"]: field["to"] for field in review.get_json()["request"]["fields"]}
+    assert fields["hr_remarks"] == HR_REMARKS
+    assert client.get(review_url, headers=_emp(app)).status_code == 403
 
     blocked = client.get("/api/leave/noc-applications/70/document", headers=_emp(app))
     assert blocked.status_code == 403
@@ -123,6 +137,7 @@ def test_hr_submit_stages_admin_and_employee_cannot_download_yet(app):
     assert listing.status_code == 200, listing.get_json()
     row = next(r for r in listing.get_json()["requests"] if r["id"] == 70)
     assert row["hr_document"] is None
+    assert row["hr_remarks"] == ""
     assert row["status"] == "Pending Admin"
 
 
@@ -149,6 +164,7 @@ def test_admin_approve_releases_document_to_employee(app):
     row = next(r for r in listing.get_json()["requests"] if r["id"] == 70)
     assert row["hr_document"] is not None
     assert row["hr_document"]["filename"] == "bonafide.pdf"
+    assert row["hr_remarks"] == HR_REMARKS
 
 
 def test_admin_reject_goes_to_hr_history(app):
@@ -181,6 +197,46 @@ def test_admin_reject_goes_to_hr_history(app):
     assert body["history"][0]["noc_application_id"] == 71
     assert body["history"][0]["hr_document_filename"] == "travel.pdf"
     assert body["summary"]["rejected"] == 1
+
+    listing = client.get("/api/leave/noc-applications", headers=_emp(app))
+    row = next(r for r in listing.get_json()["requests"] if r["id"] == 71)
+    assert row["hr_remarks"] == ""
+
+    _stage(client, app, app_id=71, remarks="")
+    with app.app_context():
+        assert NocApplicationRequest.query.get(71).hr_remarks is None
+        revised = EmployeeProfileChangeRequest.query.filter_by(
+            request_type="noc_application", status="pending"
+        ).one()
+        assert json.loads(revised.signup_payload)["hr_remarks"] == ""
+
+
+def test_invalid_or_separate_remarks_do_not_change_response(app):
+    client = app.test_client()
+    with app.app_context():
+        NocApplicationRequest.query.get(70).hr_remarks = "Previously saved draft"
+        db.session.commit()
+
+    listing = client.get("/api/leave/noc-applications", headers=_emp(app))
+    row = next(r for r in listing.get_json()["requests"] if r["id"] == 70)
+    assert row["hr_remarks"] == ""
+
+    with patch("website.plan_features.can_access_hr_operations", return_value=True):
+        invalid = client.post(
+            "/api/HumanResource/noc-applications/70/submit-admin",
+            json={"remarks": "x" * 2001}, headers=_hr(app),
+        )
+        separate = client.post(
+            "/api/HumanResource/noc-applications/70/remarks",
+            json={"remarks": "Try saving separately"}, headers=_hr(app),
+        )
+    assert invalid.status_code == 400
+    assert separate.status_code == 409
+    with app.app_context():
+        application = NocApplicationRequest.query.get(70)
+        assert application.status == "Pending"
+        assert application.hr_remarks == "Previously saved draft"
+        assert EmployeeProfileChangeRequest.query.filter_by(request_type="noc_application").count() == 0
 
 
 def test_employee_submit_noc_returns_success_and_lists_immediately(app):

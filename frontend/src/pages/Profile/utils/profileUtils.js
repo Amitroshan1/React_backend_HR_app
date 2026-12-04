@@ -25,6 +25,13 @@ export const qualificationOptions = [
     'PhD',
     'Other'
 ];
+export function educationMarksRangeError(value) {
+    const score = Number(String(value ?? '').replaceAll('%', '').trim());
+    if (score < 0) return 'Marks Percentage cannot be negative.';
+    if (score > 100) return 'Marks Percentage cannot exceed 100.';
+    return null;
+}
+
 // Utility function for deep comparison of two objects/arrays
 // Used to check if current edits are different from last saved data.
 export function areObjectsEqual(obj1, obj2) {

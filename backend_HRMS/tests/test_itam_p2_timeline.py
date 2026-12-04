@@ -60,18 +60,6 @@ _fake_db.or_ = _or_
 _fake_db.func = types.SimpleNamespace(max=lambda *_a, **_k: None)
 sys.modules["website"].db = _fake_db  # type: ignore
 
-_datetime_utils = types.ModuleType("website.datetime_utils")
-
-
-def _utc_now():
-    from datetime import datetime, timezone
-
-    return datetime.now(timezone.utc)
-
-
-_datetime_utils.utc_now = _utc_now
-sys.modules["website.datetime_utils"] = _datetime_utils
-
 _models_pkg = types.ModuleType("website.models")
 _models_pkg.__path__ = [str(_WEBSITE / "models")]
 sys.modules["website.models"] = _models_pkg
@@ -99,6 +87,7 @@ class ITAssetAssignment:
 
 _it_models.ITAssetTransition = ITAssetTransition
 _it_models.ITAssetAssignment = ITAssetAssignment
+_it_models.ITAssetUnit = type("ITAssetUnit", (), {})
 sys.modules["website.models.it_models"] = _it_models
 
 # transition_service needs ITAssetTransition for record_transition
@@ -164,17 +153,19 @@ def test_timeline_to_xlsx_headers_and_row():
     ws = wb.active
     assert ws["D1"].value == "Action"
     assert ws["D2"].value == "Assigned to employee"
-    assert ws["J2"].value == "Issued laptop for project Alpha"
-    assert ws["M2"].value == "IT Admin"
+    assert ws["Q2"].value == "Issued laptop for project Alpha"
+    assert ws["T2"].value == "IT Admin"
 
 
 def test_parse_dt_date_and_iso():
     d = _timeline._parse_dt("2026-08-13")
     assert d is not None
-    assert d.year == 2026 and d.month == 8 and d.day == 13
+    assert d.isoformat() == "2026-08-12T18:30:00"
+    assert _timeline._parse_dt("2026-08-13", end_of_day=True).isoformat() == "2026-08-13T18:30:00"
     iso = _timeline._parse_dt("2026-08-13T12:30:00Z")
     assert iso is not None
     assert iso.hour == 12
+    assert _timeline._parse_dt("2026-08-13T18:00:00+05:30") == iso
     assert _timeline._parse_dt("") is None
     assert _timeline._parse_dt("not-a-date") is None
 

@@ -1,4 +1,4 @@
-import { useCallback, useState } from "react";
+import { useCallback, useRef, useState } from "react";
 import { ArrowLeft, RefreshCw, Download } from "lucide-react";
 import { useRefreshOnNavigate } from "../../hooks/useRefreshOnNavigate";
 import { formatDate } from "../../utils/dateFormat";
@@ -16,6 +16,8 @@ const STATUS_FILTERS = [
   { value: "overdue", label: "Overdue", countKey: "overdue", hot: true },
   { value: "closed", label: "Closed", countKey: null },
 ];
+
+const SUMMARY_KEYS = STATUS_FILTERS.flatMap(({ countKey }) => countKey ? [countKey] : []);
 
 const RECOMMENDATION_LABELS = {
   confirm: "Recommend confirmation",
@@ -51,10 +53,13 @@ async function parseApiJson(response) {
 function defaultExtendDate(probationEndDate) {
   if (!probationEndDate) return "";
   try {
-    const d = new Date(`${probationEndDate}T00:00:00`);
-    if (Number.isNaN(d.getTime())) return "";
-    d.setMonth(d.getMonth() + 3);
-    return d.toISOString().slice(0, 10);
+    const date = new Date(`${probationEndDate}T00:00:00Z`);
+    if (Number.isNaN(date.getTime())) return "";
+    const day = date.getUTCDate();
+    date.setUTCMonth(date.getUTCMonth() + 3, 1);
+    const lastDay = new Date(Date.UTC(date.getUTCFullYear(), date.getUTCMonth() + 1, 0)).getUTCDate();
+    date.setUTCDate(Math.min(day, lastDay));
+    return date.toISOString().slice(0, 10);
   } catch {
     return "";
   }
@@ -63,9 +68,9 @@ function defaultExtendDate(probationEndDate) {
 function dayAfter(isoDate) {
   if (!isoDate) return undefined;
   try {
-    const d = new Date(`${isoDate}T00:00:00`);
+    const d = new Date(`${isoDate}T00:00:00Z`);
     if (Number.isNaN(d.getTime())) return undefined;
-    d.setDate(d.getDate() + 1);
+    d.setUTCDate(d.getUTCDate() + 1);
     return d.toISOString().slice(0, 10);
   } catch {
     return undefined;
@@ -73,8 +78,10 @@ function dayAfter(isoDate) {
 }
 
 export const HRProbationReviews = ({ onBack }) => {
-  const [reviews, setReviews] = useState([]);
-  const [summary, setSummary] = useState({});
+  const [result, setResult] = useState(null);
+  const [loadError, setLoadError] = useState("");
+  const [reloadVersion, setReloadVersion] = useState(0);
+  const latestRequest = useRef(0);
   const [statusFilter, setStatusFilter] = useState("awaiting_hr");
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
@@ -85,12 +92,12 @@ export const HRProbationReviews = ({ onBack }) => {
   const [notes, setNotes] = useState("");
   const [submitting, setSubmitting] = useState(false);
 
-  const load = useCallback(async (filter = statusFilter) => {
+  const load = useCallback(async () => {
+    const requestId = ++latestRequest.current;
     setLoading(true);
-    setError("");
+    setLoadError("");
     try {
-      const params = new URLSearchParams();
-      if (filter) params.set("status", filter);
+      const params = new URLSearchParams({ status: statusFilter });
       const res = await fetch(`${API_BASE}/probation-reviews?${params.toString()}`, {
         headers: authHeaders(),
       });
@@ -98,25 +105,26 @@ export const HRProbationReviews = ({ onBack }) => {
       if (!res.ok || !data.success) {
         throw new Error(data.message || "Failed to load probation reviews");
       }
-      setReviews(data.reviews || []);
-      setSummary(data.summary || {});
+      if (
+        !Array.isArray(data.reviews)
+        || SUMMARY_KEYS.some((key) => !Number.isInteger(data.summary?.[key]) || data.summary[key] < 0)
+      ) {
+        throw new Error("The probation reviews API returned incomplete counts.");
+      }
+      if (requestId === latestRequest.current) {
+        setResult({ filter: statusFilter, reviews: data.reviews, summary: data.summary });
+      }
     } catch (err) {
-      setError(err.message || "Failed to load probation reviews");
-      setReviews([]);
-      setSummary({});
+      if (requestId === latestRequest.current) {
+        setLoadError(err.message || "Failed to load probation reviews");
+        setResult(null);
+      }
     } finally {
-      setLoading(false);
+      if (requestId === latestRequest.current) setLoading(false);
     }
   }, [statusFilter]);
 
-  useRefreshOnNavigate(() => {
-    load(statusFilter);
-  });
-
-  const handleFilterChange = async (value) => {
-    setStatusFilter(value);
-    await load(value);
-  };
+  useRefreshOnNavigate(load, [statusFilter, reloadVersion]);
 
   const openDecision = (review) => {
     setActiveId(review.id);
@@ -173,7 +181,7 @@ export const HRProbationReviews = ({ onBack }) => {
             : "Decision applied.")
       );
       closeDecision();
-      await load(statusFilter);
+      setReloadVersion((version) => version + 1);
     } catch (err) {
       setError(err.message || "Failed to submit decision");
     } finally {
@@ -190,6 +198,10 @@ export const HRProbationReviews = ({ onBack }) => {
         const data = await parseApiJson(res);
         throw new Error(data.message || "Download failed");
       }
+      const contentType = res.headers.get("content-type") || "";
+      if (!contentType.toLowerCase().startsWith("application/pdf")) {
+        throw new Error("The server did not return a confirmation letter PDF.");
+      }
       const blob = await res.blob();
       const url = window.URL.createObjectURL(blob);
       const a = document.createElement("a");
@@ -204,10 +216,13 @@ export const HRProbationReviews = ({ onBack }) => {
     }
   };
 
-  const awaitingHr = Number(summary.awaiting_hr || 0);
-  const pendingAdmin = Number(summary.pending_admin || 0);
-  const pendingManager = Number(summary.pending_manager || 0);
-  const overdue = Number(summary.overdue || 0);
+  const summary = result?.summary;
+  const reviews = result?.filter === statusFilter ? result.reviews : [];
+  const waitingForReviews = loading || (!loadError && result?.filter !== statusFilter);
+  const awaitingHr = summary?.awaiting_hr;
+  const pendingAdmin = summary?.pending_admin;
+  const pendingManager = summary?.pending_manager;
+  const overdue = summary?.overdue;
 
   return (
     <div className="hr-probation-wrapper">
@@ -225,7 +240,7 @@ export const HRProbationReviews = ({ onBack }) => {
               only after Admin approves On role or Extend.
             </p>
           </div>
-          <button type="button" className="hr-probation-refresh" onClick={() => load(statusFilter)} disabled={loading}>
+          <button type="button" className="hr-probation-refresh" onClick={load} disabled={loading}>
             <RefreshCw size={16} /> Refresh
           </button>
         </div>
@@ -249,31 +264,32 @@ export const HRProbationReviews = ({ onBack }) => {
         <div className="hr-probation-summary">
           <div className={`hr-probation-summary__chip${awaitingHr > 0 ? " is-hot" : ""}`}>
             <span className="hr-probation-summary__label">Awaiting HR</span>
-            <span className="hr-probation-summary__value">{awaitingHr}</span>
+            <span className="hr-probation-summary__value">{awaitingHr ?? "—"}</span>
           </div>
           <div className={`hr-probation-summary__chip${pendingAdmin > 0 ? " is-warn" : ""}`}>
             <span className="hr-probation-summary__label">Pending Admin</span>
-            <span className="hr-probation-summary__value">{pendingAdmin}</span>
+            <span className="hr-probation-summary__value">{pendingAdmin ?? "—"}</span>
           </div>
           <div className="hr-probation-summary__chip">
             <span className="hr-probation-summary__label">Pending manager</span>
-            <span className="hr-probation-summary__value">{pendingManager}</span>
+            <span className="hr-probation-summary__value">{pendingManager ?? "—"}</span>
           </div>
           <div className={`hr-probation-summary__chip${overdue > 0 ? " is-danger" : ""}`}>
             <span className="hr-probation-summary__label">Overdue</span>
-            <span className="hr-probation-summary__value">{overdue}</span>
+            <span className="hr-probation-summary__value">{overdue ?? "—"}</span>
           </div>
         </div>
 
         <div className="hr-probation-filters">
           {STATUS_FILTERS.map((f) => {
-            const count = f.countKey != null ? Number(summary[f.countKey] || 0) : null;
+            const count = f.countKey ? summary?.[f.countKey] : null;
             return (
               <button
                 key={f.value}
                 type="button"
                 className={statusFilter === f.value ? "active" : ""}
-                onClick={() => handleFilterChange(f.value)}
+                aria-pressed={statusFilter === f.value}
+                onClick={() => setStatusFilter(f.value)}
               >
                 {f.label}
                 {count != null && count > 0 ? (
@@ -286,12 +302,13 @@ export const HRProbationReviews = ({ onBack }) => {
           })}
         </div>
 
-        {error && <p className="hr-probation-error">{error}</p>}
+        {loadError && <p className="hr-probation-error" role="alert">{loadError}</p>}
+        {error && <p className="hr-probation-error" role="alert">{error}</p>}
         {success && <p className="hr-probation-success">{success}</p>}
 
-        {loading ? (
+        {waitingForReviews ? (
           <p className="hr-probation-loading">Loading…</p>
-        ) : reviews.length === 0 ? (
+        ) : loadError ? null : reviews.length === 0 ? (
           <p className="hr-probation-empty">No probation reviews found for this filter.</p>
         ) : (
           <div className="hr-probation-list">

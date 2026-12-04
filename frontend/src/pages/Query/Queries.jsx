@@ -589,9 +589,9 @@ const canInlinePreview = (file) => isImageFile(file) || isPdfFile(file);
 export const Queries = () => {
   const location = useLocation();
   const [, setSearchParams] = useSearchParams();
-  const [departments, setDepartments] = useState(FALLBACK_DEPARTMENTS);
+  const [departments, setDepartments] = useState(() => filterQueryDepartments(FALLBACK_DEPARTMENTS));
   const [queries, setQueries] = useState([]);
-  const [formData, setFormData] = useState({ departments: [], title: '', text: '' });
+  const [formData, setFormData] = useState({ department: '', title: '', text: '' });
   const [selectedFiles, setSelectedFiles] = useState([]);
   const [activeChat, setActiveChat] = useState(null);
   const [chatMessage, setChatMessage] = useState('');
@@ -646,19 +646,7 @@ export const Queries = () => {
           if (!data.success || !data.departments?.length) return;
           const list = filterQueryDepartments(data.departments);
           setDepartments(list);
-          if (!hasFeature('query_all_departments')) {
-            const allowed = (dept) =>
-              hasFeature('query_hr_and_accounts')
-                ? isHrDepartmentName(dept) || isAccountsDepartmentName(dept)
-                : isHrDepartmentName(dept);
-            setFormData((prev) => {
-              const kept = (prev.departments || []).filter(allowed);
-              return {
-                ...prev,
-                departments: kept.length ? kept : (list[0] ? [list[0]] : []),
-              };
-            });
-          }
+          setFormData((prev) => ({ ...prev, department: list.includes(prev.department) ? prev.department : '' }));
         });
     }
   }, []);
@@ -890,26 +878,13 @@ export const Queries = () => {
     }
   };
 
-  const toggleDepartment = (dept) => {
-    setFormData((prev) => {
-      const selected = prev.departments || [];
-      const exists = selected.includes(dept);
-      return {
-        ...prev,
-        departments: exists
-          ? selected.filter((d) => d !== dept)
-          : [...selected, dept],
-      };
-    });
-  };
-
   const handleSubmit = async (e) => {
     e.preventDefault();
     setActionError('');
     setIsSubmitting(true);
     try {
-      if (!(formData.departments || []).length) {
-        throw new Error('Please select at least one department');
+      if (!selectedDepartment) {
+        throw new Error('Please select a department');
       }
       if (selectedFiles.some(file => file.size > MAX_FILE_SIZE_BYTES)) {
         throw new Error('One or more files exceed 2MB limit');
@@ -917,7 +892,7 @@ export const Queries = () => {
 
       const payload = new FormData();
       payload.append('title', formData.title);
-      formData.departments.forEach((dept) => payload.append('department', dept));
+      payload.append('department', selectedDepartment);
       payload.append('query_text', formData.text);
       selectedFiles.forEach(file => payload.append('files', file));
 
@@ -938,7 +913,7 @@ export const Queries = () => {
         /* no-op */
       }
       await fetchMyQueries();
-      setFormData({ departments: [], title: '', text: '' });
+      setFormData({ department: '', title: '', text: '' });
       setSelectedFiles([]);
       if (fileInputRef.current) {
         fileInputRef.current.value = '';
@@ -1088,6 +1063,7 @@ export const Queries = () => {
 
   const hrOnlyQuery = !hasFeature('query_all_departments') && !hasFeature('query_hr_and_accounts');
   const hrAccountsQuery = !hasFeature('query_all_departments') && hasFeature('query_hr_and_accounts');
+  const selectedDepartment = hrOnlyQuery ? departments.find(isHrDepartmentName) : formData.department;
   const unreadQueryCount = queries.filter((q) => q.hasUnreadReply).length;
   const historyGroups = useMemo(() => groupMyQueriesForHistory(queries), [queries]);
 
@@ -1114,24 +1090,26 @@ export const Queries = () => {
               <form onSubmit={handleSubmit} className="query-form">
                 <div className="query-form-row">
                   <div className="query-form-group">
-                    <label className="query-label">Department(s)</label>
+                    <span className="query-label">Department</span>
                     <div
                       className="query-dept-multi"
-                      role="group"
-                      aria-label="Select one or more departments"
+                      role="radiogroup"
+                      aria-label="Select a department"
                     >
                       {departments.map((d) => {
-                        const checked = (formData.departments || []).includes(d);
+                        const checked = selectedDepartment === d;
                         return (
                           <label
                             key={d}
                             className={`query-dept-chip${checked ? ' is-selected' : ''}${hrOnlyQuery ? ' is-locked' : ''}`}
                           >
                             <input
-                              type="checkbox"
+                              type="radio"
+                              name="department-choice"
+                              value={d}
                               checked={checked}
                               disabled={hrOnlyQuery}
-                              onChange={() => toggleDepartment(d)}
+                              onChange={() => setFormData((prev) => ({ ...prev, department: d }))}
                             />
                             <span>{d}</span>
                           </label>
@@ -1139,10 +1117,7 @@ export const Queries = () => {
                       })}
                     </div>
                     <p className="query-dept-hint">
-                      Select one or more departments for the same query.
-                      {(formData.departments || []).length > 0
-                        ? ` Selected: ${(formData.departments || []).join(', ')}`
-                        : ''}
+                      The selected department receives the query. Your assigned manager receives an email notification.
                     </p>
                   </div>
                   <div className="query-form-group">

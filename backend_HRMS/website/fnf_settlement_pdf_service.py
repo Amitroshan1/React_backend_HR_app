@@ -38,7 +38,8 @@ def generate_fnf_settlement_pdf(settlement_id: int) -> BytesIO:
     buffer = BytesIO()
     c = canvas.Canvas(buffer, pagesize=A4)
     width, height = A4
-    install_page_watermark(c, A4)
+    if admin is not None:
+        install_page_watermark(c, A4, tenant_id=tenant_id_for_admin(admin))
     left = 48
     right = width - 48
     y = height - 52

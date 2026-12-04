@@ -369,6 +369,8 @@ def write_generated_payslip_pdf(payroll: MonthlyPayroll, admin) -> str:
     from reportlab.lib.pagesizes import A4
     from reportlab.pdfgen import canvas
 
+    from .document_branding import draw_document_footer, draw_document_header, draw_payslip_signatory, load_document_branding
+    from .pdf_watermark import install_page_watermark
     from .tenant_context import tenant_id_for_admin
     from .upload_tenancy import tenant_upload_path
 
@@ -379,7 +381,10 @@ def write_generated_payslip_pdf(payroll: MonthlyPayroll, admin) -> str:
     buffer = BytesIO()
     c = canvas.Canvas(buffer, pagesize=A4)
     width, height = A4
-    y = height - 48
+    tenant_id = tenant_id_for_admin(admin)
+    branding = load_document_branding(tenant_id)
+    install_page_watermark(c, A4, branding=branding)
+    y = min(draw_document_header(c, width, height - 38, branding), height - 88) - 20
     name = (getattr(admin, "first_name", None) or "Employee").strip()
     emp_id = (getattr(admin, "emp_id", None) or "-").strip()
     c.setFont("Helvetica-Bold", 16)
@@ -410,6 +415,8 @@ def write_generated_payslip_pdf(payroll: MonthlyPayroll, admin) -> str:
         c.drawString(48, y, label)
         c.drawRightString(width - 48, y, f"{value:,.2f}")
         y -= 16
+    draw_payslip_signatory(c, width - 48, y - 50, branding)
+    draw_document_footer(c, width, branding)
     c.save()
     buffer.seek(0)
 
@@ -422,7 +429,7 @@ def write_generated_payslip_pdf(payroll: MonthlyPayroll, admin) -> str:
         f"{uuid.uuid4().hex[:10]}_generated.pdf"
     )
     abs_path, rel_path = tenant_upload_path(
-        uploads_root, f"payslips/{final_name}", tenant_id_for_admin(admin)
+        uploads_root, f"payslips/{final_name}", tenant_id
     )
     os.makedirs(os.path.dirname(abs_path), exist_ok=True)
     with open(abs_path, "wb") as fh:

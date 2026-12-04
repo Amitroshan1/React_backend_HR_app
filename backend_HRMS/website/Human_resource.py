@@ -173,6 +173,10 @@ def _hr_plan_guard():
     claims = get_jwt() or {}
     if not can_access_hr_operations(claims):
         return plan_forbidden_response("hr_panel")
+    from .module_access import is_protected_operation, module_denied, operation_allowed
+
+    if not operation_allowed("hr", protected=is_protected_operation()):
+        return module_denied("hr")
     if "/assessment/" in path and not has_feature("hr_assessment_invite"):
         return plan_forbidden_response("hr_assessment_invite")
     if "/ex-employee-documents/" in path and not has_feature("hr_ex_employee_docs"):
@@ -2359,7 +2363,7 @@ def download_relieving_letter_pdf(admin_id):
 @jwt_required()
 @hr_required
 def download_confirmation_letter_pdf(admin_id):
-    admin = Admin.query.get(admin_id)
+    admin = get_admin_in_tenant(admin_id)
     if not admin:
         return jsonify({"success": False, "message": "Employee not found"}), 404
     try:
@@ -8213,15 +8217,17 @@ def hr_list_employee_noc_applications():
     return jsonify({"success": True, "requests": requests}), 200
 
 
-def _get_hr_noc_application(application_id, hr_admin):
+def _get_hr_noc_application(application_id, hr_admin, *, lock=False):
     from .models.seperation import NocApplicationRequest
 
     tenant_ids = tenant_admin_ids(tenant_id_for_admin(hr_admin))
-    return (
+    query = (
         NocApplicationRequest.query.join(Admin, NocApplicationRequest.admin_id == Admin.id)
         .filter(Admin.id.in_(tenant_ids), NocApplicationRequest.id == application_id)
-        .first()
     )
+    if lock:
+        query = query.with_for_update(of=NocApplicationRequest)
+    return query.first()
 
 
 @hr.route("/official-email-requests", methods=["GET", "POST"])
@@ -8262,18 +8268,24 @@ def hr_noc_application_history():
 @jwt_required()
 @hr_required
 def hr_submit_noc_application_to_admin(application_id):
-    """HR submits uploaded NOC / letter to Admin; employee downloads after approve."""
+    """Submit the HR response document and remarks together for Admin approval."""
     admin = current_admin()
     if not admin:
         return jsonify({"success": False, "message": "Employee not found"}), 404
-    application = _get_hr_noc_application(application_id, admin)
+    application = _get_hr_noc_application(application_id, admin, lock=True)
     if not application:
         return jsonify({"success": False, "message": "NOC application not found"}), 404
     from .noc_application_admin_service import submit_noc_application_to_admin
 
-    payload = request.get_json(silent=True) or {}
-    remarks = str(payload.get("remarks") or payload.get("hr_remarks") or "").strip()
-    result, message, code = submit_noc_application_to_admin(application, admin, remarks=remarks)
+    payload = request.get_json(silent=True)
+    if payload is None and not request.get_data():
+        payload = {}
+    if not isinstance(payload, dict):
+        return jsonify({"success": False, "message": "Provide remarks in a JSON object."}), 400
+    remarks = payload.get("remarks", payload.get("hr_remarks"))
+    if remarks is not None and not isinstance(remarks, str):
+        return jsonify({"success": False, "message": "Remarks must be text."}), 400
+    result, message, code = submit_noc_application_to_admin(application, remarks=remarks)
     if result is None:
         return jsonify({"success": False, "message": message}), code
     return jsonify(result), code
@@ -8289,12 +8301,10 @@ def hr_save_noc_application_remarks(application_id):
     application = _get_hr_noc_application(application_id, admin)
     if not application:
         return jsonify({"success": False, "message": "NOC application not found"}), 404
-    from .noc_application_admin_service import workflow_status
-
-    if application.request_type != "exit_no_dues" and workflow_status(application) in ("pending_admin", "approved"):
+    if application.request_type != "exit_no_dues":
         return jsonify({
             "success": False,
-            "message": "Remarks are locked while this NOC is with Admin or approved.",
+            "message": "Include HR remarks when submitting the NOC response to Admin.",
         }), 409
     payload = request.get_json(silent=True) or {}
     remarks = str(payload.get("remarks") or "").strip()
@@ -8312,7 +8322,7 @@ def hr_upload_noc_application_document(application_id):
     admin = current_admin()
     if not admin:
         return jsonify({"success": False, "message": "Employee not found"}), 404
-    application = _get_hr_noc_application(application_id, admin)
+    application = _get_hr_noc_application(application_id, admin, lock=True)
     if not application:
         return jsonify({"success": False, "message": "NOC application not found"}), 404
     if application.request_type == "exit_no_dues":
@@ -9089,7 +9099,10 @@ def hr_probation_reviews_route():
     """List probation reviews (same as /api/probation/hr/reviews)."""
     from .probation_api import list_hr_probation_reviews
 
-    return list_hr_probation_reviews(request.args.get("status"))
+    admin = current_admin()
+    if not admin:
+        return jsonify({"success": False, "message": "Unauthorized user"}), 401
+    return list_hr_probation_reviews(admin, request.args.get("status"))
 
 
 @hr.route("/probation-decision", methods=["POST"])

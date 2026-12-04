@@ -262,7 +262,7 @@ export function buildEducationItems(educationDetails) {
             university: edu.university || '',
             fromDate: edu.fromDate,
             toDate: edu.toDate,
-            marks: edu.marks || '',
+            marks: edu.marks ?? '',
             certificate: typeof edu.certificate === 'string' ? edu.certificate : null,
         }));
 }

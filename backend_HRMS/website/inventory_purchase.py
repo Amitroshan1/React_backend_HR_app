@@ -216,14 +216,22 @@ def _notify_status(row, subject, intro, extra=None):
     _send_purchase_mail(subject, _purchase_mail_body(row, intro), recipients)
 
 
-def _can_it(admin):
+def _stock_modules():
+    from .module_access import operation_allowed, override_mode
+    from .plan_features import can_access_inventory_panel, can_access_it_panel
+
     claims = get_jwt() or {}
-    return can_access_it_or_inventory_panel(claims) or is_org_admin(claims)
+    if all(override_mode(module) is None for module in ("it", "inventory")):
+        return {"it", "inventory"} if can_access_it_or_inventory_panel(claims) or is_org_admin(claims) else set()
+    return {module for module, check in (("it", can_access_it_panel), ("inventory", can_access_inventory_panel))
+            if check(claims) and operation_allowed(module)}
 
 
 def _can_finance(admin):
+    from .module_access import is_read_request, operation_allowed
+
     claims = get_jwt() or {}
-    return can_access_finance_panel(claims)
+    return can_access_finance_panel(claims) and operation_allowed("finance", protected=not is_read_request())
 
 
 def _can_manager_act(viewer, row):
@@ -331,8 +339,11 @@ def list_requests():
             q = q.filter(InventoryPurchaseRequest.status.in_(FINANCE_VISIBLE))
         rows = q.order_by(InventoryPurchaseRequest.id.desc()).all()
     else:
-        if not _can_it(viewer):
+        modules = _stock_modules()
+        if not modules:
             return _err("Inventory access required", 403)
+        if len(modules) < 2:
+            q = q.filter(InventoryPurchaseRequest.source.in_(modules))
         if status:
             q = q.filter(InventoryPurchaseRequest.status == status)
         rows = q.order_by(InventoryPurchaseRequest.id.desc()).limit(200).all()
@@ -347,7 +358,7 @@ def create_request():
     viewer, err = _viewer()
     if err:
         return err
-    if not _can_it(viewer):
+    if _normalize_source(request.form.get("source")) not in _stock_modules():
         return _err("Inventory access required", 403)
 
     title = (request.form.get("title") or "").strip()
@@ -467,6 +478,8 @@ def finance_action(request_id):
     row = _tenant_query().filter_by(id=request_id).first()
     if not row:
         return _err("Request not found", 404)
+    if row.requested_by_admin_id == viewer.id:
+        return _err("Another Finance approver must review a purchase you requested.", 403)
     if row.status != "pending_finance":
         return _err("This request is not waiting on finance.")
 
@@ -508,11 +521,11 @@ def receive_request(request_id):
     viewer, err = _viewer()
     if err:
         return err
-    if not _can_it(viewer):
-        return _err("Inventory access required", 403)
     row = _tenant_query().filter_by(id=request_id).first()
     if not row:
         return _err("Request not found", 404)
+    if _normalize_source(row.source) not in _stock_modules():
+        return _err("Inventory access required", 403)
     if row.status != "finance_approved":
         return _err("Receive goods only after finance approval.")
     data = request.get_json(silent=True) or {}
@@ -533,6 +546,10 @@ def cancel_request(request_id):
     row = _tenant_query().filter_by(id=request_id).first()
     if not row:
         return _err("Request not found", 404)
+    from .module_access import operation_allowed
+
+    if not operation_allowed(_normalize_source(row.source)):
+        return _err("Purchase access required", 403)
     if row.requested_by_admin_id != viewer.id and not is_org_admin(get_jwt() or {}):
         return _err("Only the requester can cancel this.", 403)
     if row.status not in ("pending_manager", "pending_finance"):

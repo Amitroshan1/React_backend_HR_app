@@ -175,6 +175,10 @@
   box-shadow: none;
 }
 
+.claims-input[aria-invalid="true"] {
+  border-color: #dc2626;
+}
+
 .claims-input-disabled {
   background-color: #f3f4f6;
   cursor: not-allowed;

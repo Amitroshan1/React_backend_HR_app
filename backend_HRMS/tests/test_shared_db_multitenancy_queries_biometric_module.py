@@ -3,6 +3,7 @@ import importlib
 import logging
 import pkgutil
 from datetime import date, datetime, timedelta
+from io import BytesIO
 
 import pytest
 from flask import Flask
@@ -31,17 +32,23 @@ SCAN_DAY = date(2026, 8, 20)
 
 
 @pytest.fixture()
-def app():
+def app(monkeypatch, tmp_path):
+    from website.Accounts import Accounts
+    from website.Admin import admin_bp
     from website.auth import auth
     from website.biometric.hr_views import biometric_hr_bp
+    from website.files import files_bp
     from website.Human_resource import hr
+    from website.notifications import notifications
     from website.query import query
 
+    monkeypatch.setattr("website.query.UPLOADS_BASE", str(tmp_path))
     app = Flask("tenancy_queries_biometric_module")
     app.config.update(
         SQLALCHEMY_DATABASE_URI="sqlite:///:memory:",
         SQLALCHEMY_TRACK_MODIFICATIONS=False,
         JWT_SECRET_KEY="test-tenancy-queries-biometric-secret-32",
+        UPLOADS_ROOT=str(tmp_path),
         TESTING=True,
     )
     db.init_app(app)
@@ -49,6 +56,10 @@ def app():
     app.register_blueprint(auth, url_prefix="/api/auth")
     app.register_blueprint(hr, url_prefix="/api/HumanResource")
     app.register_blueprint(query, url_prefix="/api/query")
+    app.register_blueprint(admin_bp, url_prefix="/api/admin")
+    app.register_blueprint(Accounts, url_prefix="/api/Accounts")
+    app.register_blueprint(files_bp, url_prefix="/api/files")
+    app.register_blueprint(notifications, url_prefix="/api/notifications")
     app.register_blueprint(biometric_hr_bp, url_prefix="/api/hr/biometric")
 
     with app.app_context():
@@ -133,6 +144,162 @@ def test_new_query_notifies_only_own_tenant_department(app):
     assert resp.status_code == 201, resp.get_json()
     with app.app_context():
         assert [n.recipient_admin_id for n in Notification.query.all()] == [3]
+
+
+def _setup_query_routing(monkeypatch, *, missing_it_mailbox=False):
+    from website.models.manager_model import ManagerContact
+
+    company = db.session.get(Tenant, 2)
+    company.mailbox_hr = "hr-two@example.test"
+    company.mailbox_accounts = "accounts-two@example.test"
+    company.mailbox_it = None if missing_it_mailbox else "it-two@example.test"
+    db.session.get(Tenant, 1).mailbox_hr = "hr-one@example.test"
+    for person_id, role in [(5, "IT"), (6, "Accounts Admin"), (7, "Engineering"), (8, "Inventory"), (9, "Admin")]:
+        db.session.add(Admin(
+            id=person_id, tenant_id=2, email=f"staff{person_id}@example.test", emp_id=f"E{person_id}",
+            first_name=role, emp_type=role, circle="NHQ", is_active=True, is_exited=False,
+        ))
+    db.session.flush()
+    db.session.add(ManagerContact(
+        tenant_id=2, circle_name="NHQ", user_type="Engineering", user_email="beta@x.com", l1_admin_id=7,
+    ))
+    db.session.commit()
+
+    emails = []
+
+    def send(**kwargs):
+        emails.append(kwargs)
+        return True, "Test mail accepted"
+
+    monkeypatch.setattr("website.email.send_email_via_zeptomail", send)
+    return emails
+
+
+def _staff(app, person_id, role):
+    return _token(app, person_id, 2, role, f"staff{person_id}@example.test")
+
+
+def test_query_routes_mail_and_access_to_selected_department(app, monkeypatch):
+    from website.query import _parse_query_attachments
+    from website.secure_file_service import build_signed_file_url
+
+    emails = _setup_query_routing(monkeypatch)
+    c = app.test_client()
+    response = c.post("/api/query/queries", headers=_emp(app, 2), data={
+        "title": "Confidential HR issue",
+        "query_text": "Private information",
+        "department": HR_TYPE,
+        "files": (BytesIO(b"Attachment content"), "note.txt"),
+    })
+    assert response.status_code == 201, response.get_json()
+    ticket_id = response.get_json()["query_id"]
+    ticket_url = f"/api/query/queries/{ticket_id}"
+    assert [mail["recipient_email"] for mail in emails] == ["hr-two@example.test", "staff7@example.test"]
+    assert "Private information" in emails[0]["body"]
+    assert "Private information" not in emails[1]["body"]
+    assert not any(mail.get("cc_emails") for mail in emails)
+
+    ticket = db.session.get(Query, ticket_id)
+    assert ticket.department == HR_TYPE
+    assert [n.recipient_admin_id for n in Notification.query.filter_by(entity_id=ticket_id)] == [3]
+    filename = _parse_query_attachments(ticket.photo)[0]
+    storage_key = f"tenants/2/queries/{filename}"
+    signed_url = build_signed_file_url(storage_key)
+    department = _hr(app, 2)
+    owner = _emp(app, 2)
+    assert ticket_id in {row["id"] for row in c.get("/api/query/queries", headers=department).get_json()["queries"]}
+    assert ticket_id in {row["id"] for row in c.get("/api/query/queries/my", headers=owner).get_json()["queries"]}
+    assert c.get(signed_url).status_code == 401
+    for headers in (owner, department):
+        assert c.get(ticket_url, headers=headers).status_code == 200
+        assert c.get(f"{ticket_url}/files/{filename}", headers=headers).data == b"Attachment content"
+        assert c.get(f"/api/files/content/{storage_key}", headers=headers).data == b"Attachment content"
+        assert c.get(signed_url, headers=headers).data == b"Attachment content"
+
+    for person_id, role in [(5, "IT"), (6, "Accounts Admin"), (7, "Engineering"), (8, "Inventory")]:
+        headers = _staff(app, person_id, role)
+        assert c.get("/api/query/queries?department=HR", headers=headers).status_code == 403
+        assert c.get(ticket_url, headers=headers).status_code == 403
+        assert c.post(f"{ticket_url}/reply", headers=headers, json={"reply_text": "Private"}).status_code == 403
+        assert c.post(f"{ticket_url}/close", headers=headers).status_code == 403
+        assert c.get(f"{ticket_url}/files/{filename}", headers=headers).status_code == 403
+        assert c.get(f"/api/files/content/{storage_key}", headers=headers).status_code == 403
+        assert c.get(signed_url, headers=headers).status_code == 403
+        assert c.get(f"/api/Accounts/file/{storage_key}", headers=headers).status_code == 403
+    assert c.get(ticket_url, headers=_hr(app, 1)).status_code == 404
+    assert c.get(f"/api/admin/queries/{ticket_id}", headers=_staff(app, 6, "Accounts Admin")).status_code == 404
+    assert c.get(f"/api/admin/queries/{ticket_id}", headers=_staff(app, 9, "Admin")).status_code == 200
+
+    # An old notification from before the fix should no longer disclose the ticket.
+    db.session.add(Notification(
+        recipient_admin_id=6, notif_type="query", title="Old leaked notification",
+        entity_type="query", entity_id=ticket_id,
+    ))
+    db.session.commit()
+    accounts_admin = _staff(app, 6, "Accounts Admin")
+    assert c.get("/api/notifications", headers=accounts_admin).get_json()["notifications"] == []
+    assert c.get("/api/notifications/unread-count", headers=accounts_admin).get_json()["unread_count"] == 0
+
+    assert c.post(f"{ticket_url}/reply", headers=department, json={"reply_text": "HR checked"}).status_code == 201
+    assert c.post(f"{ticket_url}/close", headers=department).status_code == 200
+    assert [mail["recipient_email"] for mail in emails[2:]] == ["hr-two@example.test", "beta@x.com"]
+    assert all("HR checked" in mail["body"] for mail in emails[2:])
+
+
+def test_department_grant_and_revocation_apply_to_query_access(app, monkeypatch):
+    from website.models.company_setting import EmployeeModuleAccess
+
+    _setup_query_routing(monkeypatch)
+    policy = EmployeeModuleAccess(tenant_id=2, admin_id=5, overrides={"hr": {"mode": "view"}})
+    db.session.add(policy)
+    db.session.commit()
+    c = app.test_client()
+    response = c.post("/api/query/queries", headers=_emp(app, 2), json={
+        "title": "HR issue", "query_text": "HR question", "department": HR_TYPE,
+    })
+    assert response.status_code == 201
+    ticket_id = response.get_json()["query_id"]
+    headers = _staff(app, 5, "IT")
+    inbox_url = "/api/query/queries?department=HR"
+    ticket_url = f"/api/query/queries/{ticket_id}"
+    assert c.get(inbox_url, headers=headers).status_code == 200
+    assert c.get(ticket_url, headers=headers).status_code == 200
+    assert c.post(f"{ticket_url}/reply", headers=headers, json={"reply_text": "HR reply"}).status_code == 403
+    assert c.get("/api/notifications/unread-count", headers=headers).get_json()["query_unread_count"] == 1
+
+    policy.overrides = {"hr": {"mode": "blocked"}}
+    db.session.commit()
+    assert c.get(inbox_url, headers=headers).status_code == 403
+    assert c.get(ticket_url, headers=headers).status_code == 403
+    assert c.get("/api/notifications/unread-count", headers=headers).get_json()["query_unread_count"] == 0
+
+
+@pytest.mark.parametrize("missing_it_mailbox", [False, True])
+def test_it_query_uses_it_mailbox_or_manager_only(app, monkeypatch, missing_it_mailbox):
+    emails = _setup_query_routing(monkeypatch, missing_it_mailbox=missing_it_mailbox)
+    c = app.test_client()
+    response = c.post("/api/query/queries", headers=_emp(app, 2), json={
+        "title": "Device help", "query_text": "Laptop issue", "department": "IT",
+    })
+    assert response.status_code == 201
+    expected = ["staff7@example.test"] if missing_it_mailbox else ["it-two@example.test", "staff7@example.test"]
+    assert [mail["recipient_email"] for mail in emails] == expected
+    assert [n.recipient_admin_id for n in Notification.query.filter_by(entity_id=response.get_json()["query_id"])] == [5]
+    assert c.get("/api/query/queries/it-inbox", headers=_staff(app, 8, "Inventory")).status_code == 403
+
+
+def test_multiple_query_departments_are_rejected_before_saving(app, monkeypatch):
+    emails = _setup_query_routing(monkeypatch)
+    c = app.test_client()
+    initial_count = Query.query.count()
+    for payload in [
+        {"data": {"title": "Help", "query_text": "Question", "department": ["HR", "IT"]}},
+        {"json": {"title": "Help", "query_text": "Question", "department": "HR", "departments": ["Accounts"]}},
+    ]:
+        assert c.post("/api/query/queries", headers=_emp(app, 2), **payload).status_code == 400
+    assert Query.query.count() == initial_count
+    assert Notification.query.count() == 0
+    assert emails == []
 
 
 # --- News feed -------------------------------------------------------------

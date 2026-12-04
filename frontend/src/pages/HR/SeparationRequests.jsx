@@ -151,10 +151,10 @@ export default function SeparationRequests({ onBack, onOpenDetail, embedded = fa
         <p className="obx-loading">Loading separations…</p>
       ) : (
         <div className="obx-table-wrap">
-          <table className="obx-table">
+          <table className="obx-table obx-sep-table">
             <thead>
               <tr>
-                <th>Employee</th>
+                <th className="obx-sep-table__employee">Employee</th>
                 <th>Resignation date</th>
                 <th>Manager</th>
                 <th>NOC</th>
@@ -172,7 +172,7 @@ export default function SeparationRequests({ onBack, onOpenDetail, embedded = fa
               ) : (
                 rows.map((row) => (
                   <tr key={row.resignation_id}>
-                    <td>
+                    <td className="obx-sep-table__employee">
                       <strong>{row.employee_name}</strong>
                       <span className="obx-sub">
                         {row.emp_id || '—'} · {row.employee_email || '—'}

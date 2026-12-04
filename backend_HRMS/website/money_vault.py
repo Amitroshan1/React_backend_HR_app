@@ -231,6 +231,16 @@ def register_money_vault_hooks(db) -> None:
     event.listen(CTCChangeRequest, "load", lambda t, c: unpack_json_attr(t, "payload"))
     event.listen(FnfSettlement, "load", lambda t, c: unpack_json_attr(t, "snapshot"))
 
+    @event.listens_for(CTCBreakup, "refresh", restore_load_context=True)
+    def _refresh_ctc_amounts(row, _ctx, attrs):
+        if attrs is None or any(name in attrs for name in CTC_MONEY_FIELDS):
+            unpack_amount_blob(row, CTC_MONEY_FIELDS)
+
+    @event.listens_for(CTCChangeRequest, "refresh", restore_load_context=True)
+    def _refresh_ctc_request(row, _ctx, attrs):
+        if attrs is None or "payload" in attrs:
+            unpack_json_attr(row, "payload")
+
     @event.listens_for(Session, "before_flush")
     def _pack(session, _ctx, _instances):
         pending = session.info.setdefault("payroll_fact_keys", set())

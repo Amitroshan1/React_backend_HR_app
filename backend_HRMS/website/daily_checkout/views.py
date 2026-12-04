@@ -54,11 +54,16 @@ def _guard():
     except Exception:
         return jsonify({"success": False, "message": "Unauthorized"}), 401
     claims = get_jwt() or {}
+    endpoint = request.endpoint or ""
     if can_access_it_panel(claims):
-        return None
+        from ..module_access import is_protected_operation, module_denied, operation_allowed
+
+        if operation_allowed("it", protected=is_protected_operation()):
+            return None
+        if endpoint not in EMPLOYEE_ENDPOINTS:
+            return module_denied("it")
     if not has_feature("dashboard_my_assets"):
         return plan_forbidden_response("dashboard_my_assets")
-    endpoint = request.endpoint or ""
     if endpoint in EMPLOYEE_ENDPOINTS:
         return None
     return plan_forbidden_response("it_panel")
@@ -358,6 +363,7 @@ def acknowledge_view(request_id):
 @jwt_required()
 def download_document(request_id, doc_type):
     import os
+    from ..module_access import operation_allowed
 
     admin = _current_admin()
     if not admin:
@@ -366,16 +372,11 @@ def download_document(request_id, doc_type):
     if not row:
         return _err("Request not found", 404)
     claims = get_jwt() or {}
-    if not can_access_it_panel(claims) and int(row.requester_admin_id) != int(admin.id):
+    if int(row.requester_admin_id) != int(admin.id) and not (
+        can_access_it_panel(claims) and operation_allowed("it", protected=True)
+    ):
         return _err("Access denied", 403)
     key = "acceptance" if str(doc_type).lower() in ("acceptance", "accept") else "return_ack"
-    # Rebuild letter layout so downloads pick up the current acknowledgement template.
-    try:
-        from .pdf_service import generate_document
-
-        generate_document(row.id, key, actor=admin, force=True)
-    except Exception:
-        pass
     doc = DailyCheckoutDocument.query.filter_by(request_id=row.id, doc_type=key).first()
     if not doc:
         return _err("Document not found", 404)

@@ -7,6 +7,7 @@ from .models.Admin_models import Admin
 from .secure_file_service import (
     authorize_upload_access,
     build_signed_file_url,
+    file_requires_current_access,
     normalize_upload_rel,
     send_resolved_upload,
     verify_signature,
@@ -33,6 +34,15 @@ def serve_signed_file(relative_path):
     sig = request.args.get("sig")
     if not exp or not sig or not verify_signature(rel, exp, sig):
         return jsonify({"success": False, "message": "Invalid or expired file link"}), 401
+    if file_requires_current_access(rel):
+        from .secure_file_service import _admin_from_jwt
+
+        admin, claims, error = _admin_from_jwt()
+        if error:
+            return error
+        allowed, reason = authorize_upload_access(admin, rel, claims)
+        if not allowed:
+            return jsonify(success=False, message=reason), 403
     return send_resolved_upload(rel)
 
 

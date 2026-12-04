@@ -136,9 +136,12 @@ def hr_required(fn):
     @wraps(fn)
     def wrapper(*args, **kwargs):
         from ..plan_features import can_access_hr_operations
+        from ..module_access import is_protected_operation, module_denied, operation_allowed
 
         if not can_access_hr_operations(get_jwt()):
             return jsonify({"success": False, "message": "HR access required"}), 403
+        if not operation_allowed("hr", protected=is_protected_operation()):
+            return module_denied("hr")
         return fn(*args, **kwargs)
 
     return wrapper

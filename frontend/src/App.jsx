@@ -80,6 +80,8 @@ import AdminKybReview from "./pages/Admin/AdminKybReview";
 import AdminKybInbox from "./pages/Admin/AdminKybInbox";
 import AdminRegisterCompany from "./pages/Admin/AdminRegisterCompany";
 import AdminMailboxes from "./pages/Admin/AdminMailboxes";
+import AdminDocumentBranding from "./pages/Admin/AdminDocumentBranding";
+import AdminModuleAccess from "./pages/Admin/AdminModuleAccess";
 import AdminApprovalSettings from "./pages/Admin/AdminApprovalSettings";
 import AdminDepartments from "./pages/Admin/AdminDepartments";
 import AdminRequests from "./pages/Admin/AdminRequests";
@@ -187,6 +189,8 @@ export const App = () => {
             { path: "customers", element: <AdminCustomers /> },
             { path: "kyb", element: <AdminKybInbox /> },
             { path: "mailboxes", element: <AdminMailboxes /> },
+            { path: "document-branding", element: <AdminDocumentBranding /> },
+            { path: "module-access", element: <AdminModuleAccess /> },
             { path: "approval-settings", element: <AdminApprovalSettings /> },
             { path: "leaves", element: <AdminLeaves /> },
             { path: "queries", element: <AdminQueries /> },

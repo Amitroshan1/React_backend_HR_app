@@ -148,7 +148,13 @@
 .hr-lifecycle-table td { padding: 12px 14px; border-bottom: 1px solid #eef2f7; white-space: nowrap; }
 .hr-lifecycle-table th { position: sticky; top: 0; z-index: 1; background: #f8fafc; color: #64748b; font-size: .68rem; font-weight: 750; letter-spacing: .055em; text-transform: uppercase; }
 .hr-lifecycle-table td { color: #475569; font-size: .82rem; }
-.hr-lifecycle-table td:first-child { color: #1e293b; font-weight: 650; }
+.hr-lifecycle-table th:first-child { width: 18%; }
+.hr-lifecycle-table td:first-child {
+  color: #1e293b;
+  font-weight: 650;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
 .hr-lifecycle-table tbody tr:nth-child(even) { background: #fcfdff; }
 .hr-lifecycle-table tbody tr:hover { background: #f5f7ff; }
 .hr-lifecycle-table tbody tr:last-child td { border-bottom: 0; }

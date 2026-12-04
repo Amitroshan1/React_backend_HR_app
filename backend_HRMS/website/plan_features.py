@@ -319,9 +319,9 @@ def is_hr_role(claims: Optional[dict] = None) -> bool:
             claims = {}
     emp_type = _norm_emp_type(claims.get("emp_type") or "").replace("-", " ")
     emp_type = " ".join(emp_type.split())
-    if emp_type in {"human resource", "human resources", "hr"}:
-        return True
-    return is_hr_department(claims.get("emp_type") or "")
+    from .module_access import native_action_allowed
+
+    return is_hr_department(emp_type) and native_action_allowed("hr")
 
 
 def can_access_hr_operations(claims: Optional[dict] = None) -> bool:
@@ -329,6 +329,11 @@ def can_access_hr_operations(claims: Optional[dict] = None) -> bool:
     claims = _jwt_claims(claims)
     if is_platform_super_admin(claims) or is_org_admin(claims):
         return True
+    from .module_access import override_mode
+
+    mode = override_mode("hr")
+    if mode is not None:
+        return mode in {"view", "manage"}
     return is_hr_role(claims)
 
 
@@ -340,7 +345,9 @@ def is_it_role(claims: Optional[dict] = None) -> bool:
         except Exception:
             claims = {}
     emp_type = _norm_emp_type(claims.get("emp_type") or "")
-    return is_it_department(emp_type)
+    from .module_access import native_action_allowed
+
+    return is_it_department(emp_type) and native_action_allowed("it")
 
 
 def is_inventory_role(claims: Optional[dict] = None) -> bool:
@@ -351,7 +358,9 @@ def is_inventory_role(claims: Optional[dict] = None) -> bool:
         except Exception:
             claims = {}
     emp_type = _norm_emp_type(claims.get("emp_type") or "")
-    return is_inventory_department(emp_type)
+    from .module_access import native_action_allowed
+
+    return is_inventory_department(emp_type) and native_action_allowed("inventory")
 
 
 def is_finance_role(claims: Optional[dict] = None) -> bool:
@@ -363,7 +372,9 @@ def is_finance_role(claims: Optional[dict] = None) -> bool:
             claims = {}
     emp_type = _norm_emp_type(claims.get("emp_type") or "").replace("-", " ")
     emp_type = " ".join(emp_type.split())
-    return is_finance_department(emp_type)
+    from .module_access import native_action_allowed
+
+    return is_finance_department(emp_type) and native_action_allowed("finance")
 
 
 def is_accounts_role(claims: Optional[dict] = None) -> bool:
@@ -374,10 +385,12 @@ def is_accounts_role(claims: Optional[dict] = None) -> bool:
         except Exception:
             claims = {}
     emp_type = _norm_emp_type(claims.get("emp_type") or "")
-    return is_accounts_department(emp_type)
+    from .module_access import native_action_allowed
+
+    return is_accounts_department(emp_type) and native_action_allowed("account")
 
 
-def _can_access_plan_panel(feature: str, role_fn, claims: Optional[dict] = None) -> bool:
+def _can_access_plan_panel(module: str, feature: str, role_fn, claims: Optional[dict] = None) -> bool:
     """Platform Super Admin bypasses plan gates; company Admin follows the tenant plan."""
     claims = _jwt_claims(claims)
     if is_platform_super_admin(claims):
@@ -389,17 +402,22 @@ def _can_access_plan_panel(feature: str, role_fn, claims: Optional[dict] = None)
         tid = None
     if not has_feature(feature, plan=get_plan(tenant_id=tid) if tid is not None else None):
         return False
-    return bool(role_fn(claims) or is_org_admin(claims))
+    if is_org_admin(claims):
+        return True
+    from .module_access import override_mode
+
+    mode = override_mode(module)
+    return mode in {"view", "manage"} if mode is not None else bool(role_fn(claims))
 
 
 def can_access_it_panel(claims: Optional[dict] = None) -> bool:
     """IT module: plan must include it_panel, then IT role or company Admin."""
-    return _can_access_plan_panel("it_panel", is_it_role, claims)
+    return _can_access_plan_panel("it", "it_panel", is_it_role, claims)
 
 
 def can_access_inventory_panel(claims: Optional[dict] = None) -> bool:
     """Inventory module: same plan feature as IT, inventory emp type or company Admin."""
-    return _can_access_plan_panel("it_panel", is_inventory_role, claims)
+    return _can_access_plan_panel("inventory", "it_panel", is_inventory_role, claims)
 
 
 def can_access_it_or_inventory_panel(claims: Optional[dict] = None) -> bool:
@@ -409,12 +427,12 @@ def can_access_it_or_inventory_panel(claims: Optional[dict] = None) -> bool:
 
 def can_access_finance_panel(claims: Optional[dict] = None) -> bool:
     """Finance: plan must include finance_panel, then Finance role or company Admin."""
-    return _can_access_plan_panel("finance_panel", is_finance_role, claims)
+    return _can_access_plan_panel("finance", "finance_panel", is_finance_role, claims)
 
 
 def can_access_accounts_panel(claims: Optional[dict] = None) -> bool:
     """Accounts: plan must include account_panel, then Accounts role or company Admin."""
-    return _can_access_plan_panel("account_panel", is_accounts_role, claims)
+    return _can_access_plan_panel("account", "account_panel", is_accounts_role, claims)
 
 
 def can_access_hr_or_accounts_shared(claims: Optional[dict] = None) -> bool:
@@ -425,7 +443,15 @@ def can_access_hr_or_accounts_shared(claims: Optional[dict] = None) -> bool:
             claims = get_jwt() or {}
         except Exception:
             claims = {}
-    return is_org_admin(claims) or is_hr_role(claims) or is_accounts_role(claims)
+    from .module_access import override_mode
+
+    return (
+        is_org_admin(claims)
+        or (is_hr_role(claims) and override_mode("hr") != "blocked")
+        or (is_accounts_role(claims) and override_mode("account") != "blocked")
+        or override_mode("hr") in {"view", "manage"}
+        or (override_mode("account") in {"view", "manage"} and can_access_accounts_panel(claims))
+    )
 
 
 def can_access_employee_accounts_module(claims: Optional[dict] = None) -> bool:
@@ -447,7 +473,7 @@ def can_access_for_client_export(claims: Optional[dict] = None) -> bool:
         return False
     if can_access_hr_or_accounts_shared(claims):
         return True
-    return is_finance_role(claims) and has_feature("finance_panel")
+    return can_access_finance_panel(claims)
 
 
 def is_hr_department(name: str) -> bool:
@@ -494,7 +520,7 @@ def canonical_query_department(name: str) -> str | None:
     if is_hr_department(name):
         return "Human Resource"
     if is_it_department(name) or is_inventory_department(name):
-        # Inventory staff use IT query inbox; Inventory is not a raise-query target.
+        # Preserve legacy Inventory labels for IT tickets and department master data.
         return "IT"
     if is_accounts_department(name):
         return "Accounts"

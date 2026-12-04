@@ -1,5 +1,6 @@
 """HR separation list readiness + submit exit to Admin queue."""
 import importlib
+import json
 import pkgutil
 from datetime import date, timedelta
 from unittest.mock import patch
@@ -160,6 +161,7 @@ def test_detail_not_applied_for_noc_when_no_exit_application(app):
     assert sep["noc_application"] is None
     assert sep["bucket"] == "ready_for_admin"
     assert sep["can_submit_to_admin"] is True
+    assert sep["admin_approval_status"] == "not_submitted"
 
 
 def test_detail_banking_application_does_not_count_as_exit_noc(app):
@@ -227,13 +229,14 @@ def test_submit_exit_requires_remarks_and_stages_admin_request(app):
     body = ok.get_json() or {}
     assert ok.status_code == 200, body
     assert body.get("pending_approval") is True
+    assert body["detail"]["manager_status"] == "Approved"
+    assert body["detail"]["admin_approval_status"] == "pending"
 
     with app.app_context():
         req = EmployeeProfileChangeRequest.query.filter_by(
             request_type="exit", status="pending", employee_admin_id=3
         ).first()
         assert req is not None
-        import json
         payload = json.loads(req.signup_payload or "{}")
         assert payload.get("source") == "hr_separation_clearance"
         assert payload.get("resignation_id") == 50
@@ -263,16 +266,7 @@ def test_admin_approve_exit_from_separation_marks_employee_exited(app):
         req_id = req.id
 
     with patch("website.employee_profile_change_service._send_decision_email", return_value=(True, "")), \
-         patch(
-             "website.offboarding_service.execute_employee_exit",
-             return_value=(True, "ok", {
-                 "exit_type": "Resigned",
-                 "last_working_day": date.today().isoformat(),
-                 "exit_reason": "ok",
-                 "hr_email": "hr@one.com",
-                 "deferred_login": False,
-             }),
-         ) as exit_fn, \
+         patch("website.offboarding_service.validate_employee_exit", return_value=(True, "ok", {})), \
          patch("website.offboarding_service.send_exit_employee_notifications", return_value=None):
         decide = client.post(
             f"/api/admin/employee-change-requests/{req_id}/decide",
@@ -281,7 +275,40 @@ def test_admin_approve_exit_from_separation_marks_employee_exited(app):
         )
     body = decide.get_json() or {}
     assert decide.status_code == 200, body
-    exit_fn.assert_called_once()
+
+    with app.app_context():
+        assert Resignation.query.get(50).status == "Completed"
+    with patch("website.plan_features.can_access_hr_operations", return_value=True):
+        refreshed = client.get("/api/HumanResource/separations/50", headers=_hr_headers(app))
+    assert refreshed.status_code == 200, refreshed.get_json()
+    separation = refreshed.get_json()["separation"]
+    assert separation["is_exited"] is True
+    assert separation["manager_status"] == "Approved"
+    assert separation["manager_approved"] is True
+    assert separation["admin_approval_status"] == "approved"
+
+
+def test_detail_uses_latest_admin_decision_for_this_resignation(app):
+    with app.app_context():
+        for resignation_id, status in [(50, "rejected"), (49, "approved")]:
+            db.session.add(EmployeeProfileChangeRequest(
+                tenant_id=1,
+                employee_admin_id=3,
+                request_type="exit",
+                status=status,
+                changes="{}",
+                signup_payload=json.dumps({"resignation_id": resignation_id}),
+                decided_by_admin_id=1,
+            ))
+        db.session.commit()
+
+    with patch("website.plan_features.can_access_hr_operations", return_value=True):
+        response = app.test_client().get("/api/HumanResource/separations/50", headers=_hr_headers(app))
+    assert response.status_code == 200, response.get_json()
+    separation = response.get_json()["separation"]
+    assert separation["manager_status"] == "Approved"
+    assert separation["admin_approval_status"] == "rejected"
+    assert separation["can_submit_to_admin"] is True
 
 
 def test_exit_checklist_includes_pending_profile_change_message(app):

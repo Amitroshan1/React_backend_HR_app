@@ -8,7 +8,7 @@ from typing import Optional
 from flask import current_app
 
 from . import db
-from .datetime_utils import isoformat_api, utc_now
+from .datetime_utils import isoformat_api
 from .models.Admin_models import Admin
 from .models.employee_profile_change import EmployeeProfileChangeRequest
 from .models.seperation import NocApplicationRequest
@@ -137,12 +137,10 @@ def list_noc_application_history(tenant_id: int, *, status_filter: str = "all") 
 
 def submit_noc_application_to_admin(
     application: NocApplicationRequest,
-    hr_admin: Admin,
     *,
-    remarks: str = "",
+    remarks: Optional[str] = None,
 ) -> tuple[Optional[dict], Optional[str], int]:
     """Stage Admin approval for an HR-uploaded NOC / letter (non-exit types)."""
-    from .approval_settings import approval_required, maybe_notify_bypass
     from .employee_profile_change_service import stage_action_request
 
     if application.request_type == "exit_no_dues":
@@ -154,9 +152,9 @@ def submit_noc_application_to_admin(
     if not getattr(application, "hr_document_path", None):
         return None, "Upload the NOC / letter document before submitting to Admin.", 400
 
-    remarks_clean = (remarks or "").strip()
-    if remarks_clean:
-        application.hr_remarks = remarks_clean[:2000]
+    remarks_clean = remarks.strip() if remarks is not None else application.hr_remarks or ""
+    if len(remarks_clean) > 2000:
+        return None, "Remarks must be 2000 characters or fewer.", 400
 
     employee = Admin.query.get(application.admin_id)
     if not employee:
@@ -174,38 +172,22 @@ def submit_noc_application_to_admin(
         ),
         "details": application.details or "",
         "other_reason": application.other_reason or "",
-        "hr_remarks": application.hr_remarks or "",
+        "hr_remarks": remarks_clean,
         "hr_document_filename": os.path.basename(application.hr_document_path),
         "source": "hr_noc_application",
     }
 
     try:
-        if not approval_required("noc_application"):
-            performer = getattr(hr_admin, "email", None) or "HR"
-            row = stage_action_request(employee, "noc_application", {}, payload)
-            application.status = "Approved"
-            row.status = "approved"
-            row.decided_at = utc_now()
-            row.decision_note = "Applied immediately (Admin approval switch off)."
-            db.session.commit()
-            maybe_notify_bypass(
-                "noc_application", f"HR issued {payload['noc_request_label']} for {employee.email}."
-            )
-            return {
-                "success": True,
-                "pending_approval": False,
-                "message": "NOC approved and available to the employee.",
-                "workflow_status": "approved",
-            }, None, 200
-
         stage_action_request(employee, "noc_application", {}, payload)
+        application.hr_remarks = remarks_clean or None
         application.status = "Pending Admin"
         db.session.commit()
         return {
             "success": True,
             "pending_approval": True,
-            "message": "Sent to Admin for approval. The employee can download it after Admin approves.",
+            "message": "Sent to Admin for approval. The response is visible to the employee after approval.",
             "workflow_status": "pending_admin",
+            "hr_remarks": remarks_clean,
         }, None, 200
     except Exception as exc:
         db.session.rollback()

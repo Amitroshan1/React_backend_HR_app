@@ -53,7 +53,7 @@ class CTCChangeRequest(db.Model):
             "emp_id": getattr(emp, "emp_id", None) if emp else None,
             "email": getattr(emp, "email", None) if emp else None,
             "old_annual_ctc": payload.get("old_annual_ctc"),
-            "new_annual_ctc": payload.get("annual_ctc") or payload.get("annual_ctc_computed"),
+            "new_annual_ctc": payload.get("annual_ctc_computed") or payload.get("annual_ctc"),
             "pack_id": payload.get("pack_id"),
             "recalc_count": len(payload.get("recalc_admin_ids") or []),
         }

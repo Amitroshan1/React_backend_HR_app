@@ -1,4 +1,4 @@
-import { useCallback, useState } from "react";
+import { useCallback, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import {
   ClipboardCheck,
@@ -6,6 +6,7 @@ import {
   Ticket,
 } from "lucide-react";
 import { useRefreshOnNavigate } from "../../hooks/useRefreshOnNavigate";
+import { useVisibilityInterval } from "../../hooks/useVisibilityInterval";
 import AssetsDashboard from "./AssetsPage/AssetsDashboard";
 import "../Admin/AdminDashboard.css";
 import "./ITPanel.css";
@@ -49,19 +50,24 @@ export const ITPanel = () => {
   const navigate = useNavigate();
   const [loading, setLoading] = useState(true);
   const [summary, setSummary] = useState({});
+  const latestRequest = useRef(0);
 
-  const load = useCallback(() => {
-    setLoading(true);
+  const load = useCallback(({ quiet = false } = {}) => {
+    const requestId = ++latestRequest.current;
+    if (!quiet) setLoading(true);
     fetch(`${IT_API}/summary`, { headers: authHeaders() })
       .then((res) => res.json().catch(() => ({})).then((data) => ({ ok: res.ok, data })))
       .then(({ ok, data }) => {
-        if (ok && data.success) setSummary(data.summary || {});
+        if (requestId === latestRequest.current && ok && data.success) setSummary(data.summary || {});
       })
       .catch(() => {})
-      .finally(() => setLoading(false));
+      .finally(() => {
+        if (requestId === latestRequest.current) setLoading(false);
+      });
   }, []);
 
   useRefreshOnNavigate(load);
+  useVisibilityInterval(() => load({ quiet: true }), 30_000);
 
   const n = (key) => Number(summary[key] || 0);
   const assigned = n("assigned_assets");

@@ -24,6 +24,7 @@ from .tenant_context import tenant_admin_query
 _VIEWS = ("available", "assigned")
 _ORDERS = ("name-asc", "name-desc", "recent", "oldest")
 _QTY_CATEGORIES = ("Accessories", "Consumable")
+_CATALOG_CATEGORIES = ("Hardware", "Software", *_QTY_CATEGORIES)
 _JS_DECIMAL = re.compile(r"^[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?$")
 _JS_HEX = re.compile(r"^0[xX][0-9a-fA-F]+$")
 
@@ -192,11 +193,16 @@ def _unit_name(brand, model, asset_name):
     return asset_name or "—"
 
 
+def _assigned_category(category):
+    return "Accessories" if _clean(category).lower() == "accessory" else norm_cat(category)
+
+
 def _assigned_rows():
     rows = []
     seen = set()
     units = [
         u for u in it_query(ITAssetUnit)
+        .join(ITInventoryItem, ITInventoryItem.id == ITAssetUnit.inventory_item_id)
         .filter(ITAssetUnit.status == "assigned", ITAssetUnit.assigned_to_admin_id.isnot(None))
         .with_entities(
             ITAssetUnit.id,
@@ -204,6 +210,7 @@ def _assigned_rows():
             ITAssetUnit.inventory_item_id,
             ITAssetUnit.asset_name,
             ITAssetUnit.category,
+            ITInventoryItem.category.label("catalog_category"),
             ITAssetUnit.hw_type,
             ITAssetUnit.brand,
             ITAssetUnit.model,
@@ -226,11 +233,13 @@ def _assigned_rows():
             emp_id, emp_name, emp_photo = _employee_view(admin)
         else:
             emp_id, emp_name, emp_photo = str(u.assigned_to_admin_id), "—", ""
+        catalog_category = _assigned_category(u.catalog_category) if _clean(u.catalog_category) else None
+        category = catalog_category if catalog_category in _CATALOG_CATEGORIES else _assigned_category(u.category)
         rows.append({
             "id": u.unit_code or u.id,
             "unitId": u.id,
             "name": _unit_name(u.brand, u.model, u.asset_name),
-            "category": norm_cat(u.category or "Hardware"),
+            "category": category,
             "hwType": u.hw_type or None,
             "empId": emp_id,
             "empName": emp_name,
@@ -240,43 +249,22 @@ def _assigned_rows():
     return rows
 
 
-def _qty_category(item):
-    category = (item.category if item else "") or ""
-    lower = category.strip().lower()
-    if lower.startswith("consumable"):
-        return "Consumables"
-    if lower.startswith("accessor"):
-        return "Accessories"
-    return category or "Accessories"
-
-
 def _employee_quantity_rows(seen):
-    """Accessory / consumable lines from each employee's assigned assets (units and stock quantities)."""
+    """Positive accessory and consumable stock assignments; serialized units are listed separately."""
     admins = tenant_admin_query().order_by(Admin.id.asc()).all()
     admin_ids = [a.id for a in admins]
     if not admin_ids:
         return []
     assets = {}
-    for u in (
-        ITAssetUnit.query.filter(ITAssetUnit.assigned_to_admin_id.in_(admin_ids))
-        .with_entities(
-            ITAssetUnit.id, ITAssetUnit.assigned_to_admin_id, ITAssetUnit.asset_name,
-            ITAssetUnit.category, ITAssetUnit.hw_type,
-        )
-        .order_by(ITAssetUnit.id.asc())
-    ):
-        category = norm_cat(u.category or "Hardware")
-        if category in _QTY_CATEGORIES:
-            assets.setdefault(u.assigned_to_admin_id, []).append((u.asset_name, category, u.id, 1, u.hw_type))
     for qa in (
-        ITInventoryQuantityAssignment.query.options(selectinload(ITInventoryQuantityAssignment.inventory_item))
+        it_query(ITInventoryQuantityAssignment).options(selectinload(ITInventoryQuantityAssignment.inventory_item))
         .filter(
             ITInventoryQuantityAssignment.assigned_to_admin_id.in_(admin_ids),
             ITInventoryQuantityAssignment.quantity > 0,
         )
         .order_by(ITInventoryQuantityAssignment.id.asc())
     ):
-        category = norm_cat(_qty_category(qa.inventory_item))
+        category = _assigned_category(qa.inventory_item.category if qa.inventory_item else None)
         if category in _QTY_CATEGORIES:
             name = qa.inventory_item.name if qa.inventory_item else "Inventory item"
             key = qa.inventory_item_id or f"invq-{qa.id}"

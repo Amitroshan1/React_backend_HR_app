@@ -1329,9 +1329,9 @@ def sprint_performance():
 # ---------------------------
 def _serialize_manager_probation_review(pr, target, run_date):
     from .probation_utils import (
-        STATUS_REMINDER_SENT,
         STATUS_MANAGER_SUBMITTED,
         infer_status_from_row,
+        is_pending_manager_review,
         manager_probation_status_label,
     )
 
@@ -1359,8 +1359,7 @@ def _serialize_manager_probation_review(pr, target, run_date):
         "overdue": bool(
             run_date
             and pr.probation_end_date
-            and not pr.reviewed_at
-            and status == STATUS_REMINDER_SENT
+            and is_pending_manager_review(pr, status)
             and pr.probation_end_date < run_date
         ),
     }
@@ -1369,9 +1368,8 @@ def _serialize_manager_probation_review(pr, target, run_date):
 def _list_manager_probation_reviews(manager_admin, status_filter="pending"):
     from .probation_utils import (
         infer_status_from_row,
-        STATUS_MANAGER_SUBMITTED,
-        TERMINAL_STATUSES,
         is_manager_submitted_review_visible,
+        is_pending_manager_review,
         is_probation_review_row_active,
     )
 
@@ -1379,7 +1377,7 @@ def _list_manager_probation_reviews(manager_admin, status_filter="pending"):
     if status_filter not in {"pending", "submitted", "all"}:
         status_filter = "pending"
 
-    removed = dedupe_probation_review_rows()
+    removed = dedupe_probation_review_rows(tenant_id_for_admin(manager_admin))
     if removed:
         try:
             db.session.commit()
@@ -1387,10 +1385,7 @@ def _list_manager_probation_reviews(manager_admin, status_filter="pending"):
             db.session.rollback()
 
     rows = (
-        ProbationReview.query.filter(
-            ProbationReview.reminder_sent_at.isnot(None),
-            ProbationReview.admin_id.in_(_tenant_ids(manager_admin)),
-        )
+        ProbationReview.query.filter(ProbationReview.admin_id.in_(_tenant_ids(manager_admin)))
         .order_by(ProbationReview.probation_end_date.asc(), ProbationReview.id.asc())
         .all()
     )
@@ -1404,11 +1399,8 @@ def _list_manager_probation_reviews(manager_admin, status_filter="pending"):
             continue
 
         row_status = infer_status_from_row(pr)
-        is_pending = (
-            pr.reviewed_at is None
-            and row_status not in TERMINAL_STATUSES
-            and row_status != STATUS_MANAGER_SUBMITTED
-            and is_probation_review_row_active(pr, target, run_date)
+        is_pending = is_pending_manager_review(pr, row_status) and is_probation_review_row_active(
+            pr, target, run_date,
         )
         is_submitted = pr.reviewed_at is not None and is_manager_submitted_review_visible(
             pr, target, run_date

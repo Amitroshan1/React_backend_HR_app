@@ -20,6 +20,8 @@ _IT_LINES = ["hardware", "software", "accessories", "consumables", "consumable",
 
 def _seed_assets():
     t = datetime(2025, 3, 1, 9, 0, 0)
+    # Account for the ten unavailable mice in the shared inventory fixture.
+    db.session.get(ITInventoryItem, 12).repair_quantity = 10
 
     def item(iid, name, category, inv_cat="IT Assets", **kw):
         return ITInventoryItem(
@@ -217,20 +219,34 @@ class Browser:
 
     def assigned(self):
         rows, seen = [], set()
+        catalog = {item["id"]: item for item in self.inventory}
+
+        def assigned_category(category):
+            return "Accessories" if str(category or "").strip().lower() == "accessory" else _norm_cat(category)
+
         for u in self.units:
             if u["status"] != "assigned" or u["assignedTo"] is None or u["id"] in seen:
                 continue
             seen.add(u["id"])
             emp_id, emp_name = self._employee(u)
             name = f"{u['brand']}{' ' + u['model'] if u['model'] else ''}" if u["brand"] else (u["assetName"] or "—")
+            item_category = (catalog.get(u["inventoryId"], {}).get("category") or "").strip()
+            catalog_category = assigned_category(item_category) if item_category else None
+            category = (
+                catalog_category if catalog_category in ("Hardware", "Software", "Accessories", "Consumable")
+                else assigned_category(u["category"])
+            )
             rows.append({
-                "id": u["assetId"], "unitId": u["id"], "name": name, "category": _norm_cat(u["category"]),
+                "id": u["assetId"], "unitId": u["id"], "name": name, "category": category,
                 "hwType": u["hwType"] or None, "empId": emp_id, "empName": emp_name,
             })
         for e in self.employees:
             emp_id, emp_name = e["empId"] or e["id"] or "—", e["name"] or "—"
             for a in e["assignedAssets"]:
-                category = _norm_cat(a.get("category"))
+                if a.get("inventoryAssignmentId") is None and not str(a["id"]).startswith("invq-"):
+                    continue
+                item = catalog.get(a.get("inventoryId"))
+                category = assigned_category(item.get("category") if item is not None else a.get("category"))
                 if category not in ("Accessories", "Consumable"):
                     continue
                 qty = max(1, int(a.get("quantity") or 1))
@@ -422,3 +438,29 @@ def test_other_tenant_rows_never_show(on):
     assert all(r["empId"] != "IT1" or r["empName"] != "Two IT" for r in rows)
     available = _get(on, "/api/it/assets/screen", view="available")["rows"]
     assert 20 not in [r["id"] for r in available]
+
+
+@pytest.mark.parametrize("paging_on", [True, False])
+def test_assigned_accessories_excludes_hardware_and_nonassigned_units(paging_on):
+    app, client, headers = _client(paging_on)
+    with app.app_context():
+        hardware = db.session.get(ITAssetUnit, 6103)
+        hardware.category = "Accessories"  # Old copy; the inventory catalog still says Hardware.
+        accessory = db.session.get(ITAssetUnit, 6106)
+        accessory.category = "Hardware"  # Reverse mismatch.
+        db.session.commit()
+    try:
+        path = "/api/it/assets/screen"
+        response = _get((client, headers), path, view="assigned", category="Accessories")
+        assert {row["category"] for row in response["rows"]} == {"Accessories"}
+        assert [row["unitId"] for row in response["rows"] if isinstance(row["unitId"], int)] == [6106]
+        assert {row["name"] for row in response["rows"]} == {"USB cable", "Headset", "Mouse (x2)"}
+        assert response["counts"]["category"]["Accessories"] == len(response["rows"])
+
+        response = _get((client, headers), path, view="assigned", category="Hardware")
+        assert any(row["unitId"] == 6103 for row in response["rows"])
+        assert all(row["unitId"] not in (6106, 6110) for row in response["rows"])
+    finally:
+        with app.app_context():
+            db.session.remove()
+            db.drop_all()

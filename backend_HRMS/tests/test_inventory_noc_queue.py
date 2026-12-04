@@ -24,6 +24,7 @@ from website.tenant_context import register_tenant_guards  # noqa: E402
 @pytest.fixture()
 def app():
     from website.it import it_bp
+    from website.leave_attendence import leave
 
     app = Flask("inventory_noc_queue")
     app.config.update(
@@ -35,6 +36,7 @@ def app():
     db.init_app(app)
     register_tenant_guards(app, JWTManager(app))
     app.register_blueprint(it_bp, url_prefix="/api/it")
+    app.register_blueprint(leave, url_prefix="/api/leave")
     with app.app_context():
         db.create_all()
         db.session.add(Tenant(id=1, name="One", slug="default", plan="enterprise", status="active"))
@@ -49,6 +51,10 @@ def app():
         db.session.add(Admin(
             id=3, tenant_id=1, email="emp@one.com", emp_id="E1", first_name="Eve",
             emp_type="Engineering", circle="NHQ", is_active=True, is_exited=False, doj=date(2024, 1, 1),
+        ))
+        db.session.add(Admin(
+            id=4, tenant_id=1, email="admin@one.com", emp_id="ADM1", first_name="Amar",
+            emp_type="Admin", circle="NHQ", is_active=True, is_exited=False, doj=date(2024, 1, 1),
         ))
         lwd = date.today() + timedelta(days=10)
         db.session.add(Resignation(
@@ -102,3 +108,77 @@ def test_it_user_sees_it_noc_not_inventory_noc(app):
     ids = [row["id"] for row in (body.get("requests") or [])]
     assert ids == [501]
     assert inv_queue.status_code == 403
+
+
+def test_exit_noc_submission_updates_it_and_company_admin_queues(app, monkeypatch):
+    # Begin with Inventory clearance only, plus another company's pending IT request.
+    db.session.delete(db.session.get(NocDepartmentRequest, 501))
+    db.session.add(Tenant(id=2, name="Two", slug="two", plan="enterprise", status="active"))
+    db.session.add(Admin(
+        id=5, tenant_id=2, email="emp@two.com", emp_id="E1", first_name="Other company",
+        emp_type="Engineering", circle="NHQ", is_active=True, is_exited=False,
+    ))
+    lwd = date.today() + timedelta(days=14)
+    db.session.add(Resignation(
+        id=41, admin_id=5, resignation_date=lwd,
+        reason="Moving city for family reasons.", status="Pending",
+    ))
+    db.session.add(NocDepartmentRequest(
+        id=503, admin_id=5, resignation_id=41, department_key="IT",
+        noc_date=lwd, status="Pending",
+    ))
+    db.session.commit()
+    monkeypatch.setattr(
+        "website.leave_attendence._noc_application_department_emails", lambda *_: ("IT Department", []),
+    )
+    client = app.test_client()
+    employee = _headers(app, 3, "emp@one.com", "Engineering")
+    it = _headers(app, 1, "it@one.com", "IT")
+    admin = _headers(app, 4, "admin@one.com", "Admin")
+    for headers in (it, admin):
+        initial = client.get("/api/it/summary", headers=headers).get_json()
+        assert initial["summary"]["pending_noc"] == 0
+
+    for request_keys in (["IT", "Information Technology"], ["IT"]):
+        response = client.post("/api/leave/noc-applications", headers=employee, json={
+            "request_type": "exit_no_dues", "department_keys": request_keys,
+            "details": "Please issue IT clearance for my separation.",
+        })
+        assert response.status_code == 201, response.get_json()
+        assert response.get_json()["departments"] == ["IT"]
+
+    for headers, can_manage in ((it, True), (admin, False)):
+        response = client.get("/api/it/noc-requests?status=All", headers=headers)
+        assert response.status_code == 200, response.get_json()
+        request, = response.get_json()["requests"]
+        assert request["employee_name"] == "Eve"
+        assert request["department_key"] == "IT"
+        assert request["status"] == "Pending"
+        assert request["can_manage_document"] is can_manage
+        response = client.get("/api/it/summary", headers=headers)
+        assert response.get_json()["summary"]["pending_noc"] == 1
+
+    assert client.post(f"/api/it/noc-requests/{request['id']}/upload", headers=admin).status_code == 403
+
+
+def test_it_clearance_counts_normalize_pending_and_drop_after_upload(app, monkeypatch, tmp_path):
+    from io import BytesIO
+
+    row = db.session.get(NocDepartmentRequest, 501)
+    row.status = "pending"
+    db.session.commit()
+    monkeypatch.setattr(
+        "website.upload_tenancy.tenant_upload_path",
+        lambda _, path, tenant: (str(tmp_path / "noc.pdf"), path),
+    )
+    client = app.test_client()
+    it = _headers(app, 1, "it@one.com", "IT")
+    assert client.get("/api/it/summary", headers=it).get_json()["summary"]["pending_noc"] == 1
+    result = client.post("/api/it/noc-requests/501/upload", headers=it, data={
+        "file": (BytesIO(b"%PDF-1.4"), "noc.pdf"),
+    })
+    assert result.status_code == 200, result.get_json()
+    assert (tmp_path / "noc.pdf").exists()
+    assert client.get("/api/it/summary", headers=it).get_json()["summary"]["pending_noc"] == 0
+    request, = client.get("/api/it/noc-requests?status=All", headers=it).get_json()["requests"]
+    assert request["status"] == "Uploaded"

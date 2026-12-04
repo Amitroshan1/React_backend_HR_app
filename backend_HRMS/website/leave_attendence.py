@@ -417,7 +417,9 @@ def _normalize_noc_department_key(raw):
         return "ACCOUNTS"
     if x in ("manager", "reporting manager"):
         return "MANAGER"
-    if x in ("it", "it department"):
+    from .plan_features import is_it_department
+
+    if is_it_department(" ".join(x.split())):
         return "IT"
     if x in ("inventory", "stores", "store"):
         return "INVENTORY"
@@ -1336,8 +1338,6 @@ def cancel_wfh_request(wfh_id):
 @leave.route("/claim-expense", methods=["POST"])
 @jwt_required()
 def submit_expense_claim():
-    email = get_jwt().get("email")
-
     admin = current_admin()
     if not admin:
         return jsonify({
@@ -1347,6 +1347,20 @@ def submit_expense_claim():
 
     try:
         data = request.form
+        required_fields = (
+            "employee_name", "designation", "emp_id", "email", "project_name",
+            "country_state", "travel_from_date", "travel_to_date",
+        )
+        header_values = {field: (data.get(field) or "").strip() for field in required_fields}
+        if header_values["country_state"].upper() in {"N/A", "NA", "-"}:
+            header_values["country_state"] = ""
+
+        email = (admin.email or "").strip()
+        if not email or not all(header_values.values()):
+            return jsonify({
+                "success": False,
+                "message": "Please fill in all employee and travel details.",
+            }), 400
 
         # -------------------------
         # Parse expenses safely
@@ -1369,10 +1383,10 @@ def submit_expense_claim():
         # -------------------------
         try:
             travel_from_date = datetime.strptime(
-                data.get("travel_from_date"), "%Y-%m-%d"
+                header_values["travel_from_date"], "%Y-%m-%d"
             ).date()
             travel_to_date = datetime.strptime(
-                data.get("travel_to_date"), "%Y-%m-%d"
+                header_values["travel_to_date"], "%Y-%m-%d"
             ).date()
         except Exception:
             return jsonify({
@@ -1386,27 +1400,14 @@ def submit_expense_claim():
                 "message": "Travel From cannot be after Travel To"
             }), 400
 
-        employee_name = (data.get("employee_name") or "").strip()
-        designation = (data.get("designation") or "").strip()
-        emp_id = (data.get("emp_id") or "").strip()
-        project_name = (data.get("project_name") or "").strip()
-        country_state = (data.get("country_state") or "").strip()
-        if country_state.upper() in {"N/A", "NA", "-"}:
-            country_state = ""
-        if not employee_name or not designation or not emp_id or not project_name or not country_state:
-            return jsonify({
-                "success": False,
-                "message": "Please fill in all employee and travel details.",
-            }), 400
-
         header = ExpenseClaimHeader(
             admin_id=admin.id,
-            employee_name=employee_name,
-            designation=designation,
-            emp_id=emp_id,
+            employee_name=header_values["employee_name"],
+            designation=header_values["designation"],
+            emp_id=header_values["emp_id"],
             email=email,
-            project_name=project_name,
-            country_state=country_state,
+            project_name=header_values["project_name"],
+            country_state=header_values["country_state"],
             travel_from_date=travel_from_date,
             travel_to_date=travel_to_date
         )
@@ -1430,7 +1431,7 @@ def submit_expense_claim():
             if file and file.filename:
                 sr = exp.get("sr_no") or (index + 1)
                 basename = secure_filename(
-                    f"{data.get('emp_id')}_{header.id}_{sr}_{file.filename}"
+                    f"{header.emp_id}_{header.id}_{sr}_{file.filename}"
                 )
                 abs_path, filename = tenant_upload_path(
                     uploads_root, f"expenses/{basename}", claim_tenant_id
@@ -1812,6 +1813,7 @@ def _serialize_noc_application(row, department_rows=None, final_noc=None):
                 "Skipped a department NOC line while listing application %s", getattr(row, "id", None)
             )
     document_path = getattr(row, "hr_document_path", None)
+    response_visible = row.request_type == "exit_no_dues" or (row.status or "").strip().lower() == "approved"
     return {
         "id": row.id,
         "request_type": row.request_type,
@@ -1819,13 +1821,11 @@ def _serialize_noc_application(row, department_rows=None, final_noc=None):
         "other_reason": row.other_reason,
         "details": row.details,
         "status": row.status,
-        "hr_remarks": getattr(row, "hr_remarks", None) or "",
+        "hr_remarks": (getattr(row, "hr_remarks", None) or "") if response_visible else "",
         "hr_document": ({
             "filename": os.path.basename(document_path),
             "download_url": f"/api/leave/noc-applications/{row.id}/document",
-        } if document_path
-        and (row.request_type == "exit_no_dues" or (row.status or "").strip().lower() == "approved")
-        else None),
+        } if document_path and response_visible else None),
         "created_at": isoformat_api(row.created_at) if row.created_at else None,
         "separation_id": row.separation_id,
         "department_keys": department_keys,
@@ -2101,16 +2101,21 @@ def employee_noc_applications():
         details=details,
         status="Pending",
     )
-    db.session.add(row)
     try:
-        db.session.flush()
         if request_type == "exit_no_dues":
+            db.session.refresh(active_separation, with_for_update=True)
+            if not _is_active_resignation_status(active_separation.status):
+                db.session.rollback()
+                return jsonify({
+                    "success": False,
+                    "message": "This separation is no longer active. Refresh before requesting clearance.",
+                }), 409
             existing = {
-                (item.department_key or "").upper()
+                (item.department_key or "").strip().upper()
                 for item in NocDepartmentRequest.query.filter_by(
                     admin_id=admin.id,
                     resignation_id=active_separation.id,
-                ).all()
+                ).with_for_update().all()
             }
             for department_key in department_keys:
                 if department_key not in existing:
@@ -2121,6 +2126,7 @@ def employee_noc_applications():
                         noc_date=active_separation.resignation_date,
                         status="Pending",
                     ))
+        db.session.add(row)
         db.session.commit()
     except Exception:
         db.session.rollback()

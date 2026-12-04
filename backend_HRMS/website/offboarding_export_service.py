@@ -78,7 +78,7 @@ def generate_analytics_pdf(*, months: int = 12, tenant_id: int) -> BytesIO:
     buffer = BytesIO()
     c = canvas.Canvas(buffer, pagesize=A4)
     width, height = A4
-    install_page_watermark(c, A4)
+    install_page_watermark(c, A4, tenant_id=tenant_id)
     left = 42
     y = height - 42
 

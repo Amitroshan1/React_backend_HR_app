@@ -353,20 +353,13 @@ export const Headers = ({ username, role, profilePic, hasManagerAccess, user, pr
     };
 
     const roleInfo = getRoleInfo(rawRole, user);
-    // Header "Query" opens the department inbox for HR / Accounts / IT.
-    const queryShortcutAllowed = (() => {
-        const display = roleInfo.display?.toLowerCase();
-        if (["hr", "account", "accounts", "it"].includes(display)) return true;
-        const candidates = [user?.emp_type, user?.designation, user?.department, rawRole].filter(Boolean);
-        return candidates.some((c) =>
-            /\bhuman\s+resources?\b|\bhr\b|\baccounts?\b|\baccountant\b|\bit\s+department\b|\binformation\s+technology\b|(^|\s)it(\s|$)|inventory/i.test(
-                String(c)
-            )
-        );
-    })();
     const showManagerPanel = hasManagerAccess === true || ["manager", "managers"].includes(roleKey);
     const isOrgWideAdmin = isCompanyAdmin(user) || isPlatformSuperAdmin(user);
     const isSuperAdmin = isPlatformSuperAdmin(user);
+    const queryUser = { ...user, department: undefined };
+    const queryShortcutAllowed = !isOrgWideAdmin && (
+        canAccessHrPanel(queryUser) || canAccessAccountPanel(queryUser) || canAccessItPanel(queryUser)
+    );
 
     const panelRouteAllowed = (route) => {
         if (isOrgWideAdmin) return true;
@@ -385,6 +378,18 @@ export const Headers = ({ username, role, profilePic, hasManagerAccess, user, pr
     if (!isOrgWideAdmin) {
         if (roleInfo.hasPanel && roleInfo.route && roleInfo.route !== "/admin" && panelRouteAllowed(roleInfo.route)) {
             panelLinks.push({ display: roleInfo.display, route: roleInfo.route });
+        }
+        const moduleLinks = [
+            { display: "HR", route: "/hr" },
+            { display: "Accounts", route: "/account" },
+            { display: "IT", route: "/it" },
+            { display: "Inventory", route: "/it/inventory" },
+            { display: "Finance", route: "/finance" },
+        ];
+        for (const item of moduleLinks) {
+            if (panelRouteAllowed(item.route) && !panelLinks.some((panel) => panel.route === item.route)) {
+                panelLinks.push(item);
+            }
         }
     }
     if (showManagerPanel && !panelLinks.some((p) => p.route === "/manager")) {

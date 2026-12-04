@@ -22,8 +22,13 @@ _PRIVILEGED_EMP_TYPES = frozenset({
 
 
 def is_privileged_salary_viewer(admin) -> bool:
+    from .module_access import native_action_allowed
+
     emp_type = (getattr(admin, "emp_type", None) or "").strip().lower()
-    return emp_type in _PRIVILEGED_EMP_TYPES
+    if emp_type == "admin":
+        return True
+    module = "account" if emp_type.startswith("account") else "hr"
+    return emp_type in _PRIVILEGED_EMP_TYPES and native_action_allowed(module)
 
 
 def create_sensitive_access_token(admin_id: int) -> str:

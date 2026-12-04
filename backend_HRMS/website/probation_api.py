@@ -2,12 +2,13 @@ from datetime import date, datetime
 
 from flask import Blueprint, jsonify, request
 from flask_jwt_extended import get_jwt, jwt_required
+from sqlalchemy.orm import joinedload
 
 from . import db
 from .datetime_utils import utc_now, isoformat_api
 from .models.Admin_models import Admin
 from .models.probation import ProbationReview
-from .tenant_context import current_admin
+from .tenant_context import current_admin, tenant_admin_ids, tenant_id_for_admin
 from .email import send_probation_hr_decision_email, send_probation_employee_decision_email
 from .probation_utils import (
     HR_DECISIONS,
@@ -19,12 +20,12 @@ from .probation_utils import (
     STATUS_HR_FAILED,
     STATUS_MANAGER_SUBMITTED,
     STATUS_PENDING_ADMIN,
-    STATUS_REMINDER_SENT,
     TERMINAL_STATUSES,
     add_calendar_months,
     build_employee_probation_status,
     compute_probation_end_date,
     infer_status_from_row,
+    is_pending_manager_review,
     is_probation_review_row_active,
 )
 
@@ -57,13 +58,8 @@ def _serialize_probation_review(row, run_date=None):
     admin = row.admin or Admin.query.get(row.admin_id)
     status = infer_status_from_row(row)
     end_date = row.probation_end_date
-    overdue = bool(
-        run_date
-        and end_date
-        and not row.reviewed_at
-        and status == STATUS_REMINDER_SENT
-        and end_date < run_date
-    )
+    pending_manager = is_pending_manager_review(row, status)
+    overdue = bool(run_date and end_date and pending_manager and end_date < run_date)
     awaiting_hr = status == STATUS_MANAGER_SUBMITTED and not row.hr_decision
     pending_admin = status == STATUS_PENDING_ADMIN and not row.hr_decision
 
@@ -82,6 +78,7 @@ def _serialize_probation_review(row, run_date=None):
         "status": status,
         "awaiting_hr_decision": awaiting_hr,
         "pending_admin_approval": pending_admin,
+        "pending_manager_review": pending_manager,
         "overdue": overdue,
         "reminder_sent_at": isoformat_api(row.reminder_sent_at),
         "followup_reminder_sent_at": isoformat_api(row.followup_reminder_sent_at),
@@ -141,7 +138,7 @@ def _parse_extended_until(data, row, target):
     return extended_until, None
 
 
-def pending_probation_request_for_review(review_id):
+def pending_probation_request_for_review(review_id, employee_id):
     """Return a pending Admin probation request for this review, if any."""
     from .models.employee_profile_change import EmployeeProfileChangeRequest
     import json
@@ -151,6 +148,7 @@ def pending_probation_request_for_review(review_id):
     rows = EmployeeProfileChangeRequest.query.filter_by(
         request_type="probation",
         status="pending",
+        employee_admin_id=employee_id,
     ).all()
     for row in rows:
         try:
@@ -159,7 +157,7 @@ def pending_probation_request_for_review(review_id):
             continue
         if not isinstance(payload, dict):
             continue
-        if int(payload.get("probation_review_id") or 0) == int(review_id):
+        if str(payload.get("probation_review_id") or "") == str(review_id):
             return row
     return None
 
@@ -367,64 +365,53 @@ def send_probation_decision_notifications(result):
             pass
 
 
-def list_hr_probation_reviews(status_filter=None):
-    """Shared HR list logic for /api/probation and /api/HumanResource routes."""
+_HR_REVIEW_FILTERS = {
+    "awaiting_hr": "awaiting_hr_decision",
+    "pending_admin": "pending_admin_approval",
+    "pending_manager": "pending_manager_review",
+    "overdue": "overdue",
+}
+
+
+def list_hr_probation_reviews(hr_admin, status_filter=None):
+    """Return tenant-wide counts along with the reviews for the selected tab."""
     status_filter = _norm(status_filter or "all")
+    if status_filter not in ("all", "closed", *_HR_REVIEW_FILTERS):
+        return jsonify({"success": False, "message": "Invalid probation review filter."}), 400
+
     run_date = date.today()
-
     rows = (
-        ProbationReview.query.order_by(
-            ProbationReview.probation_end_date.asc(),
-            ProbationReview.id.asc(),
-        ).all()
+        ProbationReview.query.filter(
+            ProbationReview.admin_id.in_(tenant_admin_ids(tenant_id_for_admin(hr_admin)))
+        )
+        .options(
+            joinedload(ProbationReview.admin),
+            joinedload(ProbationReview.reviewed_by),
+            joinedload(ProbationReview.hr_decided_by),
+        )
+        .order_by(ProbationReview.probation_end_date.asc(), ProbationReview.id.asc())
+        .all()
     )
-    all_serialized = []
+    active = []
+    closed = []
     for row in rows:
-        admin = row.admin or Admin.query.get(row.admin_id)
-        status = infer_status_from_row(row)
-        if status_filter == "closed":
-            if status not in TERMINAL_STATUSES:
-                continue
-        elif status in TERMINAL_STATUSES:
+        if not row.admin:
             continue
-        elif not is_probation_review_row_active(row, admin, run_date):
-            continue
-        all_serialized.append(_serialize_probation_review(row, run_date=run_date))
-    items = all_serialized
-    if status_filter == "awaiting_hr":
-        items = [i for i in all_serialized if i.get("awaiting_hr_decision")]
-    elif status_filter == "pending_admin":
-        items = [i for i in all_serialized if i.get("pending_admin_approval")]
-    elif status_filter == "pending_manager":
-        items = [
-            i
-            for i in all_serialized
-            if i.get("status") == STATUS_REMINDER_SENT and not i.get("reviewed_at")
-        ]
-    elif status_filter == "overdue":
-        items = [i for i in all_serialized if i.get("overdue")]
-    elif status_filter == "closed":
-        items = [i for i in all_serialized if i.get("status") in TERMINAL_STATUSES]
+        if infer_status_from_row(row) in TERMINAL_STATUSES:
+            if status_filter == "closed":
+                closed.append(_serialize_probation_review(row, run_date=run_date))
+        elif is_probation_review_row_active(row, row.admin, run_date):
+            active.append(_serialize_probation_review(row, run_date=run_date))
 
-    awaiting_hr = sum(1 for i in all_serialized if i.get("awaiting_hr_decision"))
-    pending_admin = sum(1 for i in all_serialized if i.get("pending_admin_approval"))
-    pending_manager = sum(
-        1 for i in all_serialized if i.get("status") == STATUS_REMINDER_SENT and not i.get("reviewed_at")
-    )
-    overdue = sum(1 for i in all_serialized if i.get("overdue"))
-    return jsonify(
-        {
-            "success": True,
-            "summary": {
-                "total": len(items),
-                "awaiting_hr": awaiting_hr,
-                "pending_admin": pending_admin,
-                "pending_manager": pending_manager,
-                "overdue": overdue,
-            },
-            "reviews": items,
-        }
-    ), 200
+    if status_filter == "closed":
+        items = closed
+    elif status_filter == "all":
+        items = active
+    else:
+        items = [item for item in active if item[_HR_REVIEW_FILTERS[status_filter]]]
+
+    summary = {key: sum(1 for item in active if item[field]) for key, field in _HR_REVIEW_FILTERS.items()}
+    return jsonify({"success": True, "summary": {"total": len(items), **summary}, "reviews": items}), 200
 
 
 def apply_hr_probation_decision(hr_admin, data):
@@ -434,17 +421,27 @@ def apply_hr_probation_decision(hr_admin, data):
     Creates an Admin approval request (default). Applies immediately only when
     the probation approval switch is off or the actor is Org Admin.
     """
-    data = data or {}
+    if not isinstance(data, dict):
+        return jsonify({"success": False, "message": "A probation decision must be a JSON object"}), 400
     review_id = data.get("probation_review_id") or data.get("id")
-    decision = (data.get("decision") or data.get("hr_decision") or "").strip().lower()
-    notes = (data.get("notes") or data.get("hr_notes") or "").strip()
+    decision = _norm(str(data.get("decision") or data.get("hr_decision") or ""))
+    notes = str(data.get("notes") or data.get("hr_notes") or "").strip()
 
-    if not review_id:
-        return jsonify({"success": False, "message": "probation_review_id required"}), 400
+    try:
+        review_id = int(str(review_id))
+        if review_id <= 0:
+            raise ValueError
+    except (TypeError, ValueError):
+        return jsonify({"success": False, "message": "A valid probation_review_id is required"}), 400
     if decision not in HR_DECISIONS:
         return jsonify({"success": False, "message": "decision must be confirmed, extended, or failed"}), 400
 
-    row = ProbationReview.query.get(review_id)
+    row = (
+        ProbationReview.query.filter(
+            ProbationReview.id == review_id,
+            ProbationReview.admin_id.in_(tenant_admin_ids(tenant_id_for_admin(hr_admin))),
+        ).with_for_update().first()
+    )
     if not row:
         return jsonify({"success": False, "message": "Probation review not found"}), 404
 
@@ -460,7 +457,7 @@ def apply_hr_probation_decision(hr_admin, data):
     if status != STATUS_MANAGER_SUBMITTED and not row.reviewed_at:
         return jsonify({"success": False, "message": "Manager review must be submitted before HR decision"}), 400
 
-    if pending_probation_request_for_review(row.id):
+    if pending_probation_request_for_review(row.id, row.admin_id):
         return jsonify({
             "success": False,
             "message": "A probation decision for this review is already waiting for Admin approval.",
@@ -578,10 +575,10 @@ def employee_probation_status():
 @jwt_required()
 def hr_probation_reviews():
     """List probation reviews for HR with optional filters."""
-    _admin, err = _ensure_hr_access()
+    admin, err = _ensure_hr_access()
     if err:
         return err
-    return list_hr_probation_reviews(request.args.get("status"))
+    return list_hr_probation_reviews(admin, request.args.get("status"))
 
 
 @probation_api.route("/hr/decision", methods=["POST"])

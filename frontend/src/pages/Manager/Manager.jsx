@@ -1,5 +1,6 @@
 import { useState, useEffect, useRef } from "react";
 import { useLocation } from "react-router-dom";
+import { CalendarCheck, CalendarDays, ClipboardCheck, FileBadge, GraduationCap, House, Inbox, LogOut, Package, Receipt, TimerReset } from "lucide-react";
 import { LeaveRequests } from "./comps/LeaveRequests/LeaveRequests";
 import { ClaimRequests } from "./comps/LeaveRequests/ClaimRequests";
 import { WFHRequests } from "./comps/LeaveRequests/WFHRequests";
@@ -17,30 +18,23 @@ import "./Manager.css";
 import { usePersistedView } from "../../hooks/usePersistedView";
 import { useRefreshOnNavigate } from "../../hooks/useRefreshOnNavigate";
 
-const MANAGER_TABS = [
-  "leave",
-  "wfh",
-  "claims",
-  "resignation",
-  "noc",
-  "purchase",
-  "performance",
-  "probation",
-  "attendance",
-  "attendance-changes",
-];
-
+const DECISION_FILTERS = ["All", "Pending", "Approved", "Rejected"];
+const TIME_OFF_FILTERS = [...DECISION_FILTERS, "Greyed Out"];
 const APPROVAL_TABS = [
-  { key: "leave", label: "Leave", countKey: "leave" },
-  { key: "wfh", label: "Work From Home", countKey: "wfh" },
-  { key: "claims", label: "Claims", countKey: "claim" },
-  { key: "resignation", label: "Resignation", countKey: "resignation" },
-  { key: "noc", label: "NOC Request", countKey: "noc" },
-  { key: "purchase", label: "Purchase", countKey: "purchase" },
+  { key: "leave", label: "Leave", title: "Leave requests", countKey: "leave", icon: CalendarDays, filters: TIME_OFF_FILTERS },
+  { key: "wfh", label: "Work From Home", title: "Work from home requests", countKey: "wfh", icon: House, filters: TIME_OFF_FILTERS },
+  { key: "claims", label: "Claims", title: "Expense claims", countKey: "claim", icon: Receipt, filters: [...DECISION_FILTERS, "Partially Approved"] },
+  { key: "resignation", label: "Resignation", title: "Resignation requests", countKey: "resignation", icon: LogOut, filters: DECISION_FILTERS },
+  { key: "noc", label: "NOC Requests", title: "NOC requests", countKey: "noc", icon: FileBadge, filters: DECISION_FILTERS },
+  { key: "purchase", label: "Purchase", title: "Pending purchase requests", countKey: "purchase", icon: Package },
 ];
-const PERFORMANCE_TAB = { key: "performance", label: "Performance", countKey: "performance" };
-const PROBATION_TAB = { key: "probation", label: "Probation", countKey: "probation" };
-const ATTENDANCE_TAB = { key: "attendance", label: "Attendance", countKey: "attendance" };
+const TEAM_TABS = [
+  { key: "performance", label: "Performance", countKey: "performance", icon: ClipboardCheck },
+  { key: "probation", label: "Probation", countKey: "probation", icon: GraduationCap },
+  { key: "attendance-changes", label: "Attendance Changes", icon: TimerReset },
+  { key: "attendance", label: "Attendance", title: "Team attendance", icon: CalendarCheck },
+];
+const MANAGER_TABS = [...APPROVAL_TABS, ...TEAM_TABS].map((tab) => tab.key);
 
 export const Manager = () => {
   const location = useLocation();
@@ -52,16 +46,9 @@ export const Manager = () => {
   });
   const [statusFilter, setStatusFilter] = useState("All");
   const [updateSignal, setUpdateSignal] = useState(null);
-  const [counts, setCounts] = useState({
-    leave: 0,
-    wfh: 0,
-    claim: 0,
-    resignation: 0,
-    noc: 0,
-    purchase: 0,
-  });
-  const [pendingPerformanceCount, setPendingPerformanceCount] = useState(0);
-  const [probationCount, setProbationCount] = useState(0);
+  const [counts, setCounts] = useState({});
+  const [pendingPerformanceCount, setPendingPerformanceCount] = useState(null);
+  const [probationCount, setProbationCount] = useState(null);
   const [managerProfile, setManagerProfile] = useState(null);
   const [profileLoading, setProfileLoading] = useState(true);
   const [countsLoaded, setCountsLoaded] = useState(false);
@@ -110,10 +97,10 @@ export const Manager = () => {
     !profileLoading && managerCanViewNhqEngineeringTeamAttendance(managerProfile?.scope);
 
   useEffect(() => {
-    if (!showTeamAttendance && activeTab === ATTENDANCE_TAB.key) {
+    if (!profileLoading && !showTeamAttendance && activeTab === "attendance") {
       setActiveTab("leave");
     }
-  }, [showTeamAttendance, activeTab]);
+  }, [profileLoading, showTeamAttendance, activeTab, setActiveTab]);
 
   useEffect(() => {
     let isMounted = true;
@@ -150,8 +137,8 @@ export const Manager = () => {
       try {
         const list = await fetchProbationReviewsDue();
         if (isMounted) setProbationCount(Array.isArray(list) ? list.length : 0);
-      } catch {
-        if (isMounted) setProbationCount(0);
+      } catch (error) {
+        console.error("Probation count error:", error);
       } finally {
         if (isMounted) setProbationCountLoaded(true);
       }
@@ -169,48 +156,51 @@ export const Manager = () => {
     } catch {
       /* ignore */
     }
-    if ((counts.leave || 0) > 0) {
-      setActiveTab("leave");
-      return;
-    }
-    if ((counts.wfh || 0) > 0) {
-      setActiveTab("wfh");
-      return;
-    }
-    if ((counts.claim || 0) > 0) {
-      setActiveTab("claims");
-      return;
-    }
-    if ((counts.resignation || 0) > 0) {
-      setActiveTab("resignation");
-      return;
-    }
-    if ((counts.noc || 0) > 0) {
-      setActiveTab("noc");
-      return;
-    }
-    if ((counts.purchase || 0) > 0) {
-      setActiveTab("purchase");
-      return;
-    }
-    if ((pendingPerformanceCount || 0) > 0) {
-      setActiveTab("performance");
-      return;
-    }
-    if ((probationCount || 0) > 0) {
-      setActiveTab("probation");
-    }
-  }, [countsLoaded, performanceCountLoaded, probationCountLoaded, counts.leave, counts.wfh, counts.claim, counts.resignation, counts.noc, counts.purchase, pendingPerformanceCount, probationCount]);
+    const pendingApproval = APPROVAL_TABS.find(({ countKey }) => counts[countKey] > 0);
+    if (pendingApproval) setActiveTab(pendingApproval.key);
+    else if (pendingPerformanceCount > 0) setActiveTab("performance");
+    else if (probationCount > 0) setActiveTab("probation");
+  }, [countsLoaded, performanceCountLoaded, probationCountLoaded, counts, pendingPerformanceCount, probationCount, setActiveTab]);
 
   const getCount = (countKey) => {
     if (countKey === "performance") return pendingPerformanceCount;
     if (countKey === "probation") return probationCount;
-    if (countKey === "attendance") return 0;
-    return counts[countKey] ?? 0;
+    return counts[countKey] ?? null;
   };
 
-  const isApprovalTab = APPROVAL_TABS.some((t) => t.key === activeTab);
-  const showStatusFilters = isApprovalTab;
+  const tabGroups = [
+    { label: "Requests", tabs: APPROVAL_TABS },
+    { label: "Reviews and attendance", tabs: TEAM_TABS.filter(({ key }) => key !== "attendance" || showTeamAttendance) },
+  ];
+  const currentTab = tabGroups.flatMap(({ tabs }) => tabs).find(({ key }) => key === activeTab) || APPROVAL_TABS[0];
+  const approvalCounts = APPROVAL_TABS.map(({ countKey }) => getCount(countKey));
+  const pendingApprovals = approvalCounts.every(Number.isFinite)
+    ? approvalCounts.reduce((total, count) => total + count, 0)
+    : null;
+
+  const selectTab = (key) => {
+    setStatusFilter("All");
+    setActiveTab(key);
+  };
+
+  const handleTabKeys = (event) => {
+    const tabs = Array.from(event.currentTarget.querySelectorAll('[role="tab"]'));
+    const index = tabs.indexOf(event.target);
+    if (index < 0) return;
+    let next;
+    switch (event.key) {
+      case "ArrowUp":
+      case "ArrowLeft": next = (index - 1 + tabs.length) % tabs.length; break;
+      case "ArrowDown":
+      case "ArrowRight": next = (index + 1) % tabs.length; break;
+      case "Home": next = 0; break;
+      case "End": next = tabs.length - 1; break;
+      default: return;
+    }
+    event.preventDefault();
+    tabs[next].focus();
+    tabs[next].click();
+  };
 
   const renderTabContent = () => {
     const panelProps = {
@@ -218,7 +208,7 @@ export const Manager = () => {
       statusFilter: statusFilter,
       onRequestUpdated: reloadCounts,
     };
-    switch (activeTab) {
+    switch (currentTab.key) {
       case "claims":
       case "claim":
         return <ClaimRequests {...panelProps} />;
@@ -246,102 +236,83 @@ export const Manager = () => {
 
   return (
     <div className="manager-dashboard-wrapper">
-      <ManagerProfileCard profile={managerProfile} loading={profileLoading} />
-
-      <div className="manager-tabs-wrap" role="tablist">
-        {APPROVAL_TABS.map((tab) => (
-          <button
-            key={tab.key}
-            type="button"
-            role="tab"
-            aria-selected={activeTab === tab.key}
-            className={`manager-tab ${activeTab === tab.key ? "active" : ""}`}
-            onClick={() => {
-              setActiveTab(tab.key);
-              setStatusFilter("All");
-            }}
-          >
-            {tab.label}
-            <span
-              className={`manager-tab-badge ${getCount(tab.countKey) > 0 ? "has-pending" : ""}`}
-              aria-label={`${getCount(tab.countKey)} pending`}
-            >
-              {getCount(tab.countKey)}
-            </span>
-          </button>
-        ))}
-        <button
-          type="button"
-          role="tab"
-          aria-selected={activeTab === PERFORMANCE_TAB.key}
-          className={`manager-tab ${activeTab === PERFORMANCE_TAB.key ? "active" : ""}`}
-          onClick={() => setActiveTab(PERFORMANCE_TAB.key)}
-        >
-          {PERFORMANCE_TAB.label}
-          <span
-            className={`manager-tab-badge ${getCount(PERFORMANCE_TAB.countKey) > 0 ? "has-pending" : ""}`}
-            aria-label={`${getCount(PERFORMANCE_TAB.countKey)} pending reviews`}
-          >
-            {getCount(PERFORMANCE_TAB.countKey)}
-          </span>
-        </button>
-        <button
-          type="button"
-          role="tab"
-          aria-selected={activeTab === PROBATION_TAB.key}
-          className={`manager-tab ${activeTab === PROBATION_TAB.key ? "active" : ""}`}
-          onClick={() => setActiveTab(PROBATION_TAB.key)}
-        >
-          {PROBATION_TAB.label}
-          <span
-            className={`manager-tab-badge ${getCount(PROBATION_TAB.countKey) > 0 ? "has-pending" : ""}`}
-            aria-label={`${getCount(PROBATION_TAB.countKey)} probation reviews due`}
-          >
-            {getCount(PROBATION_TAB.countKey)}
-          </span>
-        </button>
-        <button type="button" role="tab"
-          aria-selected={activeTab === "attendance-changes"}
-          className={`manager-tab ${activeTab === "attendance-changes" ? "active" : ""}`}
-          onClick={() => setActiveTab("attendance-changes")}>
-          Attendance Changes
-        </button>
-        {showTeamAttendance && (
-          <button
-            type="button"
-            role="tab"
-            aria-selected={activeTab === ATTENDANCE_TAB.key}
-            className={`manager-tab ${activeTab === ATTENDANCE_TAB.key ? "active" : ""}`}
-            onClick={() => setActiveTab(ATTENDANCE_TAB.key)}
-          >
-            {ATTENDANCE_TAB.label}
-            <span
-              className="manager-tab-badge"
-              aria-label="Team attendance"
-            >
-              {getCount(ATTENDANCE_TAB.countKey)}
-            </span>
-          </button>
-        )}
+      <header className="manager-workspace-header">
+        <h1>Manager workspace</h1>
+      </header>
+      <div className="manager-overview">
+        <ManagerProfileCard profile={managerProfile} loading={profileLoading} />
+        <dl className="manager-overview-counts" aria-label="Work awaiting review">
+          {[
+            { label: "Pending requests", value: pendingApprovals, icon: Inbox },
+            { label: "Performance reviews pending", value: pendingPerformanceCount, icon: ClipboardCheck },
+            { label: "Probation reviews due", value: probationCount, icon: GraduationCap },
+          ].map(({ label, value, icon: Icon }) => (
+            <div key={label} className="manager-overview-stat">
+              <Icon size={18} aria-hidden="true" />
+              <dt>{label}</dt>
+              <dd title={value == null ? "Count unavailable" : undefined}>{value ?? "—"}</dd>
+            </div>
+          ))}
+        </dl>
       </div>
 
-      {showStatusFilters && (
-        <div className="manager-status-filters">
-          {["All", "Pending", "Approved", "Rejected", "Greyed Out"].map((status) => (
-            <button
-              key={status}
-              type="button"
-              className={statusFilter === status ? "active" : ""}
-              onClick={() => setStatusFilter(status)}
-            >
-              {status}
-            </button>
+      <div className="manager-workspace">
+        <div className="manager-tabs-wrap" role="tablist" aria-label="Manager queues" aria-orientation="vertical" onKeyDown={handleTabKeys}>
+          {tabGroups.map(({ label, tabs }) => (
+            <div key={label} className="manager-tab-group" role="group" aria-label={label}>
+              <p aria-hidden="true">{label}</p>
+              {tabs.map(({ key, label: tabLabel, countKey, icon: Icon }) => {
+                const selected = currentTab.key === key;
+                const count = getCount(countKey);
+                return (
+                  <button
+                    key={key}
+                    id={"manager-tab-" + key}
+                    type="button"
+                    role="tab"
+                    aria-selected={selected}
+                    aria-controls="manager-queue-panel"
+                    aria-label={countKey && count != null ? tabLabel + ", " + count + " pending" : undefined}
+                    tabIndex={selected ? 0 : -1}
+                    className={selected ? "manager-tab active" : "manager-tab"}
+                    onClick={() => selectTab(key)}
+                  >
+                    <Icon size={17} aria-hidden="true" />
+                    <span className="manager-tab-label">{tabLabel}</span>
+                    {countKey && (
+                      <span className={count > 0 ? "manager-tab-badge has-pending" : "manager-tab-badge"} aria-hidden="true">
+                        {count ?? "—"}
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
           ))}
         </div>
-      )}
 
-      <div className="manager-tab-content" role="tabpanel">
-        {renderTabContent()}
+        <section id="manager-queue-panel" className="manager-queue-panel" role="tabpanel" tabIndex={0} aria-labelledby={"manager-tab-" + currentTab.key}>
+          {currentTab.title && <header className="manager-queue-header">
+            <h2>{currentTab.title}</h2>
+            {currentTab.filters && (
+              <div className="manager-status-filters" role="group" aria-label="Filter by status">
+                {currentTab.filters.map((status) => (
+                  <button
+                    key={status}
+                    type="button"
+                    aria-pressed={statusFilter === status}
+                    onClick={() => setStatusFilter(status)}
+                  >
+                    {status}
+                  </button>
+                ))}
+              </div>
+            )}
+          </header>}
+          <div className="manager-tab-content">
+            {renderTabContent()}
+          </div>
+        </section>
       </div>
     </div>
   );

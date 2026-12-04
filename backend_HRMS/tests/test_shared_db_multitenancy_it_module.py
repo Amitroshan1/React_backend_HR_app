@@ -2,7 +2,7 @@
 import importlib
 import logging
 import pkgutil
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 
 import pytest
 from flask import Flask
@@ -424,4 +424,100 @@ def test_existing_itam_image_data_can_be_written_to_the_company_folder(app, tmp_
         again = extract_itam_data_urls(apply=True, backup_dir=str(tmp_path / "backups"))
         assert again["files"] == 0 and again["rows"] == 0 and "backup" not in again
         assert db.session.get(ITInventoryItem, 40).photos_json[0] == stored[0]
+
+
+
+def test_inventory_repair_log_uses_ist_month_and_preserves_timestamp_in_exports(app, monkeypatch):
+    import csv
+    from io import BytesIO, StringIO
+    from openpyxl import load_workbook
+    from website.itam import transition_service
+
+    month_start_utc = datetime(2026, 11, 30, 18, 30)
+    month_end_utc = datetime(2026, 12, 31, 18, 30)
+    with app.app_context():
+        unit = db.session.get(ITAssetUnit, 20)
+        unit.serial_number = "LIVE-SERIAL"
+        for position, happened in enumerate([
+            month_start_utc - timedelta(microseconds=1),
+            month_end_utc - timedelta(microseconds=1),
+            month_end_utc,
+        ]):
+            db.session.add(ITAssetTransition(
+                tenant_id=1, action_code="SEND_REPAIR", transition_code=f"BOUNDARY-{position}",
+                inventory_item_id=20, occurred_at=happened, inventory_category="IT Assets",
+                remark="Archived repair record",
+                related_json={"serial_number": "ARCHIVED-SERIAL"}, actor_admin_id=1,
+            ))
+        db.session.get(ITInventoryItem, 20).inventory_category = "IT Assets"
+        db.session.commit()
+
+    client = app.test_client()
+    headers = _it(app, 1)
+    monkeypatch.setattr(transition_service, "utc_now", lambda: month_start_utc)
+    repair = client.patch("/api/it/units/20/status", headers=headers, json={
+        "status": "repair", "remark": "Display replacement required",
+    })
+    assert repair.status_code == 200, repair.get_json()
+
+    path = "/api/it/activity-log"
+    filters = {"scope": "inventory", "from": "2026-12-01", "to": "2026-12-31",
+               "action": "SEND_REPAIR", "inventory_category": "IT Assets", "actor_id": 1}
+    response = client.get(path, headers=headers, query_string=filters)
+    assert response.status_code == 200, response.get_json()
+    rows = response.get_json()["transitions"]
+    assert [row["occurredAt"] for row in rows] == [
+        "2026-12-31T18:29:59.999999Z", "2026-11-30T18:30:00Z",
+    ]
+    assert rows[1]["serialNumber"] == "LIVE-SERIAL"
+    for term, expected in [("archived-serial", rows[0]), ("live-serial", rows[1])]:
+        response = client.get(path, headers=headers, query_string={**filters, "q": term})
+        assert [row["id"] for row in response.get_json()["transitions"]] == [expected["id"]]
+
+    response = client.get(path, headers=headers, query_string={**filters, "q": "Sent for repair"})
+    assert [row["id"] for row in response.get_json()["transitions"]] == [row["id"] for row in rows]
+
+    params = {**filters, "from": "2026-12-01T00:00:00+05:30", "to": "2026-12-01T00:00:00+05:30"}
+    response = client.get(path, headers=headers, query_string=params)
+    assert [row["id"] for row in response.get_json()["transitions"]] == [rows[1]["id"]]
+
+    csv_response = client.get(f"{path}.csv", headers=headers, query_string=filters)
+    assert csv_response.status_code == 200, csv_response.get_json()
+    csv_rows = list(csv.DictReader(StringIO(csv_response.get_data(as_text=True))))
+    assert [row["occurred_at"] for row in csv_rows] == [row["occurredAt"] for row in rows]
+
+    excel_response = client.get(f"{path}.xlsx", headers=headers, query_string=filters)
+    assert excel_response.status_code == 200, excel_response.get_json()
+    sheet = load_workbook(BytesIO(excel_response.data)).active
+    assert sheet["A1"].value == "When (IST)"
+    assert sheet["A2"].value == datetime(2026, 12, 31, 23, 59, 59)
+    assert sheet["A3"].value == datetime(2026, 12, 1, 0, 0)
+
+
+def test_activity_exports_include_rows_after_the_list_page_cap(app):
+    import csv
+    from io import StringIO
+
+    with app.app_context():
+        db.session.add_all(
+            ITAssetTransition(
+                tenant_id=1, action_code="RECEIVE", transition_code=f"STOCK-{index}",
+                inventory_item_id=20, occurred_at=datetime(2026, 12, 3, 7, 21, 19),
+                remark="Received stock",
+            )
+            for index in range(205)
+        )
+        db.session.commit()
+    client = app.test_client()
+    path = "/api/it/activity-log"
+    filters = {"scope": "inventory", "action": "RECEIVE", "limit": 5000}
+    headers = _it(app, 1)
+    listing = client.get(path, headers=headers, query_string=filters).get_json()
+    assert len(listing["transitions"]) == 200
+    assert listing["pagination"]["total"] == 205
+    export = client.get(f"{path}.csv", headers=headers, query_string=filters)
+    rows = list(csv.DictReader(StringIO(export.get_data(as_text=True))))
+    assert len(rows) == 205
+    assert rows[0]["transition_code"] == "STOCK-204"
+    assert rows[-1]["transition_code"] == "STOCK-0"
 

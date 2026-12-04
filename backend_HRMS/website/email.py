@@ -1059,51 +1059,14 @@ def send_form16_uploaded_email(admin, financial_year):
         return False, str(e)
 
 
-def get_department_email(department):
-    department_map = {
-        "Human Resource": company_mailbox("EMAIL_HR"),
-        "Accounts": company_mailbox("EMAIL_ACCOUNTS"),
-        "IT": company_mailbox("EMAIL_IT"),
-        "IT Department": company_mailbox("EMAIL_IT"),
-        "Inventory": company_mailbox("EMAIL_INVENTORY") or company_mailbox("EMAIL_IT"),
-        "Administration": company_mailbox("EMAIL_ADMIN"),
-    }
-    return department_map.get(department)
+def get_department_email(department, tenant_id=None):
+    """Look up only the selected department's own mailbox."""
+    from .plan_features import canonical_query_department
 
+    canonical = canonical_query_department(department)
+    key = {"Human Resource": "EMAIL_HR", "IT": "EMAIL_IT", "Accounts": "EMAIL_ACCOUNTS"}.get(canonical)
+    return company_mailbox(key, tenant_id) if key else None
 
-def send_query_closed_email(query_obj, closed_by_email, summary_text, attachments=None):
-    recipient_email = get_department_email(query_obj.department)
-    if not recipient_email:
-        current_app.logger.warning(
-            f"No department email configured for query close: {query_obj.department}"
-        )
-        return False, "No department email configured"
-
-    subject = f"Query Closed: {query_obj.title}"
-    attachments = attachments or []
-    attachments_html = ""
-    if attachments:
-        attachments_html = "<ul>" + "".join([f"<li>{name}</li>" for name in attachments]) + "</ul>"
-
-    body = f"""
-    <p>Hello {query_obj.department} team,</p>
-    <p>The following query has been closed:</p>
-    <table border="1" cellpadding="6" cellspacing="0">
-        <tr><td><strong>Query ID</strong></td><td>{query_obj.id}</td></tr>
-        <tr><td><strong>Title</strong></td><td>{query_obj.title}</td></tr>
-        <tr><td><strong>Employee</strong></td><td>{query_obj.admin.email}</td></tr>
-        <tr><td><strong>Closed By</strong></td><td>{closed_by_email}</td></tr>
-        <tr><td><strong>Summary</strong></td><td>{summary_text}</td></tr>
-    </table>
-    {attachments_html}
-    """
-
-    return send_email_via_zeptomail(
-        sender_email=current_app.config.get("ZEPTO_SENDER_EMAIL"),
-        subject=subject,
-        body=body,
-        recipient_email=recipient_email
-    )
 
 import requests
 from flask import current_app
@@ -2344,159 +2307,100 @@ from .models.query import Query
 
 
 
+def _send_query_mail(query, recipient, subject, body):
+    if not recipient:
+        return
+    try:
+        ok, _ = send_email_via_zeptomail(
+            sender_email=current_app.config.get("ZEPTO_SENDER_EMAIL"),
+            subject=subject, body=body, recipient_email=recipient,
+        )
+        if not ok:
+            current_app.logger.warning("Query %s email could not be sent", query.id)
+    except Exception:
+        current_app.logger.exception("Query %s email could not be sent", query.id)
+
+
 def _notify_query_created(query: Query):
-    admin = query.admin
+    from html import escape
+    from .manager_utils import resolve_manager_contact_for_employee
+    from .tenant_context import get_admin_in_tenant, tenant_id_for_admin
 
-    subject = f"New Query Raised – {query.title}"
-
-    body = f"""
-    <p>A new query has been raised.</p>
-
-    <table border="1" cellpadding="6">
-        <tr><td><strong>Employee</strong></td><td>{admin.first_name}</td></tr>
-        <tr><td><strong>Email</strong></td><td>{admin.email}</td></tr>
-        <tr><td><strong>Department</strong></td><td>{query.department}</td></tr>
-        <tr><td><strong>Title</strong></td><td>{query.title}</td></tr>
-        <tr><td><strong>Message</strong></td><td>{query.query_text}</td></tr>
-        <tr><td><strong>Status</strong></td><td>{query.status}</td></tr>
-    </table>
-
-    <p>Please log in to HRMS to respond.</p>
-    """
-
-    # Route to department
-    if query.department == "Human Resource":
-        to_email = company_mailbox("ZEPTO_CC_HR")
-    else:
-        to_email = company_mailbox("ZEPTO_CC_ACCOUNT")
-
-    # CC employee who raised the query (if email present)
-    cc_emails = []
-    if admin.email:
-        addr = admin.email.strip()
-        if addr:
-            cc_emails.append(addr)
-
-    send_email_via_zeptomail(
-        sender_email=current_app.config["ZEPTO_SENDER_EMAIL"],
-        subject=subject,
-        body=body,
-        recipient_email=to_email,
-        cc_emails=cc_emails or None
+    employee = query.admin
+    tenant_id = tenant_id_for_admin(employee)
+    department_name = escape(query.department or "")
+    employee_name = escape(employee.first_name or employee.email or "Employee")
+    mailbox = get_department_email(query.department, tenant_id)
+    body = (
+        f"<p>{employee_name} raised query #{query.id} for {department_name}.</p>"
+        f"<p><strong>{escape(query.title or '')}</strong></p>"
+        f"<p>{escape(query.query_text or '')}</p><p>Open the department inbox to respond.</p>"
     )
+    if mailbox:
+        _send_query_mail(query, mailbox, f"New query #{query.id} for {query.department}", body)
+    else:
+        current_app.logger.warning("Query %s has no configured mailbox for its selected department", query.id)
 
-
+    contact = resolve_manager_contact_for_employee(employee)
+    if not contact:
+        return
+    excluded = {(employee.email or "").strip().casefold(), (mailbox or "").strip().casefold()}
+    for level in ("l1", "l2", "l3"):
+        manager_id = getattr(contact, f"{level}_admin_id", None)
+        if not manager_id or manager_id == employee.id:
+            continue
+        manager = get_admin_in_tenant(manager_id, tenant_id)
+        if not manager or manager.is_active is False or manager.is_exited:
+            continue
+        address = (manager.email or "").strip()
+        if not address:
+            continue
+        if address.casefold() not in excluded:
+            notice = (
+                f"<p>{employee_name} raised query #{query.id} for {department_name}.</p>"
+                "<p>The selected department will respond to the employee.</p>"
+            )
+            _send_query_mail(query, address, f"Query #{query.id} raised by your employee", notice)
+        break
 
 
 def _notify_query_closed(query):
-    """
-    Sends query closure email with FULL chat history
-    """
+    from html import escape
+    from .tenant_context import tenant_id_for_admin
 
-    admin = query.admin  # employee who raised the query
-
-    # -------------------------
-    # Build chat history
-    # -------------------------
-    chat_html = ""
+    employee = query.admin
+    mailbox = get_department_email(query.department, tenant_id_for_admin(employee))
+    chat = []
     for reply in query.replies:
-        sender = reply.admin.first_name if reply.admin else "System"
-        role = reply.user_type
-        time = reply.created_at.strftime("%d-%m-%Y %H:%M")
-
-        chat_html += f"""
-        <tr>
-            <td>{time}</td>
-            <td>{sender} ({role})</td>
-            <td>{reply.reply_text}</td>
-        </tr>
-        """
-
-    if not chat_html:
-        chat_html = """
-        <tr>
-            <td colspan="3">No replies were added.</td>
-        </tr>
-        """
-
-    # -------------------------
-    # Email body
-    # -------------------------
-    body = f"""
-    <p><strong>The following query has been resolved and closed.</strong></p>
-
-    <table border="1" cellpadding="6" cellspacing="0" width="100%">
-        <tr><td><strong>Query Title</strong></td><td>{query.title}</td></tr>
-        <tr><td><strong>Department</strong></td><td>{query.department}</td></tr>
-        <tr><td><strong>Employee</strong></td><td>{admin.first_name} ({admin.email})</td></tr>
-        <tr><td><strong>Status</strong></td><td>Closed</td></tr>
-    </table>
-
-    <br>
-    <p><strong>Chat History</strong></p>
-
-    <table border="1" cellpadding="6" cellspacing="0" width="100%">
-        <tr>
-            <th>Date & Time</th>
-            <th>Sender</th>
-            <th>Message</th>
-        </tr>
-        {chat_html}
-    </table>
-
-    <br>
-    <p>This query is now officially closed.</p>
-    """
-
-    # -------------------------
-    # Decide recipient
-    # -------------------------
-    if query.department == "Human Resource":
-        to_email = company_mailbox("ZEPTO_CC_HR")
-    else:
-        to_email = company_mailbox("ZEPTO_CC_ACCOUNT")
-
-    # CC employee (recommended)
-    cc_emails = [admin.email]
-
-    # -------------------------
-    # Send email
-    # -------------------------
-    send_email_via_zeptomail(
-        sender_email=current_app.config["ZEPTO_SENDER_EMAIL"],
-        subject=f"Query Closed – {query.title}",
-        body=body,
-        recipient_email=to_email,
-        cc_emails=cc_emails
+        sender = (reply.admin.first_name or reply.admin.email) if reply.admin else "System"
+        timestamp = reply.created_at.strftime("%d-%m-%Y %H:%M") if reply.created_at else ""
+        chat.append(
+            f"<tr><td>{timestamp}</td><td>{escape(sender or '')} "
+            f"({escape(reply.user_type or '')})</td><td>{escape(reply.reply_text or '')}</td></tr>"
+        )
+    history = "".join(chat) or '<tr><td colspan="3">No replies were added.</td></tr>'
+    body = (
+        f"<p>Query #{query.id} for {escape(query.department or '')} has been closed.</p>"
+        f"<p><strong>{escape(query.title or '')}</strong></p>"
+        f"<p>Employee: {escape(employee.first_name or employee.email or '')}</p>"
+        "<p><strong>Chat History</strong></p>"
+        '<table border="1" cellpadding="6" cellspacing="0">'
+        f"<tr><th>Date &amp; Time</th><th>Sender</th><th>Message</th></tr>{history}</table>"
     )
-
-
+    subject = f"Query #{query.id} closed"
+    _send_query_mail(query, mailbox, subject, body)
+    if employee.email and employee.email.strip().casefold() != (mailbox or "").strip().casefold():
+        _send_query_mail(query, employee.email, subject, body)
 
 
 def notify_query_event(query: Query, action: str, reply_text=None):
-    """
-    Central notification handler for query events.
-
-    action:
-    - created
-    - replied
-    - closed
-    """
-
     try:
         if action == "created":
             _notify_query_created(query)
-
         elif action == "closed":
             _notify_query_closed(query)
-
-    except Exception as e:
-        # NEVER break API flow
-        current_app.logger.warning(
-            f"Query notification failed (action={action}, query_id={query.id}): {e}"
-        )
-
-
+    except Exception:
+        current_app.logger.exception("Query notification failed (action=%s, query_id=%s)", action, query.id)
 
 
 def send_leave_applied_email(admin, leave):

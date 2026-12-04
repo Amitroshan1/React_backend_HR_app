@@ -74,7 +74,7 @@ def normalize_upload_rel(path: str) -> str:
         if raw.startswith(prefix):
             raw = raw[len(prefix) :]
             break
-    parts = [p for p in raw.split("/") if p and p != ".."]
+    parts = [p for p in raw.split("/") if p and p not in {".", ".."}]
     return "/".join(parts)
 
 
@@ -271,6 +271,13 @@ def authorize_upload_access(admin: Admin, rel: str, claims: Optional[dict] = Non
     _, rel = split_tenant_rel(rel)
 
     privileged = is_privileged_admin(admin, claims)
+    from .module_access import operation_allowed, role_default
+    from .plan_features import can_access_accounts_panel, can_access_finance_panel, can_access_hr_operations, can_access_inventory_panel, can_access_it_panel
+
+    can_access_payroll_files = any(
+        role_default(admin, module) and operation_allowed(module, protected=True)
+        for module in ("account", "finance", "hr")
+    )
 
     # --- Payslips / Form16 / Tax (mirror Accounts.serve_uploaded_file) ---
     if rel.startswith("payslips/"):
@@ -280,8 +287,8 @@ def authorize_upload_access(admin: Admin, rel: str, claims: Optional[dict] = Non
         payslip = PaySlip.query.filter_by(file_path=full_rel).first()
         if not payslip:
             # Allow privileged browse of orphan files; deny others
-            return (True, "ok") if privileged else (False, "Payslip not found")
-        if not privileged and payslip.admin_id != admin.id:
+            return (True, "ok") if can_access_payroll_files else (False, "Payslip not found")
+        if not can_access_payroll_files and payslip.admin_id != admin.id:
             return False, "Access denied"
         blocked = require_sensitive_for_employee(admin, payslip.admin_id)
         if blocked:
@@ -294,12 +301,12 @@ def authorize_upload_access(admin: Admin, rel: str, claims: Optional[dict] = Non
 
         row = Form16.query.filter_by(file_path=full_rel).first()
         if row:
-            if not privileged and row.admin_id != admin.id:
+            if not can_access_payroll_files and row.admin_id != admin.id:
                 return False, "Access denied"
             blocked = require_sensitive_for_employee(admin, row.admin_id)
             if blocked:
                 return False, "Sensitive verification required"
-        elif not privileged:
+        elif not can_access_payroll_files:
             return False, "Access denied"
         return True, "ok"
 
@@ -312,13 +319,13 @@ def authorize_upload_access(admin: Admin, rel: str, claims: Optional[dict] = Non
 
             decl = EmployeeTaxDeclaration.query.get(int(parts[1]))
             if decl:
-                if not privileged and decl.admin_id != admin.id:
+                if not can_access_payroll_files and decl.admin_id != admin.id:
                     return False, "Access denied"
                 blocked = require_sensitive_for_employee(admin, decl.admin_id)
                 if blocked:
                     return False, "Sensitive verification required"
                 return True, "ok"
-        return (True, "ok") if privileged else (False, "Access denied")
+        return (True, "ok") if can_access_payroll_files else (False, "Access denied")
 
     if rel.startswith("signatures/"):
         parts = rel.split("/")
@@ -330,7 +337,7 @@ def authorize_upload_access(admin: Admin, rel: str, claims: Optional[dict] = Non
 
     if rel.startswith("daily_checkout/"):
         parts = rel.split("/")
-        if privileged:
+        if can_access_it_panel(claims) and operation_allowed("it", protected=True):
             return True, "ok"
         if len(parts) >= 2 and parts[1].isdigit():
             from .models.daily_checkout import DailyCheckoutRequest
@@ -358,7 +365,28 @@ def authorize_upload_access(admin: Admin, rel: str, claims: Optional[dict] = Non
         return (True, "ok") if privileged else (False, "Access denied")
 
     # --- Expenses / policies / news-style public-ish company docs ---
-    if rel.startswith("expenses/") or rel.startswith("inventory_purchase/"):
+    if rel.startswith("inventory_purchase/"):
+        from .inventory_purchase import _can_manager_act, _normalize_source, _parse_attachments
+        from .models.inventory_purchase_request import InventoryPurchaseRequest
+        from .tenant_context import tenant_id_for_admin
+
+        rows = InventoryPurchaseRequest.query.filter_by(tenant_id=tenant_id_for_admin(admin)).filter(
+            InventoryPurchaseRequest.attachments_json.contains(full_rel, autoescape=True),
+        )
+        for row in rows:
+            if not any(normalize_upload_rel(item.get("path")) == full_rel for item in _parse_attachments(row.attachments_json)):
+                continue
+            module = _normalize_source(row.source)
+            stock_check = can_access_it_panel if module == "it" else can_access_inventory_panel
+            if (row.requested_by_admin_id == admin.id and operation_allowed(module, protected=True)) or _can_manager_act(admin, row):
+                return True, "ok"
+            if (stock_check(claims) and operation_allowed(module, protected=True)) or (
+                can_access_finance_panel(claims) and operation_allowed("finance", protected=True)
+            ):
+                return True, "ok"
+        return False, "Access denied"
+
+    if rel.startswith("expenses/"):
         # Claimant path is hard to reverse from filename; allow privileged always,
         # and any authenticated user who already knows the path (managers open via UI).
         return True, "ok"
@@ -371,8 +399,9 @@ def authorize_upload_access(admin: Admin, rel: str, claims: Optional[dict] = Non
         return True, "ok"
 
     # --- Sensitive HR-only ---
-    if rel.startswith(("noc/", "noc_department/", "ex_employee_docs/")):
-        return (True, "ok") if privileged else (False, "Access denied")
+    if rel.startswith(("noc/", "noc_department/", "noc_applications/", "ex_employee_docs/")):
+        allow_hr = can_access_hr_operations(claims) and operation_allowed("hr", protected=True)
+        return (True, "ok") if allow_hr else (False, "Access denied")
 
     if rel.startswith(("assessment_selfies/", "assessment_recordings/", "assessment/")):
         emp = (getattr(admin, "emp_type", None) or "").strip().lower()
@@ -380,9 +409,19 @@ def authorize_upload_access(admin: Admin, rel: str, claims: Optional[dict] = Non
             return True, "ok"
         return False, "Access denied"
 
-    # Query files should use /api/query/.../files — deny static fallback except privileged
-    if rel.startswith("queries/"):
-        return (True, "ok") if privileged else (False, "Access denied")
+    # Legacy links obey the same inbox permissions as the department views.
+    if rel.lower().startswith("queries/"):
+        from .models.query import Query
+        from .query import _parse_query_attachments, _tenant_queries, query_visibility_filter
+        from .tenant_context import tenant_id_for_admin
+
+        filename = rel.split("/", 1)[1]
+        if not filename or "/" in filename:
+            return False, "Access denied"
+        rows = _tenant_queries(tenant_id_for_admin(admin)).filter(
+            query_visibility_filter(admin, admin_oversight=True), Query.photo.contains(filename, autoescape=True),
+        )
+        return (True, "ok") if any(filename in _parse_query_attachments(row.photo) for row in rows) else (False, "Access denied")
 
     # Unknown prefix: privileged only (same as Accounts /file/)
     if privileged:
@@ -442,6 +481,16 @@ def build_auth_file_url(rel: str) -> str:
     return f"/api/files/content/{encoded}"
 
 
+def file_requires_current_access(rel: str) -> bool:
+    from .upload_tenancy import split_tenant_rel
+
+    _, inner = split_tenant_rel(rel)
+    return inner.lower().startswith("queries/") or inner.startswith((
+        "payslips/", "form16/", "tax_declarations/", "signatures/", "daily_checkout/",
+        "inventory_purchase/", "noc/", "noc_department/", "noc_applications/", "ex_employee_docs/",
+    ))
+
+
 def secure_public_url_for_upload(rel_or_url: str) -> str:
     """
     Convert a stored path or legacy /static/uploads/... URL into a signed URL.
@@ -464,19 +513,6 @@ def send_resolved_upload(rel: str, as_attachment: bool = False):
         return jsonify({"success": False, "message": "File not found"}), 404
 
     name = os.path.basename(abs_path)
-    # PDF watermark when available (best effort)
-    try:
-        from .pdf_watermark import is_pdf_filename, send_download_file
-
-        if is_pdf_filename(name):
-            return send_download_file(
-                path=abs_path,
-                download_name=name,
-                as_attachment=as_attachment,
-            )
-    except Exception:
-        current_app.logger.exception("Watermark serve failed for %s; raw fallback", abs_path)
-
     return send_file(
         abs_path,
         mimetype=guess_mimetype(abs_path),
@@ -497,7 +533,7 @@ def serve_upload_with_request_auth(rel: str):
 
     exp = request.args.get("exp")
     sig = request.args.get("sig")
-    if exp and sig and verify_signature(rel, exp, sig):
+    if exp and sig and verify_signature(rel, exp, sig) and not file_requires_current_access(rel):
         return send_resolved_upload(rel)
 
     admin, claims, err = _admin_from_jwt()

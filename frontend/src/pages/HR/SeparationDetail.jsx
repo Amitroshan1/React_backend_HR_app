@@ -6,6 +6,14 @@ import './offboarding-ui.css';
 import { getAccessToken } from "../../utils/authSession";
 
 const HR_API_BASE = '/api/HumanResource';
+const ADMIN_APPROVAL_LABELS = {
+  pending: 'Pending',
+  approved: 'Approved',
+  rejected: 'Rejected',
+  not_submitted: 'Not submitted',
+  not_required: 'Not required',
+  not_recorded: 'Not recorded',
+};
 
 function authHeaders() {
   const token = getAccessToken();
@@ -178,11 +186,16 @@ export default function SeparationDetail({ resignationId, onBack }) {
       ) : (
         <>
           <section className="obx-panel">
-            <div className="obx-panel-head">
+            <div className="obx-panel-head obx-sep-summary-head">
               <h2>{detail.employee_name}</h2>
-              <span className={`obx-pill ${statusClass(detail.manager_status)}`}>
-                Manager: {detail.manager_status}
-              </span>
+              <div className="obx-sep-approval-statuses">
+                <span className={`obx-pill ${statusClass(detail.manager_status)}`}>
+                  Manager: {detail.manager_status}
+                </span>
+                <span className={`obx-pill ${statusClass(detail.admin_approval_status)}`}>
+                  Admin Approval: {ADMIN_APPROVAL_LABELS[detail.admin_approval_status] || ADMIN_APPROVAL_LABELS.not_recorded}
+                </span>
+              </div>
             </div>
             <div className="obx-sep-detail-grid">
               <div className="obx-sep-field">

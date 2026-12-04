@@ -9,6 +9,10 @@ import { notifyApiFailure } from '../../utils/notify';
 import { getAccessToken } from "../../utils/authSession";
 
 const API_BASE_URL = "/api/leave";
+const REQUIRED_CLAIM_HEADER_FIELDS = [
+  'employeeName', 'designation', 'employeeId', 'email', 'projectName', 'country', 'travelFrom', 'travelTo',
+];
+const INVALID_COUNTRY_VALUES = new Set(['', 'N/A', 'NA', '-']);
 
 const isTravelRangeValid = (from, to) => Boolean(from && to && from <= to);
 
@@ -45,6 +49,8 @@ export const Claims = () => {
   const [error, setError] = useState(null);
   const [successMessage, setSuccessMessage] = useState(null);
   const fileInputRefs = useRef({});
+  const claimHeaderRef = useRef(null);
+  const [showHeaderValidation, setShowHeaderValidation] = useState(false);
   
   const [claimForm, setClaimForm] = useState({
     employeeName: '',
@@ -80,6 +86,13 @@ export const Claims = () => {
       return next;
     });
   };
+
+  const missingHeaderFields = REQUIRED_CLAIM_HEADER_FIELDS.filter((field) => {
+    const value = claimForm[field].trim();
+    return field === 'country' ? INVALID_COUNTRY_VALUES.has(value.toUpperCase()) : !value;
+  });
+  const headerIsInvalid = showHeaderValidation && missingHeaderFields.length > 0;
+  const headerFieldInvalid = (field) => headerIsInvalid && missingHeaderFields.includes(field);
 
   const travelDatesReady = Boolean(claimForm.travelFrom && claimForm.travelTo);
   const travelRangeIsValid = isTravelRangeValid(claimForm.travelFrom, claimForm.travelTo);
@@ -280,20 +293,12 @@ export const Claims = () => {
       return;
     }
 
-    const filled = (v) => String(v || '').trim().length > 0;
-    if (
-      !filled(claimForm.employeeName)
-      || !filled(claimForm.designation)
-      || !filled(claimForm.employeeId)
-      || !filled(claimForm.email)
-      || !filled(claimForm.projectName)
-      || !filled(claimForm.country)
-      || !filled(claimForm.travelFrom)
-      || !filled(claimForm.travelTo)
-    ) {
-      alert('Please fill in all employee and travel details.');
+    if (missingHeaderFields.length > 0) {
+      setShowHeaderValidation(true);
+      claimHeaderRef.current?.scrollIntoView({ block: 'center' });
       return;
     }
+    setShowHeaderValidation(false);
 
     const rangeErr = travelRangeError(claimForm.travelFrom, claimForm.travelTo);
     if (rangeErr) {
@@ -422,51 +427,62 @@ export const Claims = () => {
         </div>
 
         <div className="claims-card-body">
+          <div ref={claimHeaderRef}>
+            {headerIsInvalid && (
+              <div className="claims-error" role="alert">
+                Please fill in all employee and travel details.
+              </div>
+            )}
+          </div>
           <div className="claims-form-grid">
             <div className="claims-form-group">
               <label className="claims-label" htmlFor="employeeName">Employee Name</label>
-              <input className="claims-input claims-input-disabled" type="text" id="employeeName" value={claimForm.employeeName} readOnly disabled placeholder={loadingUser ? 'Loading...' : '—'} />
+              <input className="claims-input claims-input-disabled" type="text" id="employeeName" aria-invalid={headerFieldInvalid('employeeName')} value={claimForm.employeeName} readOnly disabled placeholder={loadingUser ? 'Loading...' : '—'} />
             </div>
             <div className="claims-form-group">
               <label className="claims-label" htmlFor="designation">Designation</label>
-              <input className="claims-input claims-input-disabled" type="text" id="designation" value={claimForm.designation} readOnly disabled placeholder={loadingUser ? 'Loading...' : '—'} />
+              <input className="claims-input claims-input-disabled" type="text" id="designation" aria-invalid={headerFieldInvalid('designation')} value={claimForm.designation} readOnly disabled placeholder={loadingUser ? 'Loading...' : '—'} />
             </div>
             <div className="claims-form-group">
               <label className="claims-label" htmlFor="employeeId">Employee ID</label>
-              <input className="claims-input claims-input-disabled" type="text" id="employeeId" value={claimForm.employeeId} readOnly disabled placeholder={loadingUser ? 'Loading...' : '—'} />
+              <input className="claims-input claims-input-disabled" type="text" id="employeeId" aria-invalid={headerFieldInvalid('employeeId')} value={claimForm.employeeId} readOnly disabled placeholder={loadingUser ? 'Loading...' : '—'} />
             </div>
             <div className="claims-form-group">
               <label className="claims-label" htmlFor="email">Email</label>
-              <input className="claims-input claims-input-disabled" type="email" id="email" value={claimForm.email} readOnly disabled placeholder={loadingUser ? 'Loading...' : '—'} />
+              <input className="claims-input claims-input-disabled" type="email" id="email" aria-invalid={headerFieldInvalid('email')} value={claimForm.email} readOnly disabled placeholder={loadingUser ? 'Loading...' : '—'} />
             </div>
           </div>
 
           <div className="claims-form-grid">
             <div className="claims-form-group">
               <label className="claims-label" htmlFor="projectName">Project Name <span className="claims-required">*</span></label>
-              <input className="claims-input" type="text" id="projectName" value={claimForm.projectName} onChange={handleInputChange} placeholder="Enter project" required />
+              <input className="claims-input" type="text" id="projectName" aria-invalid={headerFieldInvalid('projectName')} value={claimForm.projectName} onChange={handleInputChange} placeholder="Enter project" required />
             </div>
             <div className="claims-form-group">
               <label className="claims-label" htmlFor="country">Country/State <span className="claims-required">*</span></label>
-              <input className="claims-input" type="text" id="country" value={claimForm.country} onChange={handleInputChange} placeholder="Enter location" required />
+              <input className="claims-input" type="text" id="country" aria-invalid={headerFieldInvalid('country')} value={claimForm.country} onChange={handleInputChange} placeholder="Enter location" required />
             </div>
             <div className="claims-form-group">
-              <label className="claims-label" htmlFor="travelFrom">Travel From</label>
+              <label className="claims-label" htmlFor="travelFrom">Travel From <span className="claims-required">*</span></label>
               <input
                 className="claims-input"
                 type="date"
                 id="travelFrom"
+                required
+                aria-invalid={headerFieldInvalid('travelFrom')}
                 value={claimForm.travelFrom}
                 max={claimForm.travelTo || undefined}
                 onChange={handleInputChange}
               />
             </div>
             <div className="claims-form-group">
-              <label className="claims-label" htmlFor="travelTo">Travel To</label>
+              <label className="claims-label" htmlFor="travelTo">Travel To <span className="claims-required">*</span></label>
               <input
                 className="claims-input"
                 type="date"
                 id="travelTo"
+                required
+                aria-invalid={headerFieldInvalid('travelTo')}
                 value={claimForm.travelTo}
                 min={claimForm.travelFrom || undefined}
                 onChange={handleInputChange}

@@ -3,6 +3,7 @@ import { ArrowLeft, Download, Eye, RefreshCw, Upload } from 'lucide-react';
 import { useRefreshOnNavigate } from '../../hooks/useRefreshOnNavigate';
 import { formatDateDDMMYYYY } from '../../utils/dateFormat';
 import './offboarding-ui.css';
+import './HRNocApplicationRequests.css';
 import { getAccessToken } from "../../utils/authSession";
 
 const HR_API_BASE = '/api/HumanResource';
@@ -106,7 +107,7 @@ export default function HRNocApplicationRequests({ onBack }) {
     }
   }, [historyFilter]);
 
-  const load = useCallback(async () => {
+  const load = useCallback(async ({ preserveRemarks = false } = {}) => {
     setLoading(true);
     setError('');
     try {
@@ -118,7 +119,9 @@ export default function HRNocApplicationRequests({ onBack }) {
         const latest = (data.requests || []).find((item) => String(item.id) === String(selectedRequest.id));
         if (latest) {
           setSelectedRequest(latest);
-          setRemarks(latest.hr_remarks || '');
+          if (!preserveRemarks || ['pending_admin', 'approved'].includes(latest.workflow_status)) {
+            setRemarks(latest.hr_remarks || '');
+          }
         }
       }
     } catch (err) {
@@ -193,13 +196,15 @@ export default function HRNocApplicationRequests({ onBack }) {
       const response = await fetch(endpoint, { method: 'POST', headers: authHeaders(), body: formData });
       const data = await response.json().catch(() => ({}));
       if (!response.ok || !data.success) throw new Error(data.message || 'Unable to upload the NOC document.');
-      setNotice('NOC document uploaded. The employee can download it from this request.');
+      setNotice(isExitRequest
+        ? 'NOC document uploaded. The employee can download it from this request.'
+        : 'NOC document uploaded. Submit the response for Admin approval when it is ready.');
       if (isExitRequest) {
         const updatedResponse = await fetch(`${HR_API_BASE}/separations/${selectedRequest.separation_id}`, { headers: authHeaders() });
         const updated = await updatedResponse.json().catch(() => ({}));
         if (updatedResponse.ok && updated.success) setSeparation(updated.separation || null);
       }
-      await load();
+      await load({ preserveRemarks: !isExitRequest });
     } catch (err) {
       setError(err.message || 'Unable to upload the NOC document.');
     } finally {
@@ -230,7 +235,7 @@ export default function HRNocApplicationRequests({ onBack }) {
   };
 
   const submitToAdmin = async () => {
-    if (!selectedRequest || submittingAdmin) return;
+    if (!selectedRequest?.can_submit_to_admin || submittingAdmin || uploading) return;
     setSubmittingAdmin(true);
     setError('');
     setNotice('');
@@ -242,6 +247,14 @@ export default function HRNocApplicationRequests({ onBack }) {
       });
       const data = await response.json().catch(() => ({}));
       if (!response.ok || !data.success) throw new Error(data.message || 'Unable to submit to Admin.');
+      setSelectedRequest((current) => current?.id === selectedRequest.id ? {
+        ...current,
+        status: 'Pending Admin',
+        workflow_status: data.workflow_status,
+        hr_remarks: data.hr_remarks,
+        can_submit_to_admin: false,
+      } : current);
+      setRemarks(data.hr_remarks || '');
       setNotice(data.message || 'Sent to Admin for approval.');
       await load();
     } catch (err) {
@@ -265,18 +278,19 @@ export default function HRNocApplicationRequests({ onBack }) {
     const nocCount = countNocs(selectedRequest, separation);
     const isExitRequest = selectedRequest.request_type === 'exit_no_dues';
     const isLegacy = String(selectedRequest.id).startsWith('legacy-separation-');
+    const responseLocked = ['pending_admin', 'approved'].includes(selectedRequest.workflow_status);
     return (
-      <main className="obx">
+      <main className="obx hr-noc-layout">
         <header className="obx-head">
           <div>
-            <button type="button" className="obx-back" onClick={() => { setSelectedRequest(null); setSeparation(null); setError(''); setNotice(''); }}>
+            <button type="button" className="obx-back" disabled={submittingAdmin || uploading || savingRemarks || loading} onClick={() => { setSelectedRequest(null); setSeparation(null); setError(''); setNotice(''); }}>
               <ArrowLeft size={16} /> Back to NOC requests
             </button>
             <h1>NOC request details</h1>
             <p>Review the employee request, department clearances, and HR response.</p>
           </div>
           <div className="obx-actions">
-            <button type="button" className="obx-btn" onClick={() => openDetails(selectedRequest)}><RefreshCw size={16} /> Refresh</button>
+            <button type="button" className="obx-btn" disabled={submittingAdmin || uploading || loading} onClick={() => isExitRequest ? openDetails(selectedRequest) : load({ preserveRemarks: true })}><RefreshCw size={16} /> Refresh</button>
           </div>
         </header>
         {error ? <p className="obx-alert" role="alert">{error}</p> : null}
@@ -305,14 +319,14 @@ export default function HRNocApplicationRequests({ onBack }) {
           <section className="obx-panel">
             <div className="obx-panel-head"><h2>NOC clearances</h2><span className="obx-muted">{nocCount.uploaded}/{nocCount.total} uploaded</span></div>
             {!separation ? <p className="obx-loading">Loading department NOC details…</p> : nocItems.length === 0 ? <p className="obx-empty">No department NOCs were requested.</p> : (
-              <div className="obx-table-wrap"><table className="obx-table">
-                <thead><tr><th>Department</th><th>Status</th><th>File</th><th>Actions</th></tr></thead>
+              <div className="obx-table-wrap hr-noc-layout__table-wrap"><table className="obx-table hr-noc-layout__table hr-noc-layout__table--clearances">
+                <thead><tr><th scope="col">Department</th><th scope="col">Status</th><th scope="col">File</th><th scope="col">Actions</th></tr></thead>
                 <tbody>{nocItems.map((noc) => (
                   <tr key={noc.id}>
-                    <td>{noc.department_label}</td>
-                    <td><span className={`obx-pill ${statusClass(noc.status)}`}>{noc.status}</span></td>
-                    <td>{noc.filename || '—'}</td>
-                    <td><div className="obx-row-actions">
+                    <td data-label="Department">{noc.department_label}</td>
+                    <td data-label="Status"><span className={`obx-pill ${statusClass(noc.status)}`}>{noc.status}</span></td>
+                    <td data-label="File">{noc.filename || '—'}</td>
+                    <td data-label="Actions"><div className="obx-row-actions">
                       {noc.can_download ? <button type="button" className="obx-link" onClick={() => downloadFile(`${HR_API_BASE}/separations/${selectedRequest.separation_id}/noc/${noc.id}/download`, noc.filename)}><Download size={14} /> View / download</button> : null}
                       {noc.can_upload ? <label className="obx-link obx-upload-label"><Upload size={14} />{uploading ? 'Uploading…' : 'Upload HR NOC'}<input type="file" accept=".pdf,.doc,.docx,.png,.jpg,.jpeg" hidden disabled={uploading} onChange={(event) => { uploadFile(event.target.files?.[0]); event.target.value = ''; }} /></label> : null}
                       {!noc.can_download && !noc.can_upload ? <span className="obx-muted">Waiting</span> : null}
@@ -332,48 +346,53 @@ export default function HRNocApplicationRequests({ onBack }) {
                 <button type="button" className="obx-link" onClick={() => downloadFile(`${HR_API_BASE}/noc-applications/${selectedRequest.id}/download`, selectedRequest.hr_document.filename)}><Download size={14} /> View / download</button>
               </div>
             ) : <p className="obx-muted">No NOC or letter has been uploaded yet.</p>}
-            {['pending_admin', 'approved'].includes(selectedRequest.workflow_status) ? (
+            {responseLocked ? (
               <p className="obx-muted">Document locked while with Admin / approved.</p>
             ) : (
-              <label className="obx-link obx-upload-label"><Upload size={14} />{uploading ? 'Uploading…' : 'Upload NOC / letter'}<input type="file" accept=".pdf,.doc,.docx,.png,.jpg,.jpeg" hidden disabled={uploading} onChange={(event) => { uploadFile(event.target.files?.[0]); event.target.value = ''; }} /></label>
+              <label className="obx-link obx-upload-label"><Upload size={14} />{uploading ? 'Uploading…' : 'Upload NOC / letter'}<input type="file" accept=".pdf,.doc,.docx,.png,.jpg,.jpeg" hidden disabled={uploading || submittingAdmin} onChange={(event) => { uploadFile(event.target.files?.[0]); event.target.value = ''; }} /></label>
             )}
           </section>
 
           <section className="obx-panel">
             <div className="obx-panel-head"><h2>Submit to Admin</h2></div>
             {selectedRequest.workflow_status === 'pending_admin' ? (
-              <p className="obx-alert obx-alert--ok" role="status">Waiting for Admin approval. Employee can download after Admin approves.</p>
+              <p className="obx-alert obx-alert--ok" role="status">Waiting for Admin approval. The employee can view the response after approval.</p>
             ) : selectedRequest.workflow_status === 'approved' ? (
-              <p className="obx-alert obx-alert--ok" role="status">Admin approved — employee can now download / view this document.</p>
+              <p className="obx-alert obx-alert--ok" role="status">Admin approved. The response is available to the employee.</p>
             ) : selectedRequest.workflow_status === 'rejected' ? (
               <p className="obx-alert" role="alert">Admin rejected this submission. Update the document/remarks and submit again. See History for the decision.</p>
             ) : !selectedRequest.hr_document ? (
               <p className="obx-muted">Upload the NOC / letter first, then submit to Admin.</p>
             ) : null}
-            <div className="obx-actions" style={{ marginTop: 12 }}>
+            <label className="obx-sep-remarks">
+              HR remarks (optional)
+              <textarea rows={4} maxLength={2000} value={remarks} onChange={(event) => setRemarks(event.target.value)} placeholder="Add an update or instructions for the employee." aria-describedby="hr-noc-remarks-help" disabled={responseLocked || submittingAdmin} />
+            </label>
+            <p id="hr-noc-remarks-help" className="obx-muted">Remarks become visible to the employee after Admin approval.</p>
+            {!responseLocked && <div className="obx-actions" style={{ marginTop: 12 }}>
               <button
                 type="button"
                 className="obx-btn obx-btn--primary"
-                disabled={submittingAdmin || !selectedRequest.can_submit_to_admin}
+                disabled={submittingAdmin || uploading || !selectedRequest.can_submit_to_admin}
                 onClick={submitToAdmin}
               >
                 {submittingAdmin ? 'Submitting…' : 'Submit to Admin for approval'}
               </button>
-            </div>
+            </div>}
           </section>
           </>
         )}
 
-        <section className="obx-panel">
+        {isExitRequest && <section className="obx-panel">
           <div className="obx-panel-head"><h2>HR remarks</h2></div>
           <label className="obx-sep-remarks">
             Remarks visible to the employee
-            <textarea rows={4} maxLength={2000} value={remarks} onChange={(event) => setRemarks(event.target.value)} placeholder="Add an update or instructions for the employee." disabled={!isExitRequest && ['pending_admin', 'approved'].includes(selectedRequest.workflow_status)} />
+            <textarea rows={4} maxLength={2000} value={remarks} onChange={(event) => setRemarks(event.target.value)} placeholder="Add an update or instructions for the employee." />
           </label>
           <div className="obx-actions" style={{ marginTop: 12 }}>
-            <button type="button" className="obx-btn obx-btn--primary" disabled={savingRemarks || (isLegacy && !selectedRequest.separation_id) || (!isExitRequest && ['pending_admin', 'approved'].includes(selectedRequest.workflow_status))} onClick={saveRemarks}>{savingRemarks ? 'Saving…' : 'Save remarks'}</button>
+            <button type="button" className="obx-btn obx-btn--primary" disabled={savingRemarks || (isLegacy && !selectedRequest.separation_id)} onClick={saveRemarks}>{savingRemarks ? 'Saving…' : 'Save remarks'}</button>
           </div>
-        </section>
+        </section>}
       </main>
     );
   }
@@ -388,7 +407,7 @@ export default function HRNocApplicationRequests({ onBack }) {
   };
 
   return (
-    <main className="obx">
+    <main className="obx hr-noc-layout">
       <header className="obx-head">
         <div><button type="button" className="obx-back" onClick={onBack}><ArrowLeft size={16} /> Back to HR</button><h1>NOC requests</h1><p>Review employee applications, department clearances, and HR responses.</p></div>
         <div className="obx-actions"><button type="button" className="obx-btn" onClick={() => { load(); if (tab === 'history') loadHistory(); }} disabled={loading}><RefreshCw size={16} /> Refresh</button></div>
@@ -415,17 +434,17 @@ export default function HRNocApplicationRequests({ onBack }) {
           </div>
           {error ? <p className="obx-alert" role="alert">{error}</p> : null}
           {historyLoading ? <p className="obx-loading">Loading history…</p> : (
-            <div className="obx-table-wrap">
-              <table className="obx-table">
-                <thead><tr><th>Employee</th><th>Request</th><th>File</th><th>Admin decision</th><th>Decided</th><th /></tr></thead>
+            <div className="obx-table-wrap hr-noc-layout__table-wrap">
+              <table className="obx-table hr-noc-layout__table hr-noc-layout__table--history">
+                <thead><tr><th scope="col">Employee</th><th scope="col">Request</th><th scope="col">File</th><th scope="col">Admin decision</th><th scope="col">Decided</th><th scope="col">Actions</th></tr></thead>
                 <tbody>{history.length ? history.map((item) => (
                   <tr key={item.id}>
-                    <td><strong>{item.employee_name || 'Employee'}</strong><span className="obx-sub">{[item.employee_id, item.email].filter(Boolean).join(' · ') || '—'}</span></td>
-                    <td>{item.noc_request_label}</td>
-                    <td>{item.hr_document_filename || '—'}</td>
-                    <td><span className={`obx-pill ${statusClass(item.status)}`}>{item.status}</span>{item.decision_note ? <span className="obx-sub">{item.decision_note}</span> : null}</td>
-                    <td>{item.decided_by_name || '—'}{item.decided_at ? <span className="obx-sub">{formatDateDDMMYYYY(item.decided_at, '—')}</span> : null}</td>
-                    <td>{item.hr_download_url ? <button type="button" className="obx-link" onClick={() => downloadFile(item.hr_download_url, item.hr_document_filename)}><Download size={14} /> View file</button> : '—'}</td>
+                    <td data-label="Employee"><strong>{item.employee_name || 'Employee'}</strong><span className="obx-sub">{[item.employee_id, item.email].filter(Boolean).join(' · ') || '—'}</span></td>
+                    <td data-label="Request">{item.noc_request_label}</td>
+                    <td data-label="File">{item.hr_document_filename || '—'}</td>
+                    <td data-label="Admin decision"><span className={`obx-pill ${statusClass(item.status)}`}>{item.status}</span>{item.decision_note ? <span className="obx-sub">{item.decision_note}</span> : null}</td>
+                    <td data-label="Decided">{item.decided_by_name || '—'}{item.decided_at ? <span className="obx-sub">{formatDateDDMMYYYY(item.decided_at, '—')}</span> : null}</td>
+                    <td data-label="Actions">{item.hr_download_url ? <button type="button" className="obx-link" onClick={() => downloadFile(item.hr_download_url, item.hr_document_filename)}><Download size={14} /> View file</button> : '—'}</td>
                   </tr>
                 )) : <tr><td colSpan="6" className="obx-empty">No NOC history for this filter.</td></tr>}</tbody>
               </table>
@@ -446,20 +465,20 @@ export default function HRNocApplicationRequests({ onBack }) {
       </div>
       {error ? <p className="obx-alert" role="alert">{error}</p> : null}
       {loading ? <p className="obx-loading">Loading NOC requests…</p> : (
-        <div className="obx-table-wrap">
-          <table className="obx-table">
-            <thead><tr><th>Employee</th><th>Request</th><th>Submitted</th><th>Manager</th><th>NOC</th><th>Status</th><th /></tr></thead>
+        <div className="obx-table-wrap hr-noc-layout__table-wrap">
+          <table className="obx-table hr-noc-layout__table hr-noc-layout__table--requests">
+            <thead><tr><th scope="col">Employee</th><th scope="col">Request</th><th scope="col">Submitted</th><th scope="col">Manager</th><th scope="col">NOC</th><th scope="col">Status</th><th scope="col">Actions</th></tr></thead>
             <tbody>{visibleRequests.length ? visibleRequests.map((request) => {
               const counts = countNocs(request, null);
               const status = requestStatus(request, null);
               return <tr key={request.id}>
-                <td><strong>{request.employee_name || 'Employee'}</strong><span className="obx-sub">{[request.employee_id, request.email].filter(Boolean).join(' · ') || '—'}</span></td>
-                <td>{request.request_label}{request.other_reason ? <span className="obx-sub">{request.other_reason}</span> : null}</td>
-                <td>{formatDateDDMMYYYY(request.created_at, '—')}</td>
-                <td>{request.manager_status || (request.separation_id ? 'Pending' : 'HR review')}</td>
-                <td>{request.request_type === 'exit_no_dues' ? `${counts.uploaded}/${counts.total}` : request.hr_document ? 'Uploaded' : '—'}</td>
-                <td><span className={`obx-pill ${statusClass(status)}`}>{status}</span></td>
-                <td><button type="button" className="obx-btn obx-btn--primary" onClick={() => openDetails(request)}><Eye size={14} /> View details</button></td>
+                <td data-label="Employee"><strong>{request.employee_name || 'Employee'}</strong><span className="obx-sub">{[request.employee_id, request.email].filter(Boolean).join(' · ') || '—'}</span></td>
+                <td data-label="Request">{request.request_label}{request.other_reason ? <span className="obx-sub">{request.other_reason}</span> : null}</td>
+                <td data-label="Submitted">{formatDateDDMMYYYY(request.created_at, '—')}</td>
+                <td data-label="Manager">{request.manager_status || (request.separation_id ? 'Pending' : 'HR review')}</td>
+                <td data-label="NOC">{request.request_type === 'exit_no_dues' ? `${counts.uploaded}/${counts.total}` : request.hr_document ? 'Uploaded' : '—'}</td>
+                <td data-label="Status"><span className={`obx-pill ${statusClass(status)}`}>{status}</span></td>
+                <td data-label="Actions"><button type="button" className="obx-btn obx-btn--primary" onClick={() => openDetails(request)}><Eye size={14} /> View details</button></td>
               </tr>;
             }) : <tr><td colSpan="7" className="obx-empty">No NOC requests for this filter.</td></tr>}</tbody>
           </table>

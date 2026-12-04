@@ -21,14 +21,14 @@ export default function ITNocRequests() {
         <header className="it-noc-hero">
           <div className="it-noc-hero__main">
             <h1>NOC Requests</h1>
-            <p>Separation NOC requests routed to IT. Upload clearance documents when status is Pending.</p>
+            <p>Separation NOC requests routed to IT. IT staff can upload clearance documents for pending requests.</p>
           </div>
           <span className="it-noc-hero__badge">IT Clearance</span>
         </header>
 
         <div className="it-noc-body">
           <div className="it-noc-panel">
-            <DepartmentNocPanel apiBase="/api/it" statusFilter="All" variant="table" ownOnly />
+            <DepartmentNocPanel apiBase="/api/it" statusFilter="All" variant="table" ownOnly refreshIntervalMs={30_000} />
           </div>
         </div>
       </div>

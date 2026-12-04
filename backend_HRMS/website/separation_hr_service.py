@@ -53,6 +53,27 @@ def _pending_exit_request(admin: Admin):
     )
 
 
+def _admin_approval_status(resignation: Resignation, admin: Optional[Admin]) -> str:
+    from .employee_profile_change_service import _signup_payload
+
+    if admin:
+        requests = EmployeeProfileChangeRequest.query.filter_by(
+            tenant_id=tenant_id_for_admin(admin), employee_admin_id=admin.id, request_type="exit",
+        ).order_by(EmployeeProfileChangeRequest.id.desc())
+        for row in requests:
+            if str(_signup_payload(row).get("resignation_id")) != str(resignation.id):
+                continue
+            if row.status == "approved" and row.decided_by_admin_id is None:
+                if row.decision_note == "Applied immediately (Admin approval switch off).":
+                    return "not_required"
+                return "not_recorded"
+            return row.status
+
+    if _norm(resignation.status) == "completed" or getattr(admin, "is_exited", False):
+        return "not_recorded"
+    return "not_submitted"
+
+
 def _noc_rows_for_resignation(resignation: Resignation):
     return (
         NocDepartmentRequest.query.filter_by(
@@ -203,13 +224,17 @@ def serialize_separation_detail(resignation: Resignation) -> dict:
     application = _exit_noc_application(resignation)
     pending_exit = _pending_exit_request(admin) if admin else None
     ready = item["bucket"] == "ready_for_admin"
+    # Completion is an exit milestone reached after the manager-approved state.
+    manager_approved = _norm(resignation.status) in {"approved", "completed"}
     return {
         **item,
         "reason": resignation.reason or "",
         "hr_remarks": getattr(resignation, "hr_remarks", None) or "",
         "noc_items": noc_items,
         "noc_application": _serialize_noc_application(application, noc_items),
-        "manager_approved": _norm(resignation.status) == "approved",
+        "manager_status": "Approved" if manager_approved else item["manager_status"],
+        "manager_approved": manager_approved,
+        "admin_approval_status": _admin_approval_status(resignation, admin),
         "all_nocs_uploaded": _noc_all_uploaded(resignation, rows) if item["noc_applied"] else False,
         "can_submit_to_admin": ready,
         "submit_blocked_reason": (

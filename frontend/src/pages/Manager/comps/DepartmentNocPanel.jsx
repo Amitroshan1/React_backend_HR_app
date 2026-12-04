@@ -1,6 +1,7 @@
-import { useEffect, useState, useCallback } from "react";
+import { useEffect, useRef, useState, useCallback } from "react";
 import { fetchDepartmentNocRequests, uploadNocDepartmentRequest } from "../api";
 import { useRefreshOnNavigate } from "../../../hooks/useRefreshOnNavigate";
+import { useVisibilityInterval } from "../../../hooks/useVisibilityInterval";
 import "./Requests/RequestCard.css";
 import "../../IT/ReturnRequests.css";
 import { formatDate } from "../../../utils/dateFormat";
@@ -205,6 +206,7 @@ export const DepartmentNocPanel = ({
   apiBase = "/api/manager",
   statusFilter = "All",
   onRequestUpdated,
+  refreshIntervalMs,
   variant = "cards",
   /** If true (HR), show download only when resignation is approved; manager / accounts / IT use uploaded-only. */
   requireResignationApprovedToDownload = false,
@@ -219,22 +221,32 @@ export const DepartmentNocPanel = ({
   const [uploadingId, setUploadingId] = useState(null);
   const [pendingFiles, setPendingFiles] = useState({});
   const [preview, setPreview] = useState(null);
+  const latestRequest = useRef(0);
 
-  const loadRequests = useCallback(async () => {
-    try {
+  const loadRequests = useCallback(async ({ quiet = false } = {}) => {
+    const requestId = ++latestRequest.current;
+    if (!quiet) {
       setLoading(true);
       setError("");
+    }
+    try {
       const rows = await fetchDepartmentNocRequests(apiBase, statusFilter);
-      setRequests(sortNocRequestsNewestFirst(rows));
+      if (requestId === latestRequest.current) {
+        setRequests(sortNocRequestsNewestFirst(rows));
+        setError("");
+      }
     } catch (e) {
-      setError(e.message || "Unable to load NOC requests");
-      setRequests([]);
+      if (requestId === latestRequest.current) {
+        setError(e.message || "Unable to load NOC requests");
+        if (!quiet) setRequests([]);
+      }
     } finally {
-      setLoading(false);
+      if (requestId === latestRequest.current) setLoading(false);
     }
   }, [apiBase, statusFilter]);
 
   useRefreshOnNavigate(loadRequests, [apiBase, statusFilter]);
+  useVisibilityInterval(() => loadRequests({ quiet: true }), refreshIntervalMs);
 
   useEffect(() => {
     return () => {
@@ -283,8 +295,7 @@ export const DepartmentNocPanel = ({
       await uploadNocDepartmentRequest(req.id, file, apiBase);
       clearPendingFile(req.id);
       if (onRequestUpdated) await onRequestUpdated();
-      const rows = await fetchDepartmentNocRequests(apiBase, statusFilter);
-      setRequests(sortNocRequestsNewestFirst(rows));
+      await loadRequests();
     } catch (e) {
       setError(e.message || "Upload failed");
     } finally {
@@ -524,7 +535,9 @@ export const DepartmentNocPanel = ({
                     </td>
                     <td>
                       <div className="noc-table-action-cell">
-                        {pending ? (
+                        {req.can_manage_document === false ? (
+                          <span className="noc-download-gated-hint">IT clearance team</span>
+                        ) : pending ? (
                           <NocPendingUpload
                             req={req}
                             pendingFile={pendingFiles[req.id]}

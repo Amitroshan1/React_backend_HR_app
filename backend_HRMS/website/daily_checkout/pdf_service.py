@@ -14,26 +14,12 @@ from reportlab.pdfgen import canvas
 
 from .. import db
 from ..datetime_utils import IST, format_ist_display, utc_now
+from ..document_branding import draw_document_footer, draw_document_header, load_document_branding
 from ..models.Admin_models import Admin
 from ..models.daily_checkout import DailyCheckoutDocument, DailyCheckoutRequest
 from ..pdf_watermark import install_page_watermark
+from ..tenant_context import tenant_id_for_admin
 from .service import DOC_ACCEPTANCE, DOC_RETURN, _add_event, _uploads_root, current_signature
-
-COMPANY_NAME = "Saffo Solution Technology"
-COMPANY_ADDRESS_LINES = (
-    "405, A Wing, 4th Floor",
-    "Technocity TTC Indl Area, Mhape",
-    "Navi Mumbai",
-)
-def _company_contact_lines():
-    from ..company_mailbox import company_mailbox
-
-    email = company_mailbox("EMAIL_FINANCE") or company_mailbox("EMAIL_ACCOUNTS") or ""
-    lines = ["CIN: AAP-6504"]
-    if email:
-        lines.append(f"E-Mail : {email}")
-    return tuple(lines)
-
 
 def document_download_name(row, doc_type) -> str:
     """Browser download name: acknowledgement type + request date + employee id."""
@@ -130,18 +116,8 @@ def _accessory_rows(assignment):
     return rows
 
 
-def _draw_header(c, width, left, right, *, include_contact=True):
-    y = A4[1] - 36
-    c.setFillColorRGB(0.06, 0.16, 0.32)
-    c.setFont("Helvetica-Bold", 15)
-    c.drawCentredString(width / 2, y, COMPANY_NAME)
-    c.setFillColorRGB(0.25, 0.30, 0.36)
-    c.setFont("Helvetica", 9)
-    lines = COMPANY_ADDRESS_LINES + (_company_contact_lines() if include_contact else ())
-    for line in lines:
-        y -= 12
-        c.drawCentredString(width / 2, y, line)
-    y -= 8
+def _draw_header(c, width, left, right, branding, contact):
+    y = min(draw_document_header(c, width, A4[1] - 36, branding, extra_lines=contact), A4[1] - 86)
     c.setStrokeColorRGB(0.06, 0.16, 0.32)
     c.setLineWidth(1.2)
     c.line(left, y, right, y)
@@ -175,7 +151,6 @@ def _draw_signatures(c, *, left, right, y, employee_sig, employee_name, emp_id, 
     y -= 8
     if y < 150:
         c.showPage()
-        install_page_watermark(c, A4)
         y = A4[1] - 72
 
     c.setStrokeColorRGB(0.85, 0.88, 0.92)
@@ -224,6 +199,11 @@ def generate_document(request_id, doc_type, actor=None, *, force=False):
     existing = DailyCheckoutDocument.query.filter_by(request_id=row.id, doc_type=doc_type).first()
     if existing and not force:
         return existing
+    owner = db.session.get(Admin, row.requester_admin_id)
+    if not owner:
+        raise ValueError("Requesting employee not found")
+    tenant_id = tenant_id_for_admin(owner)
+    branding = load_document_branding(tenant_id, include_assets=True)
 
     employee_sig = None
     if existing and existing.signature_id:
@@ -253,13 +233,19 @@ def generate_document(request_id, doc_type, actor=None, *, force=False):
     buf = BytesIO()
     c = canvas.Canvas(buf, pagesize=A4)
     width, height = A4
-    install_page_watermark(c, A4)
+    install_page_watermark(c, A4, branding=branding)
     left = 46
     right = width - 46
     max_w = right - left
 
     is_acceptance = doc_type == DOC_ACCEPTANCE
-    y = _draw_header(c, width, left, right, include_contact=not is_acceptance)
+    contact = ()
+    if not is_acceptance:
+        from ..company_mailbox import company_mailbox
+
+        email = company_mailbox("EMAIL_FINANCE", tenant_id) or company_mailbox("EMAIL_ACCOUNTS", tenant_id)
+        contact = (f"Email: {email}",) if email else ()
+    y = _draw_header(c, width, left, right, branding, contact)
     title = "Loan Asset Acknowledgement" if is_acceptance else "Loan Asset Return Acknowledgement"
     c.setFillColorRGB(0.06, 0.16, 0.32)
     c.setFont("Helvetica-Bold", 14)
@@ -291,7 +277,6 @@ def generate_document(request_id, doc_type, actor=None, *, force=False):
         for line in _wrap(c, text, font, size, max_w):
             if y < 170:
                 c.showPage()
-                install_page_watermark(c, A4)
                 y = height - 56
             c.setFillColorRGB(0.12, 0.16, 0.20)
             c.setFont(font, size)
@@ -311,7 +296,7 @@ def generate_document(request_id, doc_type, actor=None, *, force=False):
         )
         paragraph(
             f"This is to acknowledge that the assets listed below have been issued to you by "
-            f"{COMPANY_NAME} on loan / temporary official use against request {row.request_code}. "
+            f"{branding.company_name} on loan / temporary official use against request {row.request_code}. "
             f"You confirm receipt in good working condition and agree to return the items by {expected}."
         )
         paragraph(
@@ -343,7 +328,6 @@ def generate_document(request_id, doc_type, actor=None, *, force=False):
         nonlocal y
         if y < 150:
             c.showPage()
-            install_page_watermark(c, A4)
             y = height - 56
         c.setFillColorRGB(0.35, 0.40, 0.46)
         c.setFont("Helvetica", 8)
@@ -409,11 +393,11 @@ def generate_document(request_id, doc_type, actor=None, *, force=False):
         28,
         "System-generated acknowledgement. Signature images are frozen with this copy and are not altered by later uploads.",
     )
+    draw_document_footer(c, width, branding)
 
     c.save()
     pdf_bytes = buf.getvalue()
 
-    from ..tenant_context import tenant_id_for_admin
     from ..upload_tenancy import tenant_upload_path
 
     fname = "acceptance.pdf" if is_acceptance else "return_ack.pdf"
@@ -421,7 +405,7 @@ def generate_document(request_id, doc_type, actor=None, *, force=False):
     abs_path, rel = tenant_upload_path(
         _uploads_root(),
         f"daily_checkout/{row.id}/{fname}",
-        tenant_id_for_admin(db.session.get(Admin, row.requester_admin_id)),
+        tenant_id,
     )
     with open(abs_path, "wb") as fh:
         fh.write(pdf_bytes)

@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { useRefreshOnNavigate } from "../../../../hooks/useRefreshOnNavigate";
 import { getAccessToken } from "../../../../utils/authSession";
+import "../Requests/RequestCard.css";
 
 const API = "/api/inventory-purchase";
 
@@ -59,36 +60,46 @@ export const PurchaseRequests = ({ statusFilter = "Pending", onRequestUpdated })
     }
   };
 
-  if (loading) return <p>Loading purchase requests...</p>;
-  if (error) return <p>{error}</p>;
+  if (loading) return <p role="status">Loading purchase requests…</p>;
+  if (error) return <p role="alert">{error}</p>;
   if (!requests.length) return <p>No purchase requests waiting on you.</p>;
 
   return (
     <>
       {requests.map((row) => (
-        <article key={row.id} className="request-card" style={{ padding: 16, marginBottom: 12, border: "1px solid #dce6e4", borderRadius: 12, background: "#fff" }}>
-          <strong>{row.request_no} · {row.title}</strong>
-          <p style={{ margin: "6px 0", color: "#5b6b7c" }}>
-            {row.source_label || "Inventory"} · {row.requested_by_name} · {row.item_name || row.category} · Qty {row.quantity} · {row.status_label}
-          </p>
-          <p>{row.justification}</p>
+        <article key={row.id} className="request-card purchase-request-card">
+          <header className="purchase-request-heading">
+            <div>
+              <span className="purchase-request-number">{row.request_no}</span>
+              <h3>{row.title || "Purchase request"}</h3>
+            </div>
+            {row.status_label && <span className="status-pill status-pending">{row.status_label}</span>}
+          </header>
+          <dl className="purchase-request-meta">
+            <div><dt>Requested by</dt><dd>{row.requested_by_name || "—"}</dd></div>
+            <div><dt>Source</dt><dd>{row.source_label || "Inventory"}</dd></div>
+            <div><dt>Item</dt><dd>{row.item_name || row.category || "—"}</dd></div>
+            <div><dt>Quantity</dt><dd>{row.quantity ?? "—"}</dd></div>
+          </dl>
+          {row.justification && <p className="purchase-request-justification">{row.justification}</p>}
           {row.attachments?.length ? (
-            <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginBottom: 8 }}>
+            <div className="purchase-request-attachments">
               {row.attachments.map((file) => (
                 <a key={file.url || file.name} href={file.url} target="_blank" rel="noreferrer">{file.name}</a>
               ))}
             </div>
           ) : null}
           <textarea
+            className="purchase-request-remark"
+            aria-label="Purchase request remark"
             placeholder="Remark (required to reject)"
             value={remarks[row.id] || ""}
             onChange={(e) => setRemarks((current) => ({ ...current, [row.id]: e.target.value }))}
             rows={2}
-            style={{ width: "100%", marginBottom: 8 }}
           />
-          <div style={{ display: "flex", gap: 8 }}>
-            <button type="button" disabled={actingId === row.id} onClick={() => act(row.id, "approve")}>Confirm need</button>
-            <button type="button" disabled={actingId === row.id} onClick={() => act(row.id, "reject")}>Reject</button>
+          <div className="request-actions">
+            <button type="button" className="btn-approve-small" disabled={actingId === row.id} onClick={() => act(row.id, "approve")}>Confirm need</button>
+            <button type="button" className="btn-reject-small" disabled={actingId === row.id} onClick={() => act(row.id, "reject")}>Reject</button>
           </div>
         </article>
       ))}

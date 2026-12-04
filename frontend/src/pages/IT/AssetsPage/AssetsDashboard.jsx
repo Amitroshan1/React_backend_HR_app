@@ -221,6 +221,7 @@ function syncEmployee(empId, action, payload) {
 // ─── Constants ────────────────────────────────────────────────────────────────
 
 const CATEGORIES = ["ALL", "Hardware", "Accessories", "Consumable"];
+const CATALOG_CATEGORIES = new Set([...CATEGORIES.slice(1), "Software"]);
 
 const CAT_COLOR = {
   Hardware: { bg: "#eff6ff", color: "#3b82f6", border: "#bfdbfe" },
@@ -627,8 +628,15 @@ function buildAvailableData() {
     });
 }
 
+function assignedCategory(category) {
+  return String(category || "").trim().toLowerCase() === "accessory" ? "Accessories" : normCat(category);
+}
+
 function buildAssignedData() {
   const employees = getEmployees() || [];
+  const inventoryById = new Map(
+    (getInventoryFromStorage() || []).map((item) => [String(item.id), item]),
+  );
 
   const resolveEmployee = (assignedTo) => {
     if (!assignedTo) return { empId: "—", empName: "—", empPhoto: "" };
@@ -676,13 +684,18 @@ function buildAssignedData() {
     seen.add(uid);
 
     const { empId, empName, empPhoto } = resolveEmployee(u.assignedTo);
+    const inventoryCategory = inventoryById.get(String(u.inventoryId))?.category?.trim();
+    const catalogCategory = inventoryCategory ? assignedCategory(inventoryCategory) : null;
+    const category = CATALOG_CATEGORIES.has(catalogCategory)
+      ? catalogCategory
+      : assignedCategory(u.category);
     result.push({
       id: u.assetId || u.inventoryId || u.id,
       unitId: u.id,
       name: u.brand
         ? `${u.brand}${u.model ? " " + u.model : ""}`
         : u.assetName || u.name || "—",
-      category: normCat(u.category),
+      category,
       hwType: u.hwType || null,
       empId,
       empName,
@@ -698,7 +711,9 @@ function buildAssignedData() {
     const empName = emp.name || "—";
     const empPhoto = getUserPhotoUrl(emp);
     for (const a of emp.assignedAssets || []) {
-      const category = normCat(a.category);
+      if (a.inventoryAssignmentId == null && !String(a.id).startsWith("invq-")) continue;
+      const item = inventoryById.get(String(a.inventoryId));
+      const category = assignedCategory(item ? item.category : a.category);
       if (category !== "Accessories" && category !== "Consumable") continue;
       const qty = Math.max(1, Number(a.quantity) || 1);
       const baseName = a.name || "—";
@@ -2357,8 +2372,15 @@ export default function AssetsDashboard({ embedded = false }) {
     return sorted;
   }, [data, catFilter, typeFilter, search, sortMode]);
 
-  const filtered = paged ? list.rows : localFiltered;
-  const serverMeta = list.meta;
+  const screenLoading = paged && list.loading;
+  const serverListReady = paged && !list.loading && !listError;
+  const filtered = paged
+    ? serverListReady
+      ? list.rows.filter((row) => catFilter === "ALL" || row.category === catFilter)
+      : []
+    : localFiltered;
+  const serverMeta = serverListReady ? list.meta : null;
+  const tablePlaceholder = screenLoading ? "Loading assets…" : listError ? "Could not load assets" : "No assets found";
 
   const categoryScopedData = useMemo(() => {
     if (catFilter === "ALL") return data;
@@ -2420,7 +2442,7 @@ export default function AssetsDashboard({ embedded = false }) {
     }
   }, [localFiltered, mainFilter, paged]);
   const totalAssetCount = paged ? serverMeta?.totalAssets ?? 0 : localTotalAssetCount;
-  const recordCount = paged ? list.total : filtered.length;
+  const recordCount = serverListReady ? list.total : filtered.length;
 
   const handleMainFilter = useCallback((filter) => {
     setMainFilter(filter);
@@ -2600,7 +2622,7 @@ export default function AssetsDashboard({ embedded = false }) {
               )}
             </div>
             <span className="am-table-count">
-              {recordCount} record{recordCount !== 1 ? "s" : ""}
+              {screenLoading ? "Loading…" : `${recordCount} record${recordCount !== 1 ? "s" : ""}`}
             </span>
           </div>
 
@@ -2622,7 +2644,7 @@ export default function AssetsDashboard({ embedded = false }) {
                   {filtered.length === 0 ? (
                     <tr>
                       <td colSpan={availableColSpan} className="am-empty">
-                        No assets found
+                        {tablePlaceholder}
                       </td>
                     </tr>
                   ) : (
@@ -2725,7 +2747,7 @@ export default function AssetsDashboard({ embedded = false }) {
                   {filtered.length === 0 ? (
                     <tr>
                       <td colSpan={5} className="am-empty">
-                        No assets found
+                        {tablePlaceholder}
                       </td>
                     </tr>
                   ) : (
@@ -2782,7 +2804,7 @@ export default function AssetsDashboard({ embedded = false }) {
               </table>
             )}
           </div>
-          {paged ? (
+          {serverListReady ? (
             <Pager
               page={list.page}
               pages={list.pages}

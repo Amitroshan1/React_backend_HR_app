@@ -41,8 +41,11 @@ def _finance_guard():
         return jsonify({"success": False, "message": "Unauthorized"}), 401
     claims = get_jwt() or {}
     if can_access_finance_panel(claims):
+        from .module_access import is_protected_operation, is_read_request, module_denied, operation_allowed
         from .kyb_gates import finance_path_needs_kyb, kyb_forbidden_response, tenant_kyb_allows_statutory
 
+        if not operation_allowed("finance", protected=not is_read_request() or is_protected_operation()):
+            return module_denied("finance")
         if finance_path_needs_kyb(request.path or "") and not tenant_kyb_allows_statutory():
             return kyb_forbidden_response()
         return None
@@ -487,8 +490,19 @@ def finance_ctc_decide(req_id):
     from .ctc_approval_service import decide
     from .models.ctc_change_request import CTCChangeRequest
     from .Accounts import _apply_approved_change_request
+    from .tenant_context import tenant_column_clause
 
-    req = CTCChangeRequest.query.get(req_id)
+    requests = CTCChangeRequest.query.filter(
+        CTCChangeRequest.id == req_id,
+        tenant_column_clause(CTCChangeRequest.tenant_id),
+    )
+    target = requests.with_entities(CTCChangeRequest.admin_id).first()
+    if target and target.admin_id is not None:
+        # Use the same employee lock as Accounts submission before reading the revision.
+        employee = tenant_admin_query().filter(Admin.id == target.admin_id).with_for_update().first()
+        if not employee:
+            return jsonify({"success": False, "message": "Request not found"}), 404
+    req = requests.with_for_update().first()
     if not req:
         return jsonify({"success": False, "message": "Request not found"}), 404
     data = request.get_json(silent=True) or {}

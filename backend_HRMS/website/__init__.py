@@ -1987,9 +1987,12 @@ def create_app():
     def _ensure_company_settings_table():
         """Per-company leave / TDS / CTC settings documents."""
         try:
-            from .models.company_setting import CompanySetting
+            from .models.company_setting import CompanySetting, DocumentBrandingAsset, EmployeeModuleAccess, EmployeeModuleAccessAudit
 
             CompanySetting.__table__.create(bind=db.engine, checkfirst=True)
+            DocumentBrandingAsset.__table__.create(bind=db.engine, checkfirst=True)
+            EmployeeModuleAccess.__table__.create(bind=db.engine, checkfirst=True)
+            EmployeeModuleAccessAudit.__table__.create(bind=db.engine, checkfirst=True)
         except Exception as e:
             app.logger.warning("company_settings table ensure skipped: %s", e)
 

@@ -1,18 +1,8 @@
 import { useCallback, useEffect, useState } from "react";
+import { formatDateTimeDDMMYYYY } from "../../../utils/dateFormat";
 import { isItamFlagEnabled } from "../../../utils/itamFlags";
 import { fetchUnitTimelineAPI, downloadUnitTimelineExcelAPI } from "../Data";
 import "./AssetHistoryTimeline.css";
-
-function formatWhen(iso) {
-  if (!iso) return "—";
-  try {
-    const d = new Date(iso);
-    if (Number.isNaN(d.getTime())) return String(iso);
-    return d.toLocaleString();
-  } catch {
-    return String(iso);
-  }
-}
 
 /**
  * Asset history timeline panel (P2). Renders nothing useful when flag OFF
@@ -128,7 +118,9 @@ export default function AssetHistoryTimeline({
           <li key={t.id || t.transitionCode} className="itam-hist-item">
             <div className="itam-hist-item-top">
               <span className="itam-hist-action">{t.actionLabel || t.actionCode}</span>
-              <span className="itam-hist-when">{formatWhen(t.occurredAt)}</span>
+              <time className="itam-hist-when" dateTime={t.occurredAt || undefined}>
+                {t.occurredAt ? `${formatDateTimeDDMMYYYY(t.occurredAt, "—", { includeSeconds: true })} IST` : "—"}
+              </time>
             </div>
             <p className="itam-hist-remark">{t.remark || "—"}</p>
             <div className="itam-hist-meta">

@@ -1,11 +1,15 @@
 import React, { useCallback, useState } from 'react';
+import { Link } from 'react-router-dom';
 import { useRefreshOnNavigate } from '../../hooks/useRefreshOnNavigate';
 import { mailboxFieldsForPlan } from './mailboxPlan';
 import './AdminMailboxes.css';
 import { getAccessToken } from "../../utils/authSession";
+import { isCompanyAdmin, isPlatformSuperAdmin, userFromAccessToken } from '../../utils/planFeatures';
 
 export default function AdminMailboxes() {
   const token = () => getAccessToken();
+  const viewer = userFromAccessToken(token());
+  const canManageBranding = isCompanyAdmin(viewer) || isPlatformSuperAdmin(viewer);
   const [form, setForm] = useState(null);
   const [notice, setNotice] = useState({ default_days: 30, by_circle: {} });
   const [circles, setCircles] = useState([]);
@@ -184,6 +188,13 @@ export default function AdminMailboxes() {
             </p>
           </div>
         </header>
+
+        {canManageBranding && (
+          <nav className="mbox-actions" aria-label="Company settings">
+            <Link className="mbox-btn" to="/admin/module-access">Module access</Link>
+            <Link className="mbox-btn" to="/admin/document-branding">Document branding</Link>
+          </nav>
+        )}
 
         <form className="mbox-panel" onSubmit={save}>
           {error && <p className="mbox-alert mbox-alert--error">{error}</p>}

@@ -12,11 +12,18 @@
   - `GET /api/it/software/licenses/<id>/timeline`
   - `POST /api/it/itam/backfill-assignment-history`
 - `GET /api/it/units` attaches `lastRemark` / `lastTransition` / `lastTransitionAt` when flag ON
-- Frontend `AssetHistoryTimeline` (+ CSV export)
+- Frontend `AssetHistoryTimeline` with Excel export
 - Wired:
   - Inventory asset detail → **Details | History** tabs
   - In Repair → **History** action
   - Assigned employee panel → **History** on hardware cards
+
+## Activity timestamps
+
+- The API and CSV expose the original UTC instant with a timezone suffix.
+- Activity Log, asset history, and Excel show Indian Standard Time. Excel stores the date and time as a sortable cell.
+- Calendar-date filters are interpreted in IST, including the full final date. Timestamp filters with an offset are interpreted as instants.
+- Activity Log downloads use the same filters as the screen. Results above 5,000 require a narrower filter.
 
 ## Enable in staging/prod
 

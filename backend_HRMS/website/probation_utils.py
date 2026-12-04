@@ -122,22 +122,26 @@ def infer_status_from_row(row):
     """Backfill status for legacy rows that predate the status column."""
     if not row:
         return None
-    status = (getattr(row, "status", None) or "").strip()
-    if status:
-        return status
+    status = (getattr(row, "status", None) or "").strip().lower()
     if getattr(row, "hr_decision", None):
-        decision = (row.hr_decision or "").strip()
+        decision = (row.hr_decision or "").strip().lower()
         if decision == HR_DECISION_CONFIRMED:
             return STATUS_HR_CONFIRMED
         if decision == HR_DECISION_EXTENDED:
             return STATUS_HR_EXTENDED
         if decision == HR_DECISION_FAILED:
             return STATUS_HR_FAILED
-    if getattr(row, "reviewed_at", None):
+    if status == STATUS_PENDING_ADMIN or status in TERMINAL_STATUSES:
+        return status
+    if status == STATUS_MANAGER_SUBMITTED or getattr(row, "reviewed_at", None):
         return STATUS_MANAGER_SUBMITTED
     if getattr(row, "reminder_sent_at", None):
         return STATUS_REMINDER_SENT
-    return None
+    return status or None
+
+
+def is_pending_manager_review(row, status):
+    return not row.reviewed_at and status in (None, "pending", STATUS_REMINDER_SENT)
 
 
 def _has_pending_hr_decision(admin):
@@ -202,7 +206,9 @@ def is_probation_review_row_active(row, admin, run_date=None):
     if not end:
         return False
 
-    if status in (STATUS_MANAGER_SUBMITTED, STATUS_PENDING_ADMIN) and row.reviewed_at and not row.hr_decision:
+    if status == STATUS_PENDING_ADMIN:
+        return True
+    if status == STATUS_MANAGER_SUBMITTED and row.reviewed_at and not row.hr_decision:
         return end + timedelta(days=HR_DECISION_GRACE_DAYS) >= run_date
 
     reminder_start = end - timedelta(days=REMINDER_DAYS_BEFORE)

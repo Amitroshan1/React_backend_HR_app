@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import Any, Optional
 
 from .. import db
-from ..datetime_utils import utc_now
+from ..datetime_utils import isoformat_api, utc_now
 from ..models.it_models import ITAssetTransition
 from .actions import ACTION_LABELS, TransitionAction, is_valid_action
 from .flags import is_itam_flag_enabled
@@ -302,6 +302,6 @@ def serialize_transition(row: ITAssetTransition) -> dict[str, Any]:
         "deviceLocation": (related.get("device_location") or "").strip() or None,
         "related": row.related_json,
         "attachments": row.attachments_json or [],
-        "occurredAt": row.occurred_at.isoformat() if row.occurred_at else None,
+        "occurredAt": isoformat_api(row.occurred_at),
         "createdAt": row.created_at.isoformat() if row.created_at else None,
     }

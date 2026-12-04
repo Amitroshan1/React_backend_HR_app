@@ -37,14 +37,14 @@ export function parseApiUtcMs(value) {
   return new Date(normalizeApiDateTimeString(raw)).getTime();
 }
 
-function getISTParts(date, includeTime) {
+function getISTParts(date, includeTime, includeSeconds = false) {
   const formatter = new Intl.DateTimeFormat('en-GB', {
     timeZone: IST_TIMEZONE,
     day: '2-digit',
     month: '2-digit',
     year: 'numeric',
     ...(includeTime
-      ? { hour: 'numeric', minute: '2-digit', hour12: true }
+      ? { hour: 'numeric', minute: '2-digit', hour12: true, ...(includeSeconds ? { second: '2-digit' } : {}) }
       : {}),
   });
   return formatter.formatToParts(date);
@@ -62,12 +62,13 @@ function formatISTDateFromInstant(date) {
   return `${day}/${month}/${year}`;
 }
 
-function formatISTTimeFromInstant(date) {
-  const parts = getISTParts(date, true);
+function formatISTTimeFromInstant(date, includeSeconds) {
+  const parts = getISTParts(date, true, includeSeconds);
   const hour = partValue(parts, 'hour');
   const minute = partValue(parts, 'minute');
   const dayPeriod = partValue(parts, 'dayPeriod').toLowerCase();
-  return `${hour}:${minute} ${dayPeriod}`;
+  const second = partValue(parts, 'second');
+  return `${hour}:${minute}${second ? `:${second}` : ''} ${dayPeriod}`;
 }
 
 /**
@@ -133,7 +134,7 @@ export function formatDateDDMMYYYY(value, fallback = DATE_DISPLAY_FALLBACK) {
 }
 
 /** Date + time: DD/MM/YYYY, h:mm am/pm in IST. */
-export function formatDateTimeDDMMYYYY(value, fallback = DATE_DISPLAY_FALLBACK) {
+export function formatDateTimeDDMMYYYY(value, fallback = DATE_DISPLAY_FALLBACK, { includeSeconds = false } = {}) {
   if (value == null || value === '') return fallback;
 
   const raw = String(value).trim();
@@ -146,7 +147,7 @@ export function formatDateTimeDDMMYYYY(value, fallback = DATE_DISPLAY_FALLBACK) 
     return formatDateDDMMYYYY(value, fallback);
   }
 
-  return `${formatISTDateFromInstant(d)}, ${formatISTTimeFromInstant(d)}`;
+  return `${formatISTDateFromInstant(d)}, ${formatISTTimeFromInstant(d, includeSeconds)}`;
 }
 
 /** Month + year label for payroll (e.g. June 2026). */

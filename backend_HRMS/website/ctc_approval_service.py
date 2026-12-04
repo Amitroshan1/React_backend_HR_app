@@ -151,7 +151,7 @@ def submit_employee_ctc(*, actor, admin_id, payload, note, effective_from):
     old_ctc = None
     if live:
         old_ctc = live.annual_ctc_computed or live.annual_ctc
-    new_ctc = payload.get("annual_ctc") or payload.get("annual_ctc_computed")
+    new_ctc = payload.get("annual_ctc_computed") or payload.get("annual_ctc")
     pct = increment_pct(old_ctc, new_ctc)
     payload = {
         **payload,
@@ -308,6 +308,8 @@ def decide(row: CTCChangeRequest, *, actor, action: str, reason: str | None, ste
     if row.status == "pending_finance":
         if not actor_is_finance(actor):
             raise ValueError("Finance approval required")
+        if row.submitted_by_admin_id == actor.id and not can_self_approve(actor):
+            raise ValueError("Another authorised approver must approve a CTC revision you submitted.")
         row.status = "approved"
         row.decided_by_admin_id = actor.id
         row.decided_at = utc_now()

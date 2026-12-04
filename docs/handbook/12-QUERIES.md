@@ -78,14 +78,14 @@ Canonical raise departments (`QUERY_DEPARTMENT_CANONICAL`):
 `is_allowed_query_department` / `filter_query_departments` / `canonical_query_department` in `plan_features.py`.  
 Invalid or plan-forbidden dept → **400** or plan forbidden response.
 
-**Inventory** staff use the **IT** inbox; Inventory is **not** a raise target.
+IT staff and users with an explicit IT module grant can view the IT inbox. Legacy Inventory and Engineering ticket labels are included in that inbox.
 
 ### 4.2 Create
 
 `POST /queries` (multipart or JSON):
 
-- Requires `title`, `query_text`, ≥1 department  
-- Multi-dept → one row per canonical dept; shared saved filenames in each row’s `photo`  
+- Requires `title`, `query_text`, and exactly one department.
+- Creates one ticket in the selected department's inbox.
 - Files: max **2MB** each (`MAX_FILE_SIZE_BYTES`); UUID-prefixed `secure_filename` under upload dir  
 - Status starts `New`  
 - `notify_query_event(..., "created")` + in-app notifs to `_department_recipients`
@@ -95,7 +95,7 @@ Invalid or plan-forbidden dept → **400** or plan forbidden response.
 | Action | Rule |
 |--------|------|
 | Reply | `_can_access_query`; if status `New` → set `Open`; notify owner (dept reply) or dept staff (employee reply) |
-| Close | Owner **or** `_department_staff_can_close` (hr/accounts/engineering/it/inventory/admin aliases); already Closed → no-op/error path; emails via `notify_query_event("closed")` / `send_query_closed_email` |
+| Close | Owner or staff with Manage access to the selected department. An already closed ticket returns success without sending another email. |
 
 ### 4.4 Inbox listing
 
@@ -116,14 +116,14 @@ A query belongs to its **owner's company** (`Query.admin_id` → `Admin.tenant_i
 - Details, reply, close, mark-read and attachment download for another company's query → **404** (checked before the 403 department rules).
 - `_can_access_query` also rejects department staff of another company.
 
-### 4.5 Email quirks
+### 4.5 Email routing
 
 | Event | Routing (as implemented) |
 |-------|--------------------------|
-| Created | HR → `ZEPTO_CC_HR`; otherwise → `ZEPTO_CC_ACCOUNT` (**IT created mail also uses Accounts CC today**, not `ZEPTO_CC_IT`) |
-| Closed | `get_department_email` → `EMAIL_HR` / `EMAIL_ACCOUNTS` / `EMAIL_IT` / `EMAIL_ADMIN` |
-| Company | All these keys resolve per company via `company_mailbox(key)`: `tenants.mailbox_*`, else `.env` for tenant 1 only (module **17** §4.7) |
-| Replied | `notify_query_event(action="replied")` exists in docs/signature but is **not called** from reply path |
+| Created | Selected department mailbox receives the query. The employee's first active assigned manager receives a separate notice with the ticket number and department. |
+| Closed | Selected department mailbox and ticket owner each receive the closure notice. |
+| Company | `EMAIL_HR`, `EMAIL_ACCOUNTS`, and `EMAIL_IT` resolve against the employee's company mailbox settings. The default company can use its environment config. |
+| Replied | In-app notification to the owner or selected department staff. |
 
 ---
 
@@ -135,7 +135,7 @@ Prefix: **`/api/query`**. All ticketing routes: **`@jwt_required()`**.
 
 | Method | Path | Handler | Notes |
 |--------|------|---------|-------|
-| POST | `/queries` | `create_query_api` | Multipart `files` + departments |
+| POST | `/queries` | `create_query_api` | `department` plus optional multipart `files` |
 | GET | `/queries/my` | `my_queries` | Owner list |
 | GET | `/queries` | `department_queries` | Inbox |
 | GET | `/queries/it-inbox` | `it_department_queries` | IT only |
@@ -175,9 +175,9 @@ Frontend: `UpdateManager.jsx` with `API_BASE = '/api/query'`. Deep behavior → 
 
 ```text
 Queries.jsx form
-  → POST /api/query/queries (title, depts, text, files)
-  → Query row(s) status=New
-  → email + in-app to department recipients
+  → POST /api/query/queries (title, department, text, files)
+  → one Query row with status=New
+  → email and in-app notifications for the department, separate manager email
 ```
 
 ### 6.2 Employee chat
@@ -229,8 +229,7 @@ Keep frontend `QUERY_DEPARTMENT_CANONICAL` aligned with `plan_features.QUERY_DEP
 | Key / asset | Role |
 |-------------|------|
 | `CUSTOMER_PLAN` → plan features | `query_hr_and_accounts`, `query_all_departments` |
-| `ZEPTO_CC_HR`, `ZEPTO_CC_ACCOUNT`, `ZEPTO_CC_IT` | Create/close mail (IT CC underused on create) |
-| `EMAIL_HR`, `EMAIL_ACCOUNTS`, `EMAIL_IT`, `EMAIL_ADMIN` | Close routing via `get_department_email` |
+| `EMAIL_HR`, `EMAIL_ACCOUNTS`, `EMAIL_IT` | Create and close routing via `get_department_email` |
 | Upload dir | Hardcoded `…/uploads` base (not generic `UPLOADS_ROOT`): new files `tenants/{id}/queries/`, legacy `queries/` |
 | `MAX_FILE_SIZE_BYTES` | 2MB per file in `query.py` |
 
@@ -242,7 +241,7 @@ Keep frontend `QUERY_DEPARTMENT_CANONICAL` aligned with `plan_features.QUERY_DEP
 2. Change raise targets in **both** `plan_features.py` and `Queries.jsx` / helpers.  
 3. If adding reopen: new endpoint + clear Closed UI locks; today Closed is terminal.  
 4. Prefer server-side reject of replies when Closed for parity with UI.  
-5. Fix IT create email to use `ZEPTO_CC_IT` / `EMAIL_IT` if product expects it.  
+5. Resolve the chosen department's mailbox within the ticket owner's company.
 6. Do not confuse manager `/api/query/api/managers/*` with ticketing.  
 7. Attachments = **`photo` JSON + disk** — migrating to a child table needs download + create paths updated together.  
 8. Tests: `tests/test_query_department_scope.py` for plan/dept scope.

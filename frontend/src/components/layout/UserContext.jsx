@@ -162,6 +162,43 @@ export const UserProvider = ({ children }) => {
         fetchCoreUserData({ force: true });
     }, [fetchCoreUserData]);
 
+    const employeeId = userData.user?.id;
+    useEffect(() => {
+        if (!employeeId) return undefined;
+        let controller;
+        const refreshAccess = async () => {
+            const token = getAccessToken();
+            if (!token || document.visibilityState === 'hidden' || controller) return;
+            controller = new AbortController();
+            try {
+                const response = await fetch(`${API_BASE_URL}/employee/module-access`, {
+                    headers: { Authorization: `Bearer ${token}` }, signal: controller.signal,
+                });
+                if (!response.ok) return;
+                const { module_access } = await response.json();
+                if (!module_access || getAccessToken() !== token) return;
+                setUserData((current) => {
+                    if (current.user?.id !== employeeId ||
+                        Object.entries(module_access).every(([key, value]) => current.user.module_access?.[key] === value)) return current;
+                    return { ...current, user: { ...current.user, module_access } };
+                });
+            } catch {
+                // Module APIs check current permissions independently of this menu refresh.
+            } finally {
+                controller = undefined;
+            }
+        };
+        const timer = window.setInterval(refreshAccess, 30_000);
+        window.addEventListener('focus', refreshAccess);
+        document.addEventListener('visibilitychange', refreshAccess);
+        return () => {
+            window.clearInterval(timer);
+            window.removeEventListener('focus', refreshAccess);
+            document.removeEventListener('visibilitychange', refreshAccess);
+            controller?.abort();
+        };
+    }, [employeeId]);
+
     const value = useMemo(() => ({
         userData,
         loadingUser,

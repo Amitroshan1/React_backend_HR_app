@@ -34,6 +34,7 @@ from ..email import (
 from ..probation_utils import (
     STATUS_HR_CONFIRMED,
     STATUS_MANAGER_SUBMITTED,
+    STATUS_PENDING_ADMIN,
     STATUS_REMINDER_SENT,
     TERMINAL_STATUSES,
     REMINDER_DAYS_BEFORE,
@@ -160,7 +161,7 @@ def _cleanup_stale_probation_reviews(admin, current_end):
         status = infer_status_from_row(row)
         if status in TERMINAL_STATUSES:
             continue
-        if status == STATUS_MANAGER_SUBMITTED and row.reviewed_at:
+        if status in (STATUS_MANAGER_SUBMITTED, STATUS_PENDING_ADMIN):
             continue
         db.session.delete(row)
         removed += 1
@@ -175,7 +176,7 @@ def _prune_legacy_probation_reviews(run_date, summary, tenant_id=None):
     ).all()
     for row in rows:
         status = infer_status_from_row(row)
-        if status in TERMINAL_STATUSES or status == STATUS_MANAGER_SUBMITTED:
+        if status in TERMINAL_STATUSES or status in (STATUS_MANAGER_SUBMITTED, STATUS_PENDING_ADMIN):
             continue
         end = row.probation_end_date
         if not end or end + timedelta(days=OVERDUE_GRACE_DAYS) >= run_date:
@@ -217,7 +218,7 @@ def _ensure_probation_review_cycle(admin, run_date, summary, send_notifications=
     status = infer_status_from_row(row)
     if status in TERMINAL_STATUSES:
         return row
-    if row.reviewed_at and status == STATUS_MANAGER_SUBMITTED:
+    if status in (STATUS_MANAGER_SUBMITTED, STATUS_PENDING_ADMIN):
         return row
 
     if not row.reminder_sent_at:
@@ -288,7 +289,9 @@ def _process_initial_reminders(run_date, summary, tenant_id=None):
         if not is_probation_review_eligible(admin, run_date):
             continue
         existing = _get_or_create_review(admin, end)
-        if existing.reminder_sent_at:
+        if existing.reminder_sent_at or infer_status_from_row(existing) in (
+            *TERMINAL_STATUSES, STATUS_MANAGER_SUBMITTED, STATUS_PENDING_ADMIN,
+        ):
             summary["skipped_already_sent"] += 1
             continue
         manager_emails = _manager_emails_for_admin(admin)

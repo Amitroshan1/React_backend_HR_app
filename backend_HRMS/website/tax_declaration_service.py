@@ -585,20 +585,31 @@ def _is_org_admin_viewer(admin) -> bool:
 
 
 def _is_accounts_actor(admin) -> bool:
+    from .module_access import native_action_allowed
+
     emp = _emp_norm(admin)
-    return emp in ("account", "accounts", "accountant") or _is_org_admin_viewer(admin)
+    return (emp in ("account", "accounts", "accountant") and native_action_allowed("account")) or _is_org_admin_viewer(admin)
 
 
 def _is_finance_actor(admin) -> bool:
     from .plan_features import is_finance_department
+    from .module_access import native_action_allowed
 
-    return is_finance_department(_emp_norm(admin)) or _is_org_admin_viewer(admin)
+    return (is_finance_department(_emp_norm(admin)) and native_action_allowed("finance")) or _is_org_admin_viewer(admin)
 
 
 def _accounts_reviewer(admin) -> bool:
     """View tax review queues: Accounts, Finance, HR, org Admin."""
+    from flask import has_request_context
+    from .module_access import is_read_request, native_action_allowed, operation_allowed, override_mode
+
     emp = _emp_norm(admin)
-    if emp in ("hr", "human resource", "human resources", "admin"):
+    if emp == "admin" or (emp in ("hr", "human resource", "human resources") and native_action_allowed("hr")):
+        return True
+    if has_request_context() and is_read_request() and any(
+        override_mode(module) in {"view", "manage"} and operation_allowed(module)
+        for module in ("account", "finance", "hr")
+    ):
         return True
     return _is_accounts_actor(admin) or _is_finance_actor(admin)
 

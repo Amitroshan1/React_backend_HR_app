@@ -66,6 +66,9 @@ export function RequirePanel({ panel, children, fallback = "/dashboard" }) {
   if (check(user)) {
     return children;
   }
+  if (user.module_access?.[panel] === false) {
+    return <Navigate to={fallback} replace />;
+  }
 
   // Homepage timed out after F5: keep the panel if JWT role still matches.
   const roleOk = {

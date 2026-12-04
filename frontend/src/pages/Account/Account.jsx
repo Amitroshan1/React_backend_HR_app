@@ -1766,6 +1766,7 @@ export const Account = ()  => {
               ptax_state: ctcPtaxState,
               epf_mode: ctcEpfMode,
               epf_pct: ctcEpfPct,
+              effective_from: ctcEffectiveFrom,
               month: ctcMonth,
               ...advancedPayload,
             }
@@ -1784,6 +1785,7 @@ export const Account = ()  => {
               ptax_state: ctcPtaxState,
               epf_mode: ctcEpfMode,
               epf_pct: ctcEpfPct,
+              effective_from: ctcEffectiveFrom,
               month: ctcMonth,
               ...advancedPayload,
             };
@@ -1851,6 +1853,7 @@ export const Account = ()  => {
     ctcHraPct,
     ctcEpfMode,
     ctcEpfPct,
+    ctcEffectiveFrom,
     ctcMonth,
   ]);
 
@@ -3316,6 +3319,14 @@ export const Account = ()  => {
       alert('Please login again.');
       return;
     }
+    if (!ctcEffectiveFrom) {
+      setCtcError('Enter the effective date for this CTC revision.');
+      return;
+    }
+    if (ctcBasicWage(ctcForm) <= 0 || (Number(ctcAnnual) > 0 && ctcWantsReverseRef.current)) {
+      setCtcError(ctcCalcError || 'Complete the salary calculation before submitting to Finance.');
+      return;
+    }
 
     try {
       setCtcSaving(true);
@@ -3476,7 +3487,9 @@ export const Account = ()  => {
   };
 
   const ctcHistoryMetric = (value) =>
-    Number(value || 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+    value == null || value === '' || !Number.isFinite(Number(value))
+      ? '—'
+      : Number(value).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 
   const renderMainView = () => (
     <div className="fade-in">
@@ -5383,7 +5396,7 @@ export const Account = ()  => {
                 type="button"
                 className="ctc-primary-btn"
                 onClick={handleSaveCtcBreakup}
-                disabled={ctcSaving || !selectedEmployee?.adminId}
+                disabled={ctcSaving || ctcLoading || !selectedEmployee?.adminId}
               >
                 {ctcSaving ? 'Submitting…' : ctcPendingRequest ? 'Resubmit to Finance' : 'Submit for Finance'}
               </button>
@@ -5430,16 +5443,23 @@ export const Account = ()  => {
                 <div className="ctc-history-list">
                   {ctcHistory.map((item, index) => {
                     const row = ctcHistorySnapshot(item);
+                    const hasSalary = Number(row.gross_salary) > 0 &&
+                      ctcBasicWage(row) > 0;
                     const metrics = [
                       { label: 'Basic', value: row.basic_salary },
                       { label: 'DA', value: row.dearness_allowance },
                       { label: 'HRA', value: row.hra },
-                      { label: 'Allowances', value: row.other_allowance },
+                      { label: 'Total allowances', value: row.other_allowance },
+                      { label: 'Special allowance', value: row.special_allowance },
+                      { label: 'Conveyance', value: row.conveyance_allowance },
+                      { label: 'Medical allowance', value: row.medical_allowance },
+                      { label: 'LTA', value: row.lta_allowance },
                       { label: 'Gross', value: row.gross_salary },
                       { label: 'EPF', value: row.epf },
                       { label: 'P.Tax', value: row.ptax },
                       { label: 'ESIC', value: row.esic },
                       { label: 'Net', value: row.net_salary, highlight: true },
+                      { label: 'Total CTC (annual)', value: hasSalary ? resolveTotalCtcAnnual(row) : null, highlight: true },
                     ];
                     return (
                       <article
@@ -5449,7 +5469,7 @@ export const Account = ()  => {
                         <header className="ctc-history-entry__head">
                           <div>
                             <span className="ctc-history-entry__badge">
-                              {index === 0 ? 'Latest' : `Revision ${ctcHistory.length - index}`}
+                              {item.is_latest_published ? 'Latest published' : `Revision ${ctcHistory.length - index}`}
                             </span>
                             <strong className="ctc-history-entry__date">
                               Effective {row.effective_from || '—'}
@@ -5462,6 +5482,7 @@ export const Account = ()  => {
                         {row.note && (
                           <p className="ctc-history-entry__note">{row.note}</p>
                         )}
+                        {!hasSalary && <p className="ctc-history-entry__note">Complete salary amounts are unavailable for this revision.</p>}
                         <div className="ctc-history-entry__metrics">
                           {metrics.map((m) => (
                             <div
@@ -5469,7 +5490,7 @@ export const Account = ()  => {
                               className={`ctc-history-metric${m.highlight ? ' ctc-history-metric--net' : ''}`}
                             >
                               <span className="ctc-history-metric__label">{m.label}</span>
-                              <span className="ctc-history-metric__value">{ctcHistoryMetric(m.value)}</span>
+                              <span className="ctc-history-metric__value">{ctcHistoryMetric(!hasSalary && m.value === 0 ? null : m.value)}</span>
                             </div>
                           ))}
                         </div>

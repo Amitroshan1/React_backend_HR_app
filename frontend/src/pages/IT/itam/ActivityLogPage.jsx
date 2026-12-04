@@ -1,13 +1,20 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useNavigate } from "react-router-dom";
+import { formatDateTimeDDMMYYYY, IST_TIMEZONE } from "../../../utils/dateFormat";
 import { downloadActivityLogExcelAPI, fetchActivityLogAPI } from "../Data";
 import { ACTION_LABELS, activityActionsForScope } from "./contracts";
 import { INV_CATEGORIES } from "../inventoryCategories";
 import "./ActivityLogPage.css";
 
 function currentMonthValue() {
-  const d = new Date();
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
+  const parts = new Intl.DateTimeFormat("en-GB", {
+    timeZone: IST_TIMEZONE,
+    year: "numeric",
+    month: "2-digit",
+  }).formatToParts(new Date());
+  const year = parts.find(({ type }) => type === "year").value;
+  const month = parts.find(({ type }) => type === "month").value;
+  return `${year}-${month}`;
 }
 
 function monthRange(ym) {
@@ -18,17 +25,6 @@ function monthRange(ym) {
     from: `${ym}-01`,
     to: `${ym}-${String(last).padStart(2, "0")}`,
   };
-}
-
-function formatWhen(iso) {
-  if (!iso) return "—";
-  try {
-    const d = new Date(iso);
-    if (Number.isNaN(d.getTime())) return String(iso);
-    return d.toLocaleString();
-  } catch {
-    return String(iso);
-  }
 }
 
 function isMobileTabletType(hwType) {
@@ -98,7 +94,8 @@ export default function ActivityLogPage({ defaultScope = "inventory", embedded =
   const [page, setPage] = useState(1);
   const [rows, setRows] = useState([]);
   const [pagination, setPagination] = useState({ page: 1, limit: 50, total: 0, totalPages: 1 });
-  const [loading, setLoading] = useState(false);
+  const [loading, setLoading] = useState(true);
+  const [refresh, setRefresh] = useState(0);
   const [error, setError] = useState("");
   const [exporting, setExporting] = useState(false);
 
@@ -125,31 +122,36 @@ export default function ActivityLogPage({ defaultScope = "inventory", embedded =
       from: range.from,
       to: range.to,
       inventoryCategory:
-        !isParcel && (isInventory || scope === "inventory") ? category : "",
+        scope === "inventory" || scope === "all" ? category : "",
       page,
       limit: 50,
     }),
-    [scope, action, qApplied, range.from, range.to, category, page, isInventory, isParcel],
+    [scope, action, qApplied, range.from, range.to, category, page],
   );
 
-  const load = useCallback(async () => {
-    setLoading(true);
-    setError("");
-    try {
-      const data = await fetchActivityLogAPI(filters);
-      setRows(Array.isArray(data?.transitions) ? data.transitions : []);
-      setPagination(data?.pagination || { page: 1, limit: 50, total: 0, totalPages: 1 });
-    } catch (err) {
-      setError(err?.message || "Could not load activity log");
-      setRows([]);
-    } finally {
-      setLoading(false);
-    }
-  }, [filters]);
-
   useEffect(() => {
-    load();
-  }, [load]);
+    const controller = new AbortController();
+    const { signal } = controller;
+    async function load() {
+      setLoading(true);
+      setError("");
+      try {
+        const data = await fetchActivityLogAPI({ ...filters, signal });
+        if (signal.aborted) return;
+        setRows(Array.isArray(data?.transitions) ? data.transitions : []);
+        setPagination(data?.pagination || { page: 1, limit: 50, total: 0, totalPages: 1 });
+      } catch (err) {
+        if (signal.aborted) return;
+        setError(err?.message || "Could not load activity log");
+        setRows([]);
+        setPagination({ page: 1, limit: 50, total: 0, totalPages: 1 });
+      } finally {
+        if (!signal.aborted) setLoading(false);
+      }
+    }
+    void load();
+    return () => controller.abort();
+  }, [filters, refresh]);
 
   const onExport = async () => {
     setExporting(true);
@@ -312,7 +314,7 @@ export default function ActivityLogPage({ defaultScope = "inventory", embedded =
               Search
             </button>
           </div>
-          <button type="button" className="alog-btn alog-btn--ghost" onClick={load} disabled={loading}>
+          <button type="button" className="alog-btn alog-btn--ghost" onClick={() => setRefresh((value) => value + 1)} disabled={loading}>
             Refresh
           </button>
           <button type="button" className="alog-btn" onClick={onExport} disabled={exporting}>
@@ -326,7 +328,7 @@ export default function ActivityLogPage({ defaultScope = "inventory", embedded =
           <table className="alog-table">
             <thead>
               <tr>
-                <th>When</th>
+                <th>When (IST)</th>
                 <th>Action</th>
                 <th>Asset</th>
                 <th>Device details</th>
@@ -337,10 +339,10 @@ export default function ActivityLogPage({ defaultScope = "inventory", embedded =
               </tr>
             </thead>
             <tbody>
-              {!loading && rows.length === 0 ? (
+              {loading || rows.length === 0 ? (
                 <tr>
                   <td colSpan={8} className="alog-empty it-m-empty">
-                    {emptyHint}
+                    {loading ? "Loading events…" : emptyHint}
                   </td>
                 </tr>
               ) : (
@@ -348,7 +350,11 @@ export default function ActivityLogPage({ defaultScope = "inventory", embedded =
                   const details = deviceDetailLines(row);
                   return (
                   <tr key={row.id || row.transitionCode}>
-                    <td data-label="When">{formatWhen(row.occurredAt)}</td>
+                    <td data-label="When (IST)">
+                      <time dateTime={row.occurredAt || undefined}>
+                        {formatDateTimeDDMMYYYY(row.occurredAt, "—", { includeSeconds: true })}
+                      </time>
+                    </td>
                     <td data-label="Action">
                       <span className="alog-action">{row.actionLabel || row.actionCode}</span>
                     </td>

@@ -6,7 +6,7 @@ Scopes: manager | hr | accounts | it | inventory
 import os
 from datetime import datetime
 
-from flask import current_app
+from flask import current_app, request
 from .datetime_utils import isoformat_api
 from sqlalchemy.orm import joinedload
 from werkzeug.utils import secure_filename
@@ -60,11 +60,15 @@ def _resignation_terminal_invalidates_pending_noc(res_status):
 
 
 def _effective_noc_row_status(noc_row, resignation):
-    raw = (noc_row.status or "").strip() or "Pending"
-    rs = (getattr(resignation, "status", None) or "").strip().lower() if resignation else ""
-    if raw.lower() == "pending" and _resignation_terminal_invalidates_pending_noc(rs):
+    status = (noc_row.status or "").strip() or "Pending"
+    normalized = status.lower()
+    if normalized == "pending" and _resignation_terminal_invalidates_pending_noc(
+        getattr(resignation, "status", None)
+    ):
         return "Rejected"
-    return raw
+    if normalized in ("pending", "uploaded", "rejected"):
+        return normalized.capitalize()
+    return status
 
 
 def reject_pending_noc_rows_for_resignation(resignation_id):
@@ -103,6 +107,16 @@ def serialize_noc_row(row):
     emp = row.employee
     res = row.resignation
     dk = (row.department_key or "").strip().upper()
+    module = {"hr": "hr", "accounts": "account", "it": "it", "inventory": "inventory"}.get(scope)
+    if module:
+        from .module_access import operation_allowed, override_mode
+        from .plan_features import can_access_accounts_panel, can_access_hr_operations, can_access_inventory_panel, can_access_it_panel
+
+        mode = override_mode(module)
+        if mode is not None:
+            checks = {"hr": can_access_hr_operations, "account": can_access_accounts_panel,
+                      "it": can_access_it_panel, "inventory": can_access_inventory_panel}
+            return dk == scope.upper() and checks[module]() and operation_allowed(module, protected=not listing and request.method == "GET")
     fn = None
     if row.file_path:
         fn = os.path.basename(row.file_path)
@@ -127,8 +141,8 @@ def serialize_noc_row(row):
     }
 
 
-def _can_access_row(scope, approver, row):
-    """scope: manager | hr | accounts | it"""
+def _can_access_row(scope, approver, row, *, listing=False):
+    """Apply the same tenant restriction to queue visibility and document actions."""
     if not approver or not row:
         return False
     emp = row.employee
@@ -156,8 +170,14 @@ def _can_access_row(scope, approver, row):
     if scope == "it":
         if dk != "IT":
             return False
-        et = " ".join(_norm(approver.emp_type or "").split())
-        return et in ("it", "it department", "information technology")
+        from .plan_features import is_it_department, is_org_admin
+
+        if is_it_department(" ".join((approver.emp_type or "").split())):
+            return True
+        return listing and is_org_admin({
+            "emp_type": approver.emp_type,
+            "tenant_id": tenant_id_for_admin(approver),
+        })
     if scope == "inventory":
         if dk != "INVENTORY":
             return False
@@ -190,26 +210,40 @@ def _status_matches_filter(row, sl):
     return True
 
 
-def list_noc_requests(scope, approver, status_raw):
-    status_raw = (status_raw or "All").strip()
-    sl = status_raw.lower()
-
+def _visible_noc_rows(scope, approver, status_raw):
+    if not approver or scope.upper() not in NOC_DEPT_LABELS:
+        return []
+    status_filter = _norm(status_raw) or "all"
     rows = (
         NocDepartmentRequest.query.options(
             joinedload(NocDepartmentRequest.employee),
             joinedload(NocDepartmentRequest.resignation),
         )
-        .filter(NocDepartmentRequest.admin_id.in_(tenant_admin_ids(tenant_id_for_admin(approver))))
+        .filter(
+            NocDepartmentRequest.admin_id.in_(tenant_admin_ids(tenant_id_for_admin(approver))),
+            db.func.upper(db.func.trim(NocDepartmentRequest.department_key)) == scope.upper(),
+        )
         .order_by(NocDepartmentRequest.requested_at.desc(), NocDepartmentRequest.id.desc())
         .all()
     )
+    return [
+        row for row in rows
+        if _can_access_row(scope, approver, row, listing=True)
+        and _status_matches_filter(row, status_filter)
+    ]
+
+
+def count_noc_requests(scope, approver, status_raw):
+    return len(_visible_noc_rows(scope, approver, status_raw))
+
+
+def list_noc_requests(scope, approver, status_raw):
     items = []
-    for row in rows:
-        if not _can_access_row(scope, approver, row):
-            continue
-        if not _status_matches_filter(row, sl):
-            continue
-        items.append(serialize_noc_row(row))
+    for row in _visible_noc_rows(scope, approver, status_raw):
+        item = serialize_noc_row(row)
+        if scope == "it":
+            item["can_manage_document"] = _can_access_row(scope, approver, row)
+        items.append(item)
     return items
 
 
@@ -235,7 +269,7 @@ def upload_noc_document(scope, approver, req_id, file_storage):
             "message": "Upload not allowed: resignation was withdrawn or rejected.",
             "http": 409,
         }
-    if (row.status or "").strip() != "Pending":
+    if _effective_noc_row_status(row, res) != "Pending":
         return {"success": False, "message": "Upload not allowed for this status", "http": 409}
     if not file_storage or not file_storage.filename:
         return {"success": False, "message": "No file provided", "http": 400}

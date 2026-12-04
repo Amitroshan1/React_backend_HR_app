@@ -7,7 +7,7 @@ from io import BytesIO
 from reportlab.lib.pagesizes import A4
 from reportlab.pdfgen import canvas
 
-from .pdf_watermark import install_page_watermark
+from .pdf_watermark import install_employee_watermark
 
 from . import tds_settings as tds_cfg
 from .datetime_utils import isoformat_api, utc_now
@@ -76,7 +76,7 @@ def generate_confirmation_letter_pdf(admin_id: int) -> BytesIO:
     buffer = BytesIO()
     c = canvas.Canvas(buffer, pagesize=A4)
     width, height = A4
-    install_page_watermark(c, A4)
+    install_employee_watermark(c, admin_id, A4)
     left = 48
     right = width - 48
     y = height - 56

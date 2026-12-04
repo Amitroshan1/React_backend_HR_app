@@ -976,6 +976,19 @@ def _homepage_profile_gaps(admin, employee, leave_balance, managers):
     return gaps
 
 
+@auth.route('/employee/module-access', methods=['GET'])
+@jwt_required()
+def employee_effective_module_access():
+    from .module_access import effective_panels
+
+    admin = current_admin()
+    if not admin:
+        return jsonify(success=False, message="Unauthorized"), 401
+    response = jsonify(success=True, module_access=effective_panels(admin))
+    response.headers["Cache-Control"] = "private, no-store"
+    return response
+
+
 @auth.route('/employee/homepage', methods=['GET'])
 @jwt_required()
 def employee_homepage():
@@ -1304,6 +1317,7 @@ def _employee_homepage_impl():
             photo_url = _static_upload_photo_url(photo_fn)
 
     from .probation_utils import build_employee_probation_status
+    from .module_access import effective_panels
 
     probation = build_employee_probation_status(admin, run_date=today)
 
@@ -1325,6 +1339,7 @@ def _employee_homepage_impl():
             "circle": getattr(admin, "circle", None),
             "doj": _safe_doj(admin),
             "has_manager_access": has_manager_access,
+            "module_access": effective_panels(admin),
             "photo_url": photo_url
         },
         "employee": {
@@ -2939,6 +2954,18 @@ def create_or_update_employee():
 
 
 
+def _education_marks_range_error(marks):
+    try:
+        score = float(str(marks).replace("%", "").strip())
+    except (TypeError, ValueError):
+        return None
+    if score < 0:
+        return "Marks Percentage cannot be negative."
+    if score > 100:
+        return "Marks Percentage cannot exceed 100."
+    return None
+
+
 @auth.route("/education", methods=["POST"])
 @jwt_required()
 def create_or_update_education():
@@ -2966,6 +2993,10 @@ def create_or_update_education():
             "success": False,
             "message": "You can only update your own education records",
         }), 403
+
+    marks_error = _education_marks_range_error(data.get("marks"))
+    if marks_error:
+        return jsonify({"success": False, "message": marks_error}), 400
 
     # Check if education record exists for this admin
     education = Education.query.filter_by(admin_id=admin_id).first()
@@ -3043,32 +3074,32 @@ def replace_education():
         return jsonify({"success": False, "message": "items must be an array"}), 400
 
     try:
-        Education.query.filter_by(admin_id=admin_id).delete()
+        records = []
+        for index, item in enumerate(items):
+            if not isinstance(item, dict):
+                return jsonify({"success": False, "message": "Education items must be objects."}), 400
 
-        for item in items:
+            raw_marks = item.get("marks")
+            marks_val = (str(raw_marks).strip() if raw_marks is not None else "") or "-"
+            marks_error = _education_marks_range_error(marks_val)
+            if marks_error:
+                return jsonify({
+                    "success": False,
+                    "message": marks_error,
+                    "field": f"education_{index}_marks",
+                }), 400
+
             qual = (item.get("qualification") or "").strip()
             inst = (item.get("institution") or "").strip()
             board_val = (item.get("board") or item.get("university") or "").strip() or "-"
             start_val = _parse_education_date(item.get("start") or item.get("fromDate"))
             end_val = _parse_education_date(item.get("end") or item.get("toDate"))
-            marks_val = (item.get("marks") or "").strip() or "-"
             doc_file = (item.get("doc_file") or item.get("certificate") or "").strip() or None
 
             if not qual or not inst or not start_val or not end_val:
                 continue
 
-            try:
-                marks_num = float(str(marks_val).replace("%", "").strip())
-            except (TypeError, ValueError):
-                marks_num = None
-            if marks_num is not None and marks_num > 100:
-                db.session.rollback()
-                return jsonify({
-                    "success": False,
-                    "message": "Marks Percentage cannot exceed 100.",
-                }), 400
-
-            edu = Education(
+            records.append(Education(
                 admin_id=admin_id,
                 qualification=qual,
                 institution=inst,
@@ -3077,9 +3108,10 @@ def replace_education():
                 end=end_val,
                 marks=marks_val,
                 doc_file=doc_file,
-            )
-            db.session.add(edu)
+            ))
 
+        Education.query.filter_by(admin_id=admin_id).delete()
+        db.session.add_all(records)
         db.session.commit()
         return jsonify({"success": True, "message": "Education records saved successfully"}), 200
     except Exception as e:

@@ -8,6 +8,7 @@ import {
     getProfileSectionCompletion,
     MANDATORY_FORM_FIELDS,
     collectPreviousEmploymentErrors,
+    educationMarksRangeError,
     previousEmploymentDateBounds,
 } from '../utils/profileUtils';
 import {
@@ -341,11 +342,20 @@ export const Profile = () => {
         const { newErrors, hasMandatoryErrors } = getMandatoryValidationErrors(
             formData, files, currentAddress, permanentAddress, sameAsCurrent, documentMeta, previousEmployment
         );
+        let marksError = null;
+        educationDetails.forEach((edu, index) => {
+            const error = educationMarksRangeError(edu.marks);
+            if (error) {
+                newErrors[`education_${index}_marks`] = error;
+                marksError ??= error;
+            }
+        });
         setErrors(newErrors);
 
-        if (hasMandatoryErrors) {
+        if (marksError || hasMandatoryErrors) {
+            if (marksError) setExpandedSection('education');
             setSaveStatus('Validation Error');
-            showToast('Please fix validation errors before saving.', 'error');
+            showToast(marksError || 'Please fix validation errors before saving.', 'error');
             return false;
         }
 
@@ -1036,15 +1046,11 @@ export const Profile = () => {
                     sectionErrors[`${base}fromDate`] = 'From date cannot be greater than To date.';
                 }
             }
-            const marksStr = (edu.marks || '').toString().trim();
-            if (!marksStr) {
-                sectionErrors[`${base}marks`] = 'Marks Percentage / CGPA is required.';
-            } else {
-                const marksNum = parseFloat(marksStr);
-                if (!isNaN(marksNum) && marksNum > 100) {
-                    sectionErrors[`${base}marks`] = 'Marks Percentage cannot exceed 100.';
-                }
-            }
+            const marks = String(edu.marks ?? '').trim();
+            const marksError = marks
+                ? educationMarksRangeError(marks)
+                : 'Marks Percentage / CGPA is required.';
+            if (marksError) sectionErrors[`${base}marks`] = marksError;
         });
 
         setErrors(prev => {

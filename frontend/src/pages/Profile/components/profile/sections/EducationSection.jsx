@@ -122,6 +122,8 @@ export const EducationSection = ({
                         <Input
                             label="Marks Percentage / CGPA"
                             name={`marks_${index}`}
+                            inputMode="decimal"
+                            aria-invalid={Boolean(errors[`education_${index}_marks`])}
                             value={edu.marks}
                             onChange={(e) =>
                                 onChange(index, 'marks', e.target.value)

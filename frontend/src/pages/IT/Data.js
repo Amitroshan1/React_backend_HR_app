@@ -1048,9 +1048,10 @@ const _tokenHeaders = () => {
   return token ? { Authorization: `Bearer ${token}` } : {};
 };
 
-async function _itFetch(path, { method = "GET", body, headers = {} } = {}) {
+async function _itFetch(path, { method = "GET", body, headers = {}, signal } = {}) {
   const res = await fetch(`${IT_API_BASE}${path}`, {
     method,
+    signal,
     credentials: "include",
     headers: {
       "Content-Type": "application/json",
@@ -1906,6 +1907,7 @@ export const fetchActivityLogAPI = async ({
   inventoryCategory = "",
   page = 1,
   limit = 50,
+  signal,
 } = {}) => {
   const params = new URLSearchParams();
   if (scope) params.set("scope", scope);
@@ -1917,7 +1919,7 @@ export const fetchActivityLogAPI = async ({
   if (page) params.set("page", String(page));
   if (limit) params.set("limit", String(limit));
   const qs = params.toString();
-  return _itFetch(`/activity-log${qs ? `?${qs}` : ""}`);
+  return _itFetch(`/activity-log${qs ? `?${qs}` : ""}`, { signal });
 };
 
 export const downloadActivityLogExcelAPI = async (filters = {}, filenameHint = "activity") => {

@@ -2,6 +2,7 @@
 Admin panel API: dashboard stats, employee list, and employee detail.
 Access restricted to users with emp_type Admin / Administrator / Administration.
 """
+import json
 import os
 from datetime import date, datetime, timedelta
 from calendar import monthrange
@@ -271,7 +272,10 @@ def get_dashboard():
     # Leaves, queries, claims, resignations: every record of the caller's tenant
     in_tenant = tenant_admin_ids()
     total_leaves = LeaveApplication.query.filter(LeaveApplication.admin_id.in_(in_tenant)).count()
-    total_queries = Query.query.filter(Query.admin_id.in_(in_tenant)).count()
+    from .query import query_visibility_filter
+
+    visible_queries = query_visibility_filter(current_admin(), admin_oversight=True)
+    total_queries = Query.query.filter(Query.admin_id.in_(in_tenant), visible_queries).count()
     total_claims = ExpenseClaimHeader.query.filter(ExpenseClaimHeader.admin_id.in_(in_tenant)).count()
     total_resignations = Resignation.query.filter(Resignation.admin_id.in_(in_tenant)).count()
 
@@ -282,6 +286,7 @@ def get_dashboard():
 
     pending_queries = Query.query.filter(
         Query.admin_id.in_(in_tenant),
+        visible_queries,
         func.lower(func.coalesce(Query.status, "")).in_(("new", "open", "pending")),
     ).count()
 
@@ -427,8 +432,12 @@ _LEAVE_SEARCH = (Admin.first_name, Admin.email, Admin.emp_id, Admin.circle, Leav
 @jwt_required()
 @_admin_required
 def list_all_queries():
+    from .query import query_visibility_filter
+
     status = (request.args.get("status") or "All").strip()
-    q = Query.query.join(Admin, Query.admin_id == Admin.id).filter(admin_tenant_clause())
+    q = Query.query.join(Admin, Query.admin_id == Admin.id).filter(
+        admin_tenant_clause(), query_visibility_filter(current_admin(), admin_oversight=True),
+    )
     if status and _norm(status) != "all":
         q = q.filter(Query.status == status)
     rows = q.order_by(Query.created_at.desc(), Query.id.desc()).all()
@@ -457,8 +466,12 @@ def list_all_queries():
 @_admin_required
 def get_query_detail(query_id):
     import json as _json
-    query_obj = db.session.get(Query, query_id)
-    if not query_obj or not admin_id_in_tenant(query_obj.admin_id):
+    from .query import _tenant_queries, query_visibility_filter
+
+    query_obj = _tenant_queries().filter(
+        Query.id == query_id, query_visibility_filter(current_admin(), admin_oversight=True),
+    ).first()
+    if not query_obj:
         return jsonify({"success": False, "message": "Query not found"}), 404
 
     attachments = []
@@ -737,9 +750,11 @@ def get_employee_detail(admin_id):
         for la in leaves
     ]
 
-    # Queries — latest 5 raised by this employee
+    from .query import query_visibility_filter
+
+    # Queries — latest 5 this viewer may read.
     queries = (
-        Query.query.filter_by(admin_id=admin_id)
+        Query.query.filter_by(admin_id=admin_id).filter(query_visibility_filter(current_admin(), admin_oversight=True))
         .order_by(Query.created_at.desc(), Query.id.desc())
         .limit(5)
         .all()
@@ -1006,6 +1021,88 @@ def company_mailboxes():
         "uses_env_fallback": tenant.id == DEFAULT_TENANT_ID,
         "mailboxes": display_mailboxes(tenant),
     }), 200
+
+
+@admin_bp.route("/document-branding", methods=["GET", "PUT"], defaults={"preview": False})
+@admin_bp.route("/document-branding/preview", methods=["POST"], defaults={"preview": True})
+@jwt_required()
+@_admin_required
+def company_document_branding(preview):
+    from .document_branding import (
+        MAX_IMAGE_BYTES, BrandingVersionConflict, get_branding_settings, preview_branding, publish_branding,
+    )
+    from .models.tenant import Tenant
+    from .plan_features import is_org_admin
+    from .tenant_context import tenant_id_for_admin
+
+    actor = current_admin()
+    if not actor or not is_org_admin({**get_jwt(), "emp_type": actor.emp_type}):
+        return jsonify(success=False, message="Company Admin access is required."), 403
+    tenant = db.session.get(Tenant, tenant_id_for_admin(actor))
+    if not tenant:
+        return jsonify(success=False, message="Company not found."), 404
+    if request.method == "GET":
+        return jsonify(success=True, branding=get_branding_settings(tenant))
+    if request.content_length and request.content_length > MAX_IMAGE_BYTES * 2 + 32_768:
+        return jsonify(success=False, message="Each branding image must be 2 MB or smaller."), 413
+    try:
+        changes = json.loads(request.form.get("settings", "null"))
+        if preview:
+            from flask import send_file
+
+            pdf = preview_branding(tenant, changes, request.files, request.form.get("kind", "payslip"))
+            response = send_file(pdf, mimetype="application/pdf", download_name="branding-preview.pdf")
+            response.headers["Cache-Control"] = "private, no-store"
+            return response
+        return jsonify(success=True, branding=publish_branding(tenant, actor, changes, request.files))
+    except BrandingVersionConflict as exc:
+        db.session.rollback()
+        return jsonify(success=False, message=str(exc)), 409
+    except ValueError as exc:
+        db.session.rollback()
+        return jsonify(success=False, message=str(exc)), 400
+
+
+@admin_bp.route("/module-access", methods=["GET"], defaults={"employee_id": None})
+@admin_bp.route("/module-access/<int:employee_id>", methods=["GET", "PUT"])
+@jwt_required()
+@_admin_required
+def company_module_access(employee_id):
+    from sqlalchemy import or_
+
+    from .module_access import AccessVersionConflict, describe_access, is_protected_admin, save_access
+    from .tenant_context import tenant_admin_query, tenant_id_for_admin
+
+    actor = current_admin()
+    if not actor or not is_protected_admin(actor):
+        return jsonify(success=False, message="Company Admin access is required."), 403
+    employees = tenant_admin_query(tenant_id_for_admin(actor))
+
+    def summary(employee):
+        return {"id": employee.id, "name": _employee_list_row(employee)["name"],
+                "emp_id": employee.emp_id, "department": employee.emp_type, "email": employee.email}
+
+    if employee_id is None:
+        search = (request.args.get("q") or "").strip()[:100]
+        if search:
+            employees = employees.filter(or_(*(
+                field.icontains(search, autoescape=True) for field in (Admin.first_name, Admin.user_name, Admin.emp_id, Admin.email)
+            )))
+        rows = employees.order_by(Admin.first_name, Admin.id).limit(41).all()
+        return jsonify(success=True, employees=[summary(row) for row in rows[:40]], has_more=len(rows) > 40)
+    target = employees.filter(Admin.id == employee_id).first()
+    if target is None:
+        return jsonify(success=False, message="Employee not found."), 404
+    try:
+        access = (save_access(actor, target, request.get_json(silent=True)) if request.method == "PUT"
+                  else describe_access(target, history=True))
+    except AccessVersionConflict as exc:
+        db.session.rollback()
+        return jsonify(success=False, message=str(exc)), 409
+    except ValueError as exc:
+        db.session.rollback()
+        return jsonify(success=False, message=str(exc)), 400
+    return jsonify(success=True, employee=summary(target), **access)
 
 
 @admin_bp.route("/notice-settings", methods=["GET", "PUT"])

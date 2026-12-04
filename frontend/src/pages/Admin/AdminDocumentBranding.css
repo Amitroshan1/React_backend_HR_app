@@ -1,0 +1,64 @@
+.branding-back {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 12px;
+  color: #305982;
+  font-weight: 650;
+  text-decoration: none;
+}
+
+.branding-back:hover { text-decoration: underline; }
+
+.branding-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr);
+  align-items: start;
+  gap: 16px;
+}
+
+.branding-settings fieldset {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+  margin: 0 0 20px;
+  padding: 12px;
+  border: 1px solid #dce5ee;
+  border-radius: 10px;
+}
+
+.branding-settings legend { padding: 0 5px; font-weight: 700; }
+
+.branding-field {
+  display: grid;
+  gap: 5px;
+  min-width: 0;
+  color: #314461;
+  font-size: .86rem;
+  font-weight: 600;
+}
+
+.branding-field :is(input, select, textarea) {
+  min-width: 0;
+  width: 100%;
+  box-sizing: border-box;
+  padding: 8px 10px;
+  border: 1px solid #bac9da;
+  border-radius: 8px;
+  background: #fff;
+  color: #172c4a;
+  font: inherit;
+  font-weight: 400;
+}
+
+.branding-field textarea { resize: vertical; }
+.branding-image-field { display: grid; gap: 5px; }
+.branding-image-field small { color: #526580; overflow-wrap: anywhere; }
+.branding-remove { display: flex; align-items: center; gap: 6px; font-size: .85rem; }
+.branding-preview > :is(button, iframe, a) { margin-top: 12px; }
+.branding-preview iframe { display: block; width: 100%; height: 550px; border: 1px solid #dce5ee; border-radius: 8px; }
+.branding-preview a { display: inline-block; text-decoration: underline; }
+
+@media (max-width: 760px) {
+  .branding-layout { grid-template-columns: minmax(0, 1fr); }
+}

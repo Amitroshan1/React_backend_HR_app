@@ -59,18 +59,6 @@ class _FakeSession:
 _fake_db.session = _FakeSession()
 sys.modules["website"].db = _fake_db  # type: ignore
 
-_datetime_utils = types.ModuleType("website.datetime_utils")
-
-
-def _utc_now():
-    from datetime import datetime, timezone
-
-    return datetime.now(timezone.utc)
-
-
-_datetime_utils.utc_now = _utc_now
-sys.modules["website.datetime_utils"] = _datetime_utils
-
 _models_pkg = types.ModuleType("website.models")
 _models_pkg.__path__ = [str(_WEBSITE / "models")]
 sys.modules["website.models"] = _models_pkg

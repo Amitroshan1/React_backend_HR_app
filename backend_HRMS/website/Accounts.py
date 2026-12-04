@@ -17,6 +17,7 @@ from .email import (
 )
 from . import payroll_batch_service as payroll_batch
 from .models.Admin_models import Admin
+from .money import MONEY_PRECISION, MONEY_SCALE, Money
 from .tenant_context import (
     admin_id_in_tenant,
     admin_tenant_clause,
@@ -109,6 +110,7 @@ def _accounts_plan_guard():
         can_access_accounts_panel,
         can_access_employee_accounts_module,
         can_access_finance_panel,
+        can_access_hr_operations,
         can_access_for_client_export,
         has_feature,
         plan_forbidden_response,
@@ -130,7 +132,7 @@ def _accounts_plan_guard():
         return None
 
     # Tax declaration endpoints are guarded inside their own handlers.
-    if "/tax-declaration" in path:
+    if any(path.endswith(suffix) for suffix in ("/tax-declaration/self", "/tax-declaration/self/final-proof", "/tax-declaration/financial-years")):
         return None
 
     # Employee payroll-slip download. Allowed when Account is in the plan
@@ -147,23 +149,41 @@ def _accounts_plan_guard():
         return jsonify({"success": False, "message": "Unauthorized"}), 401
 
     claims = get_jwt() or {}
+    from .module_access import is_protected_operation, module_denied, operation_allowed
+
+    protected = is_protected_operation()
+    if "/tax-declaration" in path:
+        # Review decisions select their own Accounts or Finance authority.
+        return None
 
     # HR + Accounts shared modules (only these two) — do not require full Accounts panel.
     if any(p in path for p in ("/employee-accounts-profile",)):
         if not can_access_employee_accounts_module(claims):
             return plan_forbidden_response("hr_employee_accounts")
+        if not any(check(claims) and operation_allowed(module, protected=protected) for module, check in (
+            ("account", can_access_accounts_panel), ("hr", can_access_hr_operations),
+        )):
+            return module_denied("account")
         return None
     if "/download-excel-client" in path:
         if not can_access_for_client_export(claims):
             return plan_forbidden_response("account_for_client")
+        if not any(check(claims) and operation_allowed(module, protected=True) for module, check in (
+            ("hr", can_access_hr_operations), ("account", can_access_accounts_panel), ("finance", can_access_finance_panel),
+        )):
+            return module_denied("account")
         return None
     if "/expense-claims" in path:
-        if can_access_accounts_panel(claims) or can_access_finance_panel(claims):
+        if any(check(claims) and operation_allowed(module, protected=protected) for module, check in (
+            ("account", can_access_accounts_panel), ("finance", can_access_finance_panel),
+        )):
             return None
         return jsonify({"success": False, "message": "Finance access required"}), 403
 
     if not can_access_accounts_panel(claims):
         return plan_forbidden_response("account_panel")
+    if not operation_allowed("account", protected=protected):
+        return module_denied("account")
 
     from .kyb_gates import accounts_path_needs_kyb, kyb_forbidden_response, tenant_kyb_allows_statutory
 
@@ -181,10 +201,13 @@ def accounts_department_required(fn):
 
     @wraps(fn)
     def wrapper(*args, **kwargs):
-        from .plan_features import is_accounts_role, jwt_is_module_staff
+        from .plan_features import can_access_accounts_panel, is_accounts_role, jwt_is_module_staff
+        from .module_access import is_protected_operation, module_denied, operation_allowed
 
         claims = get_jwt() or {}
-        if not jwt_is_module_staff(is_accounts_role, claims):
+        if not operation_allowed("account", protected=is_protected_operation()):
+            return module_denied("account")
+        if not (jwt_is_module_staff(is_accounts_role, claims) or can_access_accounts_panel(claims)):
             return jsonify({"success": False, "message": "Accounts access required"}), 403
         return fn(*args, **kwargs)
 
@@ -192,9 +215,14 @@ def accounts_department_required(fn):
 
 
 def _accounts_can_access_any_profile(admin):
-    from .plan_features import is_platform_super_admin
+    from .plan_features import can_access_accounts_panel, is_platform_super_admin
+    from .module_access import override_mode
 
     if is_platform_super_admin():
+        return True
+    if override_mode("account") == "blocked":
+        return False
+    if can_access_accounts_panel():
         return True
     t = (getattr(admin, "emp_type", None) or "").strip().lower()
     return t in ("account", "accounts", "accountant", "hr", "human resource", "admin")
@@ -629,13 +657,21 @@ def _sync_ctc_allowance_heads(row):
 
 def _compensation_read_decision(admin, target_admin_id, *, export=False):
     from .compensation_visibility import access_flask_error, evaluate_compensation_access
+    from .module_access import module_denied, operation_allowed
 
+    if admin.id != target_admin_id and not operation_allowed("account", protected=export):
+        return module_denied("account"), None
     decision = evaluate_compensation_access(admin, target_admin_id, export=export)
     err = access_flask_error(decision)
     return err, decision
 
 
 def _can_edit_employee_ctc(admin) -> bool:
+    from .module_access import override_mode
+
+    mode = override_mode("account")
+    if mode is not None:
+        return mode == "manage"
     emp_type_lower = (getattr(admin, "emp_type", None) or "").strip().lower()
     return emp_type_lower in (
         "account",
@@ -1371,8 +1407,6 @@ def _recompute_saved_ctc_row(row, data=None):
     row.medical_allowance = heads["medical_allowance"]
     row.lta_allowance = heads["lta_allowance"]
     _sync_ctc_allowance_heads(row)
-    if not float(row.basic_salary or 0) and not float(row.dearness_allowance or 0):
-        return
     include_pf, include_edli = _ctc_include_flags_from_row(row)
     include_bonus, include_lwf, bonus_pct, lwf_y = _ctc_bonus_lwf_from_row(row)
     vpf, include_nps, nps_pct, reimb = _ctc_advanced_from_row(row)
@@ -1407,7 +1441,11 @@ def _recompute_saved_ctc_row(row, data=None):
         ptax_state=_resolve_ptax_state(row.admin_id, data=data, row=row),
         **stat,
     )
+    inputs = result["inputs"]
     computed = result["computed"]
+    row.basic_salary = inputs["basic_salary"]
+    row.dearness_allowance = inputs["dearness_allowance"]
+    row.hra_pct = inputs["hra_pct"]
     row.hra = computed.get("hra_amount")
     row.gross_salary = computed.get("gross_salary")
     row.net_salary = computed.get("net_salary")
@@ -2466,32 +2504,44 @@ def reverse_calculate_ctc_breakup():
         return jsonify({"success": False, "message": str(e)}), 400
 
 
-def _apply_payload_to_ctc_row(admin_id, data, actor_id):
-    """Write approved payload onto the live CTC row + revision snapshot."""
-    row = CTCBreakup.query.filter_by(admin_id=admin_id).first()
-    if not row:
-        row = CTCBreakup(admin_id=admin_id)
-        db.session.add(row)
+_CTC_REVISION_FIELDS = tuple(
+    column.key for column in CTCBreakup.__table__.columns
+    if column.key not in {"id", "admin_id", "amount_blob", "created_at", "updated_at"}
+)
+_CTC_MONEY_FIELDS = tuple(
+    column.key for column in CTCBreakup.__table__.columns if isinstance(column.type, Money)
+)
+_CTC_MONEY_LIMIT = 10 ** (MONEY_PRECISION - MONEY_SCALE)
+
+
+def _validate_ctc_money_range(values):
+    for field, value in values.items():
+        amount = _parse_amount(value)
+        if amount is not None and (not math.isfinite(amount) or abs(round(amount, 2)) >= _CTC_MONEY_LIMIT):
+            raise ValueError(f"Amount is outside the supported range for {field.replace('_', ' ')}.")
+
+
+def _prepare_ctc_revision(admin_id, data, live=None):
+    """Calculate a candidate off-session so lookups cannot flush unfinished amounts."""
+    if not isinstance(data, dict) or data.get("_sealed"):
+        raise ValueError("CTC amounts are unavailable. Ask Accounts to resubmit the revision.")
+    _validate_ctc_amounts(data)
+    _validate_ctc_money_range({field: data[field] for field in _CTC_MONEY_FIELDS if field in data})
+    if not any((_parse_amount(data.get(field)) or 0) > 0 for field in ("basic_salary", "dearness_allowance")):
+        raise ValueError("Basic salary plus DA must be greater than zero. Complete the CTC calculation and resubmit.")
+    previous = {field: getattr(live, field) for field in _CTC_REVISION_FIELDS} if live else {}
+    row = CTCBreakup(admin_id=admin_id, **previous)
     amount_fields = (
         "basic_salary",
         "dearness_allowance",
-        "hra",
         "hra_pct",
         "special_allowance",
         "conveyance_allowance",
         "medical_allowance",
         "lta_allowance",
         "other_allowance",
-        "gross_salary",
-        "net_salary",
-        "epf",
         "epf_pct",
-        "esic",
-        "esic_employer",
-        "ptax",
-        "deductions_total",
         "annual_ctc",
-        "annual_ctc_computed",
         "variable_ctc_annual",
         "mediclaim_yearly",
         "vpf_monthly",
@@ -2500,7 +2550,11 @@ def _apply_payload_to_ctc_row(admin_id, data, actor_id):
     )
     for field in amount_fields:
         if field in data:
-            row.__setattr__(field, _parse_amount(data.get(field)))
+            setattr(row, field, _parse_amount(data[field]))
+    if "other_allowance" not in data and any(
+        field in data for field in ("special_allowance", "conveyance_allowance", "medical_allowance", "lta_allowance")
+    ):
+        row.other_allowance = row.allowance_heads_total()
     if "epf_mode" in data:
         row.epf_mode = (data.get("epf_mode") or "").strip() or None
     if "ptax_month" in data:
@@ -2524,29 +2578,55 @@ def _apply_payload_to_ctc_row(admin_id, data, actor_id):
         row.is_metro_hra = None if val is None or str(val).strip() == "" else _parse_ctc_bool(val, False)
     if "esic_covered" in data:
         row.esic_covered = _parse_ctc_bool(data.get("esic_covered"), False)
-    effective_from = ctc_rev.parse_effective_from(data.get("effective_from"))
-    revision_note = (data.get("revision_note") or data.get("note") or "").strip() or None
-    _sync_ctc_allowance_heads(row)
+    row.effective_from = ctc_rev.parse_effective_from(data.get("effective_from"), strict=True)
     _recompute_saved_ctc_row(row, data)
-    row.effective_from = effective_from
+    _validate_ctc_money_range({field: getattr(row, field) for field in _CTC_MONEY_FIELDS})
+    for amount in (row.gross_salary, row.annual_ctc_computed, row.total_ctc_annual()):
+        if not math.isfinite(amount or 0) or (amount or 0) <= 0:
+            raise ValueError("Calculated gross salary and annual CTC must be greater than zero.")
+    if not _is_unsigned_amount(row.net_salary):
+        raise ValueError("Calculated deductions cannot exceed gross salary.")
+    return row
+
+
+def _publish_ctc_revision(candidate, live, actor_id, note):
+    """Write the validated amounts and their matching history snapshot together."""
+    row = live if live is not None else candidate
+    if live is not None:
+        for field in _CTC_REVISION_FIELDS:
+            setattr(row, field, getattr(candidate, field))
+    else:
+        db.session.add(row)
+    row.updated_at = utc_now()
     snapshot = ctc_rev.snapshot_from_row(row)
     ctc_rev.save_ctc_revision(
-        admin_id=admin_id,
-        effective_from=effective_from,
+        admin_id=row.admin_id,
+        effective_from=row.effective_from,
         snapshot=snapshot,
-        note=revision_note,
+        note=note,
         created_by_admin_id=actor_id,
     )
-    row.updated_at = datetime.now()
     return row
+
+
+def _apply_payload_to_ctc_row(admin_id, data, actor_id, note=None):
+    with db.session.no_autoflush:
+        live = CTCBreakup.query.filter_by(admin_id=admin_id).first()
+        candidate = _prepare_ctc_revision(admin_id, data, live)
+        return _publish_ctc_revision(candidate, live, actor_id, note)
 
 
 def _apply_approved_change_request(req, actor_id):
     from .ctc_settings import save_ctc_settings
 
+    if req.kind == "employee_ctc":
+        if not req.admin_id:
+            raise ValueError("The CTC revision is missing its employee.")
+        payload = req.payload
+        if isinstance(payload, dict) and req.effective_from:
+            payload = {**payload, "effective_from": req.effective_from}
+        return _apply_payload_to_ctc_row(req.admin_id, payload, actor_id, req.note)
     payload = req.payload if isinstance(req.payload, dict) else {}
-    if req.kind == "employee_ctc" and req.admin_id:
-        return _apply_payload_to_ctc_row(req.admin_id, payload, actor_id)
     if req.kind == "statutory_adopt":
         pack_id = payload.get("pack_id")
         save_ctc_settings({"active_statutory_pack_id": pack_id}, admin_id=actor_id)
@@ -2558,7 +2638,7 @@ def _apply_approved_change_request(req, actor_id):
                 recalc = live.to_dict()
                 recalc["revision_note"] = f"Statutory pack {pack_id} recalc"
                 recalc["effective_from"] = date.today().isoformat()
-                _apply_payload_to_ctc_row(int(emp_id), recalc, actor_id)
+                _apply_payload_to_ctc_row(int(emp_id), recalc, actor_id, recalc["revision_note"])
         return None
     return None
 
@@ -2574,7 +2654,9 @@ def upsert_ctc_breakup():
             "message": "Unauthorized user"
         }), 401
 
-    data = request.get_json(silent=True) or {}
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return jsonify(success=False, message="Provide a CTC revision as a JSON object."), 400
     admin_id = data.get("admin_id")
     if not admin_id:
         return jsonify({
@@ -2595,7 +2677,7 @@ def upsert_ctc_breakup():
             "message": "Only Accounts, HR, or Admin can save CTC breakup",
         }), 403
 
-    target_admin = get_admin_in_tenant(admin_id)
+    target_admin = tenant_admin_query().filter(Admin.id == admin_id).with_for_update().first()
     if not target_admin:
         return jsonify({
             "success": False,
@@ -2605,14 +2687,18 @@ def upsert_ctc_breakup():
     from . import ctc_approval_service as ctc_appr
 
     try:
-        _validate_ctc_amounts(data)
-    except ValueError as exc:
-        return jsonify(success=False, message=str(exc)), 400
-
-    try:
-        effective_from = ctc_rev.parse_effective_from(data.get("effective_from"))
-        data["effective_from"] = effective_from.isoformat() if effective_from else None
-        data["revision_note"] = (data.get("revision_note") or "").strip() or None
+        live = CTCBreakup.query.filter_by(admin_id=admin_id).first()
+        candidate = _prepare_ctc_revision(admin_id, data, live)
+        effective_from = candidate.effective_from
+        data["effective_from"] = effective_from.isoformat()
+        revision_note = data.get("revision_note")
+        if revision_note is not None and not isinstance(revision_note, str):
+            raise ValueError("Enter the CTC revision note as text.")
+        data["revision_note"] = (revision_note or "").strip() or None
+        if len(data["revision_note"] or "") > 255:
+            raise ValueError("The CTC revision note must be 255 characters or fewer.")
+        for field in ("hra", "gross_salary", "net_salary", "annual_ctc_computed"):
+            data[field] = getattr(candidate, field)
         req, applied = ctc_appr.submit_employee_ctc(
             actor=admin,
             admin_id=admin_id,
@@ -2620,9 +2706,8 @@ def upsert_ctc_breakup():
             note=data.get("revision_note"),
             effective_from=effective_from,
         )
-        live = CTCBreakup.query.filter_by(admin_id=admin_id).first()
         if applied:
-            live = _apply_payload_to_ctc_row(admin_id, data, admin.id)
+            live = _publish_ctc_revision(candidate, live, admin.id, data["revision_note"])
         db.session.commit()
         arrears_preview = None
         if applied and data.get("include_arrears_preview") and live:
@@ -2630,6 +2715,9 @@ def upsert_ctc_breakup():
             arrears_preview = _ctc_arrears_preview(
                 admin_id, effective_from, today.year, today.month
             )
+    except ValueError as exc:
+        db.session.rollback()
+        return jsonify(success=False, message=str(exc)), 400
     except Exception as e:
         db.session.rollback()
         return jsonify({
@@ -2772,9 +2860,13 @@ def ctc_breakup_history(admin_id):
     from .compensation_visibility import apply_visibility, log_compensation_view
 
     rows = ctc_rev.list_ctc_revisions(admin_id)
-    if not rows:
+    if rows:
+        latest_id = max(item["id"] for item in rows)
+        for item in rows:
+            item["is_latest_published"] = item["id"] == latest_id
+    else:
         row = CTCBreakup.query.filter_by(admin_id=admin_id).first()
-        rows = [row.to_dict()] if row else []
+        rows = [{**row.to_dict(), "is_latest_published": True}] if row else []
     log_compensation_view(admin, admin_id, "ctc_history", decision.status)
     return jsonify(apply_visibility({
         "success": True,
@@ -3441,7 +3533,7 @@ def serve_uploaded_file(relative_path):
             "message": "Unauthorized user"
         }), 401
 
-    normalized = (relative_path or "").replace("\\", "/").lstrip("/")
+    normalized = "/".join(part for part in (relative_path or "").replace("\\", "/").split("/") if part and part != ".")
     if not normalized or ".." in normalized.split("/"):
         return jsonify({
             "success": False,
@@ -3453,6 +3545,16 @@ def serve_uploaded_file(relative_path):
         return jsonify({"success": False, "message": "File not found"}), 404
     # Folder checks use the path inside tenants/{id}/; row lookups use the stored (full) path.
     _, inner = split_tenant_rel(normalized)
+    from .module_access import operation_allowed
+
+    if inner.lower().startswith("queries/"):
+        from .secure_file_service import authorize_upload_access
+
+        allowed, reason = authorize_upload_access(admin, normalized, get_jwt())
+        if not allowed:
+            return jsonify(success=False, message=reason), 403
+
+    can_view_staff_files = _accounts_can_access_any_profile(admin) and operation_allowed("account", protected=True)
 
     # Restrict payslip files: allow if payslip belongs to current user, or user is Accounts/HR/Admin
     if inner.startswith("payslips/"):
@@ -3462,8 +3564,7 @@ def serve_uploaded_file(relative_path):
                 "success": False,
                 "message": "Payslip not found"
             }), 404
-        emp_type_lower = (getattr(admin, "emp_type", None) or "").strip().lower()
-        can_view_any = emp_type_lower in ("account", "accounts", "accountant", "hr", "human resource", "admin")
+        can_view_any = can_view_staff_files
         if not can_view_any and payslip.admin_id != admin.id:
             return jsonify({
                 "success": False,
@@ -3478,8 +3579,7 @@ def serve_uploaded_file(relative_path):
         if form16_row and not admin_id_in_tenant(form16_row.admin_id):
             return jsonify({"success": False, "message": "File not found"}), 404
         if form16_row:
-            emp_type_lower = (getattr(admin, "emp_type", None) or "").strip().lower()
-            can_view_any = emp_type_lower in ("account", "accounts", "accountant", "hr", "human resource", "admin")
+            can_view_any = can_view_staff_files
             if not can_view_any and form16_row.admin_id != admin.id:
                 return jsonify({
                     "success": False,
@@ -3497,8 +3597,7 @@ def serve_uploaded_file(relative_path):
             if decl and not admin_id_in_tenant(decl.admin_id):
                 return jsonify({"success": False, "message": "File not found"}), 404
             if decl:
-                emp_type_lower = (getattr(admin, "emp_type", None) or "").strip().lower()
-                can_view_any = emp_type_lower in ("account", "accounts", "accountant", "hr", "human resource", "admin")
+                can_view_any = can_view_staff_files
                 if not can_view_any and decl.admin_id != admin.id:
                     return jsonify({
                         "success": False,
@@ -3507,7 +3606,7 @@ def serve_uploaded_file(relative_path):
                 blocked = require_sensitive_for_employee(admin, decl.admin_id)
                 if blocked:
                     return blocked
-    elif not inner.startswith(("payslips/", "form16/", "tax_declarations/")):
+    elif not inner.startswith(("payslips/", "form16/", "tax_declarations/")) and not inner.lower().startswith("queries/"):
         # Unknown upload prefixes: Accounts panel (or org admin) only — no open JWT file browse.
         from .plan_features import can_access_accounts_panel, is_org_admin
 
@@ -3516,13 +3615,13 @@ def serve_uploaded_file(relative_path):
         privileged = emp_type_lower in (
             "account", "accounts", "accountant", "hr", "human resource", "admin"
         ) or is_org_admin(claims) or can_access_accounts_panel(claims)
-        if not privileged:
+        if not privileged or not operation_allowed("account", protected=True):
             return jsonify({"success": False, "message": "Access denied"}), 403
 
     uploads_root = _get_uploads_root()
 
     def _serve_raw_file(abs_path: str, download_name: str):
-        """Serve file as-is (no watermark) — last-resort so downloads never 404 on serve errors."""
+        """Serve the stored file when the normal directory lookup fails."""
         mime = "application/pdf" if (download_name or "").lower().endswith(".pdf") else None
         return send_file(
             abs_path,
@@ -3531,32 +3630,12 @@ def serve_uploaded_file(relative_path):
             download_name=download_name,
         )
 
-    def _serve_stored_file(directory: str, relative_name: str):
-        from .pdf_watermark import is_pdf_filename, send_download_file
-
-        abs_path = os.path.join(directory, relative_name)
-        download_name = os.path.basename(relative_name)
-        if is_pdf_filename(relative_name):
-            try:
-                return send_download_file(
-                    path=abs_path,
-                    download_name=download_name,
-                    as_attachment=False,
-                )
-            except Exception:
-                current_app.logger.exception(
-                    "Watermarked PDF serve failed for %s; falling back to raw file",
-                    abs_path,
-                )
-                return _serve_raw_file(abs_path, download_name)
-        return send_from_directory(directory, relative_name, as_attachment=False)
-
     def _try_serve(directory: str, relative_name: str):
         abs_path = os.path.join(directory, relative_name)
         if not os.path.isfile(abs_path):
             return None
         try:
-            return _serve_stored_file(directory, relative_name)
+            return send_from_directory(directory, relative_name, as_attachment=False)
         except Exception:
             current_app.logger.exception(
                 "Failed to serve uploaded file %s; attempting raw send",
@@ -4963,7 +5042,11 @@ def download_payroll_slip(payroll_id):
     buffer = BytesIO()
     c = canvas.Canvas(buffer, pagesize=A4)
     width, height = A4
-    install_page_watermark(c, A4)
+    from .document_branding import draw_document_footer, draw_document_header, draw_payslip_signatory, load_document_branding
+
+    tenant_id = tenant_id_for_admin(admin)
+    branding = load_document_branding(tenant_id)
+    install_page_watermark(c, A4, branding=branding)
     left_margin = 36
     right_margin = width - 36
     usable_w = right_margin - left_margin
@@ -4992,24 +5075,11 @@ def download_payroll_slip(payroll_id):
         """Right-align amount inside column ending at right_edge (pt)."""
         c.drawRightString(right_edge - 6, yy, text)
 
-    y = height - 32
-    c.setFont("Helvetica-Bold", 16)
-    c.drawCentredString(width / 2, y, "Saffo Solution Technology")
-    y -= 15
-    c.setFont("Helvetica", 10)
-    c.drawCentredString(width / 2, y, "405, A Wing, 4th Floor")
-    y -= 13
-    c.drawCentredString(width / 2, y, "Technocity TTC Indl Area, Mhape")
-    y -= 13
-    c.drawCentredString(width / 2, y, "Navi Mumbai")
-    y -= 13
-    c.drawCentredString(width / 2, y, "CIN: AAP-6504")
-    y -= 18
     from .company_mailbox import company_mailbox
 
-    finance_email = company_mailbox("EMAIL_FINANCE") or company_mailbox("EMAIL_ACCOUNTS") or ""
-    if finance_email:
-        c.drawCentredString(width / 2, y, f"E-Mail : {finance_email}")
+    finance_email = company_mailbox("EMAIL_FINANCE", tenant_id) or company_mailbox("EMAIL_ACCOUNTS", tenant_id)
+    contact = (f"Email: {finance_email}",) if finance_email else ()
+    y = min(draw_document_header(c, width, height - 32, branding, extra_lines=contact), height - 82)
     c.setLineWidth(0.7)
     c.line(left_margin + 40, y - 4, right_margin - 40, y - 4)
 
@@ -5224,15 +5294,12 @@ def download_payroll_slip(payroll_id):
     y -= 16
     c.drawString(left_margin, y, f"Indian Rupees {words} Only")
 
-    sig_y = y - 52
-    c.setLineWidth(0.45)
-    c.line(right_margin - 200, sig_y + 28, right_margin, sig_y + 28)
-    c.setFont("Helvetica-Bold", 10.5)
-    c.drawRightString(right_margin, sig_y + 12, "for Saffo Solution Technology")
-    c.setFont("Helvetica", 10)
-    c.drawRightString(right_margin, sig_y - 4, "Authorised Signatory")
+    if y - 84 < 30:
+        c.showPage()
+        y = height - 50
+    draw_payslip_signatory(c, right_margin, y - 54, branding)
+    draw_document_footer(c, width, branding)
 
-    c.showPage()
     c.save()
     buffer.seek(0)
 

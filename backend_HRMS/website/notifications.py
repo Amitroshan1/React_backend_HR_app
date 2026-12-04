@@ -19,6 +19,7 @@ def _current_admin():
 @notifications.route("", methods=["GET"])
 @jwt_required()
 def list_notifications():
+    from .query import visible_query_notifications
     admin = _current_admin()
     if not admin:
         return jsonify({"success": False, "message": "Unauthorized user"}), 401
@@ -26,7 +27,7 @@ def list_notifications():
     limit = request.args.get("limit", type=int) or 20
     notif_type = (request.args.get("type") or "").strip()
 
-    q = Notification.query.filter_by(recipient_admin_id=admin.id)
+    q = visible_query_notifications(Notification.query.filter_by(recipient_admin_id=admin.id), admin)
     if notif_type:
         q = q.filter(Notification.notif_type == notif_type)
 
@@ -56,12 +57,12 @@ def unread_count():
     if not admin:
         return jsonify({"success": False, "message": "Unauthorized user"}), 401
 
-    from .query import count_department_query_unread
+    from .query import count_department_query_unread, visible_query_notifications
 
     claims = get_jwt() or {}
     emp_type = claims.get("emp_type") or getattr(admin, "emp_type", None)
 
-    total = Notification.query.filter_by(recipient_admin_id=admin.id, is_read=False).count()
+    total = visible_query_notifications(Notification.query.filter_by(recipient_admin_id=admin.id, is_read=False), admin).count()
     query_count = count_department_query_unread(admin.id, emp_type)
     kyb_count = Notification.query.filter_by(
         recipient_admin_id=admin.id, is_read=False, notif_type="tenant_kyb"

@@ -1,0 +1,191 @@
+"""Company Admin module access across the actual panel blueprints."""
+import importlib
+import pkgutil
+from datetime import date
+
+import pytest
+from flask import Flask
+from flask_jwt_extended import JWTManager, create_access_token
+
+from website import db, models as models_pkg
+from website.models.Admin_models import Admin
+from website.models.company_setting import EmployeeModuleAccess, EmployeeModuleAccessAudit
+from website.models.ctc_change_request import CTCChangeRequest
+from website.models.inventory_purchase_request import InventoryPurchaseRequest
+from website.models.news_feed import PaySlip
+from website.models.tenant import Tenant
+from website.tenant_context import register_tenant_guards
+
+
+@pytest.fixture()
+def app(tmp_path):
+    from website.Accounts import Accounts
+    from website.Admin import admin_bp
+    from website.Human_resource import hr
+    from website.auth import auth
+    from website.files import files_bp
+    from website.finance import finance_bp
+    from website.it import it_bp
+    from website.inventory_purchase import purchase_bp
+
+    for module in pkgutil.iter_modules(models_pkg.__path__):
+        if module.name != "confirmation_request":
+            importlib.import_module(f"website.models.{module.name}")
+    app = Flask(__name__)
+    app.config.update(SQLALCHEMY_DATABASE_URI="sqlite:///:memory:", TESTING=True,
+                      JWT_SECRET_KEY="module-access-example-test-secret-key", UPLOADS_ROOT=str(tmp_path))
+    db.init_app(app)
+    register_tenant_guards(app, JWTManager(app))
+    for blueprint, url in ((Accounts, "accounts"), (admin_bp, "admin"), (hr, "HumanResource"),
+                           (auth, "auth"), (finance_bp, "finance"), (it_bp, "it"), (files_bp, "files"),
+                           (purchase_bp, "inventory-purchase")):
+        app.register_blueprint(blueprint, url_prefix=f"/api/{url}")
+    with app.app_context():
+        db.create_all()
+        db.session.add_all([
+            Tenant(id=1, slug="default", name="Example One", plan="enterprise", status="active"),
+            Tenant(id=2, slug="other", name="Example Two", plan="basic", status="active"),
+        ])
+        headers = {}
+        for oid, tid, role in ((1, 1, "Admin"), (2, 1, "HR"), (3, 1, "Accounts"),
+                               (4, 2, "Admin"), (5, 2, "Engineering"), (6, 1, "HR Admin"), (7, 1, "Finance")):
+            email = f"person{oid}@example.test"
+            db.session.add(Admin(id=oid, tenant_id=tid, emp_type=role, emp_id=f"EMP{oid}",
+                                 email=email, first_name=f"Example {oid}", is_active=True,
+                                 circle="NHQ", doj=date(2024, 1, 1)))
+            token = create_access_token(identity=str(oid), additional_claims={
+                "tenant_id": tid, "emp_type": role, "email": email,
+            })
+            headers[oid] = {"Authorization": f"Bearer {token}"}
+        db.session.commit()
+    yield app, headers, tmp_path
+    with app.app_context():
+        db.drop_all()
+
+
+BASE = "/api/admin/module-access"
+PANELS = {
+    "hr": "/api/HumanResource/employees/active",
+    "account": "/api/accounts/employee-type-count",
+    "it": "/api/it/assets/screen",
+    "inventory": "/api/it/inventory/items",
+    "finance": "/api/finance/summary",
+}
+
+
+def _change(client, headers, employee, version, **changes):
+    return client.put(f"{BASE}/{employee}", headers=headers, json={
+        "version": version, "changes": {key: {"mode": value} for key, value in changes.items()},
+    })
+
+
+def test_multiple_modules_can_be_granted_and_revoked_with_the_same_login(app):
+    flask_app, headers, _ = app
+    client = flask_app.test_client()
+    worker = headers[2]
+    assert client.get(PANELS["hr"], headers=worker).status_code == 200
+    assert client.get(PANELS["it"], headers=worker).status_code == 403
+
+    edit = _change(client, headers[1], 2, 0, account="view", it="view", inventory="manage", finance="view")
+    assert edit.status_code == 200, edit.get_json()
+    assert edit.get_json()["version"] == 1
+    assert len(edit.get_json()["history"][0]["changes"]) == 4
+    for name, path in PANELS.items():
+        result = client.get(path, headers=worker)
+        assert result.status_code == 200, (name, result.get_json())
+    assert client.get("/api/auth/employee/module-access", headers=worker).get_json()["module_access"] == dict.fromkeys(PANELS, True)
+
+    assert client.post("/api/it/assignments/units", headers=worker, json={}).status_code == 403
+    assert client.post("/api/finance/expense-claims/1/payout", headers=worker, json={}).status_code == 403
+    assert client.put("/api/accounts/ctc-breakup", headers=worker, json={}).status_code == 403
+    stock = client.post("/api/it/inventory/items", headers=worker, json={
+        "name": "Test shelf bins", "category": "Stock", "inventory_category": "Office Assets", "initial_quantity": 2,
+    })
+    assert stock.status_code == 201, stock.get_json()
+
+    edit = _change(client, headers[1], 2, 1, hr="blocked", it="blocked", account="default")
+    assert edit.status_code == 200, edit.get_json()
+    for module in ("hr", "it", "account"):
+        assert client.get(PANELS[module], headers=worker).status_code == 403
+    for module in ("inventory", "finance"):
+        assert client.get(PANELS[module], headers=worker).status_code == 200
+    assert client.post("/api/it/assignments/units", headers=worker, json={}).status_code == 403
+    assert _change(client, headers[1], 2, 2, hr="default").status_code == 200
+    assert client.get(PANELS["hr"], headers=worker).status_code == 200
+
+
+def test_access_management_is_company_scoped_and_atomic(app):
+    flask_app, headers, _ = app
+    client = flask_app.test_client()
+    people = client.get(f"{BASE}?q=EMP2", headers=headers[1]).get_json()["employees"]
+    assert [person["id"] for person in people] == [2]
+    assert client.get(BASE, headers=headers[6]).status_code == 403
+    assert _change(client, headers[1], 1, 0, hr="blocked").status_code == 400
+    assert _change(client, headers[1], 5, 0, hr="manage").status_code == 404
+    assert _change(client, headers[4], 5, 0, hr="view", finance="manage").status_code == 400
+    assert _change(client, headers[1], 2, 0, hr="blocked", it="invalid").status_code == 400
+    with flask_app.app_context():
+        assert EmployeeModuleAccess.query.count() == EmployeeModuleAccessAudit.query.count() == 0
+    assert _change(client, headers[1], 2, 0, inventory="manage").status_code == 200
+    assert _change(client, headers[1], 2, 0, it="manage").status_code == 409
+    assert _change(client, headers[1], 3, 0, finance="manage").status_code == 200
+    assert client.get(PANELS["finance"], headers=headers[3]).status_code == 200
+    denied = client.post("/api/finance/payroll-batches/1/decide", headers=headers[3], json={"action": "approve"})
+    assert denied.status_code == 403
+
+
+def test_issued_file_link_rechecks_permissions_after_revoke(app):
+    from website.secure_file_service import build_signed_file_url
+
+    flask_app, headers, root = app
+    client = flask_app.test_client()
+    relative = "tenants/1/payslips/example.pdf"
+    path = root / relative
+    path.parent.mkdir(parents=True)
+    path.write_bytes(b"%PDF-test")
+    with flask_app.app_context():
+        db.session.add(PaySlip(admin_id=2, month="November", year="2026", file_path=relative))
+        db.session.commit()
+        link = build_signed_file_url(relative)
+    assert client.get(link).status_code == 401
+    assert client.get(link, headers=headers[3]).status_code == 200
+    assert _change(client, headers[1], 3, 0, account="blocked").status_code == 200
+    assert client.get(link, headers=headers[3]).status_code == 403
+
+
+def test_temporary_hr_grant_and_expiry_for_non_hr_employee(app):
+    flask_app, headers, _ = app
+    client = flask_app.test_client()
+    assert client.get(PANELS["hr"], headers=headers[5]).status_code == 403
+    assert _change(client, headers[4], 5, 0, hr="manage").status_code == 200
+    assert client.get(PANELS["hr"], headers=headers[5]).status_code == 200
+    assert client.post("/api/HumanResource/reset-password", headers=headers[5], json={}).status_code == 403
+    with flask_app.app_context():
+        access = db.session.get(EmployeeModuleAccess, (2, 5))
+        access.overrides = {"hr": {"mode": "manage", "expires_on": "2020-01-01"}}
+        db.session.commit()
+    assert client.get(PANELS["hr"], headers=headers[5]).status_code == 403
+
+
+def test_finance_cannot_approve_own_work_after_receiving_extra_modules(app):
+    flask_app, headers, _ = app
+    client = flask_app.test_client()
+    assert _change(client, headers[1], 7, 0, account="manage", inventory="manage").status_code == 200
+    with flask_app.app_context():
+        ctc = CTCChangeRequest(tenant_id=1, admin_id=2, kind="employee_ctc", status="pending_finance",
+                               submitted_by_admin_id=7, payload={"basic_salary": 30000, "hra_pct": 40})
+        purchase = InventoryPurchaseRequest(tenant_id=1, request_no="PR-EXAMPLE", title="Stock", justification="Test",
+                                            requested_by_admin_id=7, status="pending_finance")
+        db.session.add_all([ctc, purchase])
+        db.session.flush()
+        ctc_id, purchase_id = ctc.id, purchase.id
+        db.session.commit()
+    action = {"action": "approve"}
+    ctc_result = client.post(f"/api/finance/ctc-approvals/{ctc_id}/decide", json=action, headers=headers[7])
+    assert ctc_result.status_code == 400
+    assert "you submitted" in ctc_result.get_json()["message"]
+    purchase_result = client.post(f"/api/inventory-purchase/{purchase_id}/finance-action", json=action, headers=headers[7])
+    assert purchase_result.status_code == 403
+    with flask_app.app_context():
+        assert db.session.get(CTCChangeRequest, ctc_id).status == "pending_finance"
+        assert db.session.get(InventoryPurchaseRequest, purchase_id).status == "pending_finance"

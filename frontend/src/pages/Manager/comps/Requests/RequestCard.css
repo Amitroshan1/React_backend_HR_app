@@ -198,6 +198,82 @@
   cursor: not-allowed;
 }
 
+.purchase-request-card {
+  margin-bottom: 12px;
+}
+
+.purchase-request-card:last-child {
+  margin-bottom: 0;
+}
+
+.purchase-request-heading {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 8px 16px;
+}
+
+.purchase-request-heading h3 {
+  margin: 2px 0 0;
+  font-size: 1rem;
+}
+
+.purchase-request-number,
+.purchase-request-meta dt {
+  color: #536774;
+  font-size: 0.75rem;
+  font-weight: 650;
+}
+
+.purchase-request-meta {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 130px), 1fr));
+  gap: 8px 12px;
+  margin: 0;
+  padding: 10px;
+  border-radius: 8px;
+  background: #f1f6f7;
+}
+
+.purchase-request-meta dd {
+  margin: 2px 0 0;
+  font-size: 0.85rem;
+}
+
+.purchase-request-justification {
+  margin: 0;
+  font-size: 0.85rem;
+  white-space: pre-wrap;
+}
+
+.purchase-request-attachments {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 14px;
+  font-size: 0.8rem;
+}
+
+.purchase-request-attachments a {
+  color: #0f6964;
+  text-decoration: underline;
+}
+
+.purchase-request-card .purchase-request-remark {
+  display: block;
+  box-sizing: border-box;
+  width: 100%;
+  border: 1px solid #d1d5db;
+  border-radius: 8px;
+  padding: 8px 10px;
+  font: inherit;
+  resize: vertical;
+}
+
+.purchase-request-card .request-actions button {
+  min-height: 36px;
+}
+
 .modal-overlay {
   position: fixed;
   inset: 0;

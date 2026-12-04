@@ -4,30 +4,43 @@ from __future__ import annotations
 
 import csv
 import io
-from datetime import datetime
+from datetime import date, datetime, time, timedelta
 from typing import Any, Optional
 
 from .. import db
+from ..datetime_utils import IST, ensure_utc, isoformat_api
 from ..models.Admin_models import Admin
-from ..models.it_models import ITAssetAssignment, ITAssetTransition
+from ..models.it_models import ITAssetAssignment, ITAssetTransition, ITAssetUnit
 from .actions import ACTION_LABELS, TransitionAction
 from .flags import is_itam_flag_enabled
 from .transition_service import record_transition, serialize_transition
+
+EXPORT_ROW_LIMIT = 5000
 
 
 def timeline_enabled(config=None) -> bool:
     return is_itam_flag_enabled("itam_timeline_v1", config)
 
 
-def _parse_dt(value: Optional[str]) -> Optional[datetime]:
+def _date_only(value: Optional[str]) -> bool:
+    return len((value or "").strip()) == 10
+
+
+def _parse_dt(value: Optional[str], *, end_of_day: bool = False) -> Optional[datetime]:
+    """Convert an IST calendar date or an ISO instant to the database's naive UTC."""
     if not value:
         return None
-    raw = str(value).strip()
+    raw = value.strip()
     try:
-        if len(raw) == 10:
-            return datetime.strptime(raw, "%Y-%m-%d")
-        return datetime.fromisoformat(raw.replace("Z", "+00:00")).replace(tzinfo=None)
-    except Exception:
+        if _date_only(raw):
+            day = date.fromisoformat(raw)
+            if end_of_day:
+                day += timedelta(days=1)
+            instant = datetime.combine(day, time.min, tzinfo=IST)
+        else:
+            instant = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+        return ensure_utc(instant).replace(tzinfo=None)
+    except (ValueError, OverflowError):
         return None
 
 
@@ -46,12 +59,14 @@ def query_transitions(
     actor_admin_id: Optional[int] = None,
     parcel_only: bool = False,
     exclude_parcel: bool = False,
+    for_export: bool = False,
 ) -> dict[str, Any]:
     """Paginated timeline for a unit / license / catalog item, or org-wide activity log."""
+    from ..tenant_context import tenant_admin_query
     from .tenancy import it_query
 
-    page = max(1, int(page or 1))
-    limit = max(1, min(200, int(limit or 50)))
+    page = 1 if for_export else max(1, int(page or 1))
+    limit = EXPORT_ROW_LIMIT if for_export else max(1, min(200, int(limit or 50)))
 
     query = it_query(ITAssetTransition)
     if asset_unit_id is not None:
@@ -104,27 +119,33 @@ def query_transitions(
     needle = (q or "").strip()
     if needle:
         like = f"%{needle}%"
+        matching_actions = [code for code, label in ACTION_LABELS.items() if needle.casefold() in label.casefold()]
+        matching_units = it_query(ITAssetUnit).filter(
+            ITAssetUnit.serial_number.ilike(like)
+        ).with_entities(ITAssetUnit.id)
         query = query.filter(
             db.or_(
                 ITAssetTransition.remark.ilike(like),
                 ITAssetTransition.reason_code.ilike(like),
                 ITAssetTransition.action_code.ilike(like),
+                ITAssetTransition.action_code.in_(matching_actions),
                 ITAssetTransition.transition_code.ilike(like),
                 ITAssetTransition.inventory_category.ilike(like),
                 ITAssetTransition.from_status.ilike(like),
                 ITAssetTransition.to_status.ilike(like),
+                ITAssetTransition.related_json["serial_number"].as_string().ilike(like),
+                ITAssetTransition.asset_unit_id.in_(matching_units.statement),
             )
         )
 
     dt_from = _parse_dt(date_from)
-    dt_to = _parse_dt(date_to)
+    to_calendar_day = _date_only(date_to)
+    dt_to = _parse_dt(date_to, end_of_day=to_calendar_day)
     if dt_from:
         query = query.filter(ITAssetTransition.occurred_at >= dt_from)
     if dt_to:
-        # inclusive end-of-day if date-only
-        if date_to and len(str(date_to).strip()) == 10:
-            dt_to = dt_to.replace(hour=23, minute=59, second=59)
-        query = query.filter(ITAssetTransition.occurred_at <= dt_to)
+        occurred_at = ITAssetTransition.occurred_at
+        query = query.filter(occurred_at < dt_to if to_calendar_day else occurred_at <= dt_to)
 
     total = query.count()
     rows = (
@@ -137,7 +158,7 @@ def query_transitions(
     actor_ids = {r.actor_admin_id for r in rows if r.actor_admin_id}
     actors = {}
     if actor_ids:
-        for admin in Admin.query.filter(Admin.id.in_(list(actor_ids))).all():
+        for admin in tenant_admin_query().filter(Admin.id.in_(actor_ids)).all():
             actors[admin.id] = {
                 "id": admin.id,
                 "name": (admin.first_name or admin.email or f"Admin #{admin.id}"),
@@ -149,9 +170,7 @@ def query_transitions(
     unit_ids = {r.asset_unit_id for r in rows if r.asset_unit_id}
     units_by_id = {}
     if unit_ids:
-        from ..models.it_models import ITAssetUnit
-
-        for unit in ITAssetUnit.query.filter(ITAssetUnit.id.in_(list(unit_ids))).all():
+        for unit in it_query(ITAssetUnit).filter(ITAssetUnit.id.in_(unit_ids)).all():
             units_by_id[unit.id] = unit
 
     for row in rows:
@@ -230,7 +249,7 @@ def latest_by_unit_ids(unit_ids: list[int]) -> dict[int, dict]:
             "actionCode": row.action_code,
             "actionLabel": ACTION_LABELS.get(row.action_code, row.action_code),
             "remark": row.remark,
-            "occurredAt": row.occurred_at.isoformat() if row.occurred_at else None,
+            "occurredAt": isoformat_api(row.occurred_at),
             "transitionCode": row.transition_code,
         }
     return out
@@ -295,7 +314,7 @@ def timeline_to_csv(transitions: list[dict]) -> str:
 
 
 _XLSX_HEADERS = (
-    "When",
+    "When (IST)",
     "Transition code",
     "Action code",
     "Action",
@@ -337,9 +356,14 @@ def timeline_to_xlsx(transitions: list[dict]) -> io.BytesIO:
 
     for t in transitions or []:
         actor = t.get("actor") or {}
+        occurred_at = _parse_dt(t.get("occurredAt"))
+        when_ist = (
+            ensure_utc(occurred_at).astimezone(IST).replace(tzinfo=None, microsecond=0)
+            if occurred_at else None
+        )
         ws.append(
             [
-                t.get("occurredAt") or "",
+                when_ist,
                 t.get("transitionCode") or "",
                 t.get("actionCode") or "",
                 t.get("actionLabel") or "",
@@ -363,8 +387,11 @@ def timeline_to_xlsx(transitions: list[dict]) -> io.BytesIO:
             ]
         )
 
+        if when_ist is not None:
+            ws.cell(row=ws.max_row, column=1).number_format = "dd/mm/yyyy h:mm:ss AM/PM"
+
     widths = [
-        22, 16, 14, 22, 22, 12, 14, 14, 16, 18, 16, 16, 14, 14, 12, 12, 36, 12, 12, 18, 12,
+        26, 16, 14, 22, 22, 12, 14, 14, 16, 18, 16, 16, 14, 14, 12, 12, 36, 12, 12, 18, 12,
     ]
     for idx, width in enumerate(widths, start=1):
         ws.column_dimensions[get_column_letter(idx)].width = width

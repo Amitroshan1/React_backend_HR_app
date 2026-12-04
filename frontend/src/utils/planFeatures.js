@@ -172,6 +172,7 @@ export function canViewOwnAssignedAssets(user, routeEmpId) {
 
 /** IT module only. Inventory emp type does not get this. */
 export function canAccessItPanel(user) {
+  if (typeof user?.module_access?.it === 'boolean') return user.module_access.it;
   if (adminHasFullPanelAccess(user)) return true;
   if (!hasFeature('it_panel')) return false;
   return isItUser(user) || isCompanyAdmin(user);
@@ -179,23 +180,27 @@ export function canAccessItPanel(user) {
 
 /** Inventory module only. IT emp type does not get this. */
 export function canAccessInventoryPanel(user) {
+  if (typeof user?.module_access?.inventory === 'boolean') return user.module_access.inventory;
   if (adminHasFullPanelAccess(user)) return true;
   if (!hasFeature('it_panel')) return false;
   return isInventoryUser(user) || isCompanyAdmin(user);
 }
 
 export function canAccessHrPanel(user) {
+  if (typeof user?.module_access?.hr === 'boolean') return user.module_access.hr;
   if (adminHasFullPanelAccess(user) || isCompanyAdmin(user)) return true;
   return hasFeature('hr_panel') && isHrUser(user);
 }
 
 export function canAccessFinancePanel(user) {
+  if (typeof user?.module_access?.finance === 'boolean') return user.module_access.finance;
   if (adminHasFullPanelAccess(user)) return true;
   if (!hasFeature('finance_panel')) return false;
   return isFinanceUser(user) || isCompanyAdmin(user);
 }
 
 export function canAccessAccountPanel(user) {
+  if (typeof user?.module_access?.account === 'boolean') return user.module_access.account;
   if (adminHasFullPanelAccess(user)) return true;
   if (!hasFeature('account_panel')) return false;
   return isAccountUser(user) || isCompanyAdmin(user);

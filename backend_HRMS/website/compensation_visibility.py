@@ -56,11 +56,14 @@ def _emp_type(admin) -> str:
 
 
 def is_payroll_full_role(admin) -> bool:
+    from .module_access import native_action_allowed
+
     """Accounts / Finance / company Admin — operate payroll; unmasked amounts."""
     if admin is None:
         return False
     t = _emp_type(admin)
-    if t in PAYROLL_FULL_TYPES or t in COMPANY_ADMIN_TYPES:
+    module = "finance" if t.startswith("finance") else "account"
+    if t in COMPANY_ADMIN_TYPES or (t in PAYROLL_FULL_TYPES and native_action_allowed(module)):
         return True
     claims = {
         "emp_type": getattr(admin, "emp_type", None),
@@ -72,8 +75,10 @@ def is_payroll_full_role(admin) -> bool:
 
 
 def is_hr_viewer(admin) -> bool:
+    from .module_access import native_action_allowed
+
     t = _emp_type(admin)
-    if t in HR_TYPES:
+    if t in HR_TYPES and native_action_allowed("hr"):
         return True
     claims = {"emp_type": getattr(admin, "emp_type", None)}
     return is_hr_role(claims)

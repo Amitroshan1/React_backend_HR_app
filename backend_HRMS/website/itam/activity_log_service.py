@@ -21,6 +21,7 @@ def query_activity_log(
     inventory_item_id: Optional[int] = None,
     page: int = 1,
     limit: int = 50,
+    for_export: bool = False,
 ) -> dict:
     scope_key = str(scope or "").strip().lower()
     resolved = resolve_scope_actions(scope, actions)
@@ -40,6 +41,7 @@ def query_activity_log(
         limit=limit,
         parcel_only=parcel_only,
         exclude_parcel=exclude_parcel,
+        for_export=for_export,
     )
 
 

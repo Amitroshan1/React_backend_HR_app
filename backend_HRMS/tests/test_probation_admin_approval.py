@@ -1,7 +1,7 @@
 """Probation HR decision must go to Admin; employee mail only after confirm/extend approve."""
 import importlib
 import pkgutil
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from unittest.mock import patch
 
 import pytest
@@ -31,6 +31,8 @@ from website.tenant_context import register_tenant_guards  # noqa: E402
 def app():
     from website.Human_resource import hr
     from website.Admin import admin_bp
+    from website.probation_api import probation_api
+    from website.manager import manager
 
     app = Flask("probation_admin_approval")
     app.config.update(
@@ -44,6 +46,8 @@ def app():
     register_tenant_guards(app, JWTManager(app))
     app.register_blueprint(hr, url_prefix="/api/HumanResource")
     app.register_blueprint(admin_bp, url_prefix="/api/admin")
+    app.register_blueprint(probation_api, url_prefix="/api/probation")
+    app.register_blueprint(manager, url_prefix="/api/manager")
     with app.app_context():
         db.create_all()
         db.session.add(Tenant(id=1, name="One", slug="default", plan="enterprise", status="active"))
@@ -183,3 +187,124 @@ def test_admin_reject_returns_review_to_hr(app):
         assert review.hr_decision is None
         req = EmployeeProfileChangeRequest.query.get(req_id)
         assert req.status == "rejected"
+
+
+@pytest.fixture()
+def review_states(app):
+    today = date.today()
+    db.session.add(Tenant(id=2, name="Two", slug="two", plan="enterprise", status="active"))
+    for employee_id, tenant, review_status, day_offset in (
+        (4, 1, None, 2),
+        (5, 1, "reminder_sent", -2),
+        (6, 1, "pending_admin", -100),
+        (7, 1, "hr_confirmed", -4),
+        (8, 2, "manager_submitted", 2),
+    ):
+        db.session.add(Admin(
+            id=employee_id, tenant_id=tenant, email=f"employee{employee_id}@review.test",
+            emp_id=f"REV{employee_id}", emp_type="Engineering", first_name=f"Reviewer {employee_id}",
+            is_active=True, employment_status="probation", doj=today - timedelta(days=180),
+        ))
+        db.session.add(ProbationReview(
+            id=10 + employee_id, admin_id=employee_id,
+            status=review_status, probation_end_date=today + timedelta(days=day_offset),
+            reviewed_at=datetime.now() if employee_id in (6, 7, 8) else None,
+            hr_decision="confirmed" if employee_id == 7 else None,
+        ))
+    db.session.get(ProbationReview, 10).status = "reminder_sent"  # Feedback already exists.
+    db.session.commit()
+
+
+@pytest.mark.parametrize("endpoint", ["/api/HumanResource/probation-reviews", "/api/probation/hr/reviews"])
+def test_summary_remains_consistent_across_filters(app, review_states, endpoint):
+    client = app.test_client()
+    expected = {"awaiting_hr": 1, "pending_manager": 2, "overdue": 1, "pending_admin": 1}
+    for status, ids in {
+        "all": {10, 14, 15, 16},
+        "awaiting_hr": {10},
+        "pending_manager": {14, 15},
+        "overdue": {15},
+        "pending_admin": {16},
+        "closed": {17},
+    }.items():
+        response = client.get(endpoint, query_string={"status": status}, headers=_hr_headers(app))
+        assert response.status_code == 200, response.get_json()
+        body = response.get_json()
+        assert body["summary"] == {"total": len(ids), **expected}
+        assert {row["id"] for row in body["reviews"]} == ids
+    invalid = client.get(endpoint, query_string={"status": "unknown"}, headers=_hr_headers(app))
+    assert invalid.status_code == 400
+
+
+@pytest.mark.parametrize("endpoint", ["/api/HumanResource/probation-decision", "/api/probation/hr/decision"])
+def test_hr_decision_updates_card_counts_and_filters(app, review_states, endpoint):
+    client = app.test_client()
+    response = client.post(endpoint, json={"probation_review_id": 10, "decision": "confirmed"}, headers=_hr_headers(app))
+    assert response.status_code == 200, response.get_json()
+    body = client.get("/api/HumanResource/probation-reviews?status=pending_admin", headers=_hr_headers(app)).get_json()
+    assert body["summary"]["awaiting_hr"] == 0
+    assert body["summary"]["pending_admin"] == 2
+    assert {row["id"] for row in body["reviews"]} == {10, 16}
+
+
+def test_cross_company_decisions_and_confirmation_letters_are_scoped(app, review_states):
+    client = app.test_client()
+    headers = _hr_headers(app)
+    for path in ("/api/HumanResource/probation-decision", "/api/probation/hr/decision"):
+        actual = client.post(path, json={"probation_review_id": 18, "decision": "confirmed"}, headers=headers)
+        assert actual.status_code == 404
+    assert db.session.get(ProbationReview, 18).status == "manager_submitted"
+
+    pdf = "/api/HumanResource/employees/{}/confirmation-letter/pdf"
+    assert client.get(pdf.format(8), headers=headers).status_code == 404
+    assert client.get(pdf.format(3), headers=headers).status_code == 400
+    result = client.get(pdf.format(7), headers=headers)
+    assert result.status_code == 200
+    assert result.mimetype == "application/pdf"
+    assert result.data.startswith(b"%PDF")
+
+
+
+def test_manager_submission_moves_the_review_between_hr_counts(app, review_states, monkeypatch):
+    from website.models.manager_model import ManagerContact
+
+    employee = db.session.get(Admin, 4)
+    employee.circle = "NHQ"
+    db.session.add(Admin(
+        id=9, tenant_id=1, email="manager@review.test", emp_id="M1", emp_type="Manager",
+        first_name="Reporting Manager", circle="NHQ", is_active=True,
+    ))
+    db.session.add(ManagerContact(tenant_id=1, circle_name="NHQ", user_type="Engineering", l1_admin_id=9))
+    db.session.commit()
+    monkeypatch.setattr("website.manager.send_probation_review_submitted_email", lambda *args, **kwargs: None)
+    token = create_access_token(identity="9", additional_claims={"tenant_id": 1, "emp_type": "Manager"})
+    manager_headers = {"Authorization": f"Bearer {token}"}
+    client = app.test_client()
+
+    pending = client.get("/api/manager/probation-reviews-due", headers=manager_headers)
+    assert pending.status_code == 200, pending.get_json()
+    assert 14 in {row["id"] for row in pending.get_json()["reviews"]}
+    submitted = client.post("/api/manager/probation-review", headers=manager_headers, json={
+        "probation_review_id": 14, "rating": "4", "manager_recommendation": "confirm", "feedback": "Ready.",
+    })
+    assert submitted.status_code == 200, submitted.get_json()
+
+    hr_list = client.get("/api/HumanResource/probation-reviews?status=awaiting_hr", headers=_hr_headers(app)).get_json()
+    assert hr_list["summary"]["awaiting_hr"] == 2
+    assert hr_list["summary"]["pending_manager"] == 1
+    assert {row["id"] for row in hr_list["reviews"]} == {10, 14}
+
+
+def test_probation_cycle_sync_preserves_review_waiting_for_admin(app, review_states):
+    from website.commands.probation import sync_probation_for_admin
+
+    employee = db.session.get(Admin, 6)
+    review = db.session.get(ProbationReview, 16)
+    end = date.today() + timedelta(days=1)
+    employee.probation_end_date = end
+    review.probation_end_date = end
+    db.session.commit()
+    result = sync_probation_for_admin(employee, send_notifications=False)
+    assert result["review"].id == review.id
+    assert review.status == STATUS_PENDING_ADMIN
+    assert review.reminder_sent_at is None

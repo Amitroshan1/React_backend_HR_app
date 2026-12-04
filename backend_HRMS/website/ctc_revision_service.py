@@ -84,15 +84,21 @@ def previous_revision_before(admin_id: int, effective_from: date) -> dict | None
     return None
 
 
-def parse_effective_from(val) -> date:
+def parse_effective_from(val, *, strict=False) -> date:
     if val is None:
         return date.today()
-    if isinstance(val, date) and not isinstance(val, datetime):
-        return val
     if isinstance(val, datetime):
         return val.date()
-    s = str(val).strip()[:10]
+    if isinstance(val, date):
+        return val
+    s = str(val).strip()
+    if not strict:
+        s = s[:10]
     try:
+        if strict and (len(s) != 10 or s[4] != "-" or s[7] != "-"):
+            raise ValueError
         return date.fromisoformat(s)
     except ValueError:
+        if strict:
+            raise ValueError("Enter a valid CTC effective date (YYYY-MM-DD).") from None
         return date.today()

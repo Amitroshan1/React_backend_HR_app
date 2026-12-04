@@ -24,7 +24,7 @@ from .tenant_context import (
 )
 from .models.query import Query, QueryReply
 from .models.notification import Notification
-from .email import notify_query_event, send_query_closed_email
+from .email import notify_query_event
 from .models.emp_detail_models import Employee
 from .models.manager_model import ManagerContact
 from .manager_utils import get_manager_detail
@@ -32,7 +32,6 @@ from werkzeug.utils import secure_filename
 from .datetime_utils import isoformat_api, utc_now
 import json
 import os
-import re
 import time
 import uuid
 
@@ -147,22 +146,6 @@ def _attachment_display_name(stored_name):
     if "_" in name:
         return name.split("_", 1)[1] or name
     return name
-DEPARTMENT_ROLES = {
-    "human resource",
-    "human resources",
-    "hr",
-    "accounts",
-    "account",
-    "accountant",
-    "it",
-    "it department",
-    "inventory",
-    "admin",
-    "administration",
-    "engineering",
-}
-
-
 def _norm(value):
     return (value or "").strip().lower()
 
@@ -173,9 +156,9 @@ def _department_variants(department):
     variants = {d}
     if d in {"human resource", "human resources", "hr"}:
         variants.update({"human resource", "human resources", "hr"})
-    elif d in {"it", "it department", "engineering", "inventory"}:
-        # IT staff (+ inventory emp_type) see IT queries; include legacy Inventory tags.
-        variants.update({"it", "it department", "engineering", "inventory"})
+    elif d in {"it", "it department", "information technology", "engineering", "inventory"}:
+        # Legacy ticket tags belong to the IT inbox.
+        variants.update({"it", "it department", "information technology", "engineering", "inventory"})
     elif d in {"accounts", "account", "accountant"}:
         variants.update({"accounts", "account", "accountant"})
     elif d in {"admin", "administration"}:
@@ -246,33 +229,56 @@ def _query_belongs_to_inbox(query_department, inbox_department):
     return _norm(query_department) in labels
 
 
-def _can_access_inbox_department(admin, emp_type, inbox_department):
-    """Whether this user may open the given department query inbox."""
-    from .plan_features import (
-        is_accounts_role,
-        is_hr_role,
-        is_it_role,
-        is_org_admin,
+_QUERY_MODULES = {"Human Resource": "hr", "Accounts": "account", "IT": "it"}
+
+
+def _stored_department(name):
+    if _norm(name) == "engineering":
+        return "IT"  # Legacy ticket tag, never a staff permission.
+    return _canonical_inbox_department(name)
+
+
+def _can_access_inbox_department(admin, inbox_department, *, write=False):
+    """Use the current department role or an explicit grant, never a job title."""
+    from .module_access import override_mode, role_default
+    from .plan_features import get_plan, has_feature
+
+    module = _QUERY_MODULES.get(_stored_department(inbox_department))
+    if admin is None or not module or admin.is_active is False or admin.is_exited:
+        return False
+    mode = override_mode(module)
+    if mode == "blocked" or (write and mode == "view"):
+        return False
+    if module != "hr" and not has_feature(f"{module}_panel", get_plan(tenant_id=tenant_id_for_admin(admin))):
+        return False
+    if mode in {"manage", "view"}:
+        return True
+    return not can_review_all_company_queries(admin) and role_default(admin, module)
+
+
+def can_review_all_company_queries(admin):
+    from .module_access import is_protected_admin
+
+    return bool(admin and is_protected_admin(admin))
+
+
+def query_visibility_filter(admin, *, admin_oversight=False):
+    if admin_oversight and can_review_all_company_queries(admin):
+        return Query.id.isnot(None)
+    if not admin:
+        return Query.id.is_(None)
+    return or_(
+        Query.admin_id == admin.id,
+        *(_query_department_sql_filter(dept) for dept in _QUERY_MODULES
+          if _can_access_inbox_department(admin, dept)),
     )
 
-    target = _canonical_inbox_department(inbox_department)
-    if not target:
-        return False
 
-    natural = _resolve_department_for_inbox(admin, emp_type)
-    if natural and _canonical_inbox_department(natural) == target:
-        return True
-
-    claims = {"emp_type": emp_type or getattr(admin, "emp_type", None)}
-    if is_org_admin(claims):
-        return True
-    if target == "IT" and is_it_role(claims):
-        return True
-    if target == "Human Resource" and is_hr_role(claims):
-        return True
-    if target == "Accounts" and is_accounts_role(claims):
-        return True
-    return False
+def visible_query_notifications(query, admin):
+    visible_ids = _tenant_queries(tenant_id_for_admin(admin)).filter(
+        query_visibility_filter(admin),
+    ).with_entities(Query.id)
+    return query.filter(or_(Notification.notif_type != "query", Notification.entity_id.in_(visible_ids)))
 
 
 def _tenant_queries(tenant_id=None):
@@ -286,14 +292,29 @@ def _get_tenant_query(query_id):
 
 
 def _department_recipients(department, exclude_admin_id=None, tenant_id=None):
-    """Staff of one tenant whose emp_type matches the query department (for notifications)."""
-    dept_options = _department_variants(department)
-    filters = [func.lower(func.coalesce(Admin.emp_type, "")) == val for val in dept_options]
-    q = tenant_admin_query(tenant_id).filter(or_(*filters))
-    q = q.filter(or_(Admin.is_exited == False, Admin.is_exited.is_(None)))
-    if exclude_admin_id:
-        q = q.filter(Admin.id != exclude_admin_id)
-    return q.all()
+    from .models.company_setting import EmployeeModuleAccess
+    from .module_access import _active_mode, role_default
+    from .plan_features import get_plan, has_feature
+
+    module = _QUERY_MODULES.get(_stored_department(department))
+    if not module or (module != "hr" and not has_feature(f"{module}_panel", get_plan(tenant_id=tenant_id))):
+        return []
+    people = tenant_admin_query(tenant_id).filter(
+        or_(Admin.is_active.is_(None), Admin.is_active.is_(True)),
+        or_(Admin.is_exited.is_(None), Admin.is_exited.is_(False)),
+        Admin.id != exclude_admin_id,
+    ).outerjoin(
+        EmployeeModuleAccess,
+        (EmployeeModuleAccess.admin_id == Admin.id) & (EmployeeModuleAccess.tenant_id == tenant_id),
+    ).add_entity(EmployeeModuleAccess)
+    recipients = []
+    for person, policy in people:
+        if can_review_all_company_queries(person):
+            continue
+        mode = _active_mode((policy.overrides or {}).get(module)) if policy else None
+        if (mode in {"view", "manage"} if mode is not None else role_default(person, module)):
+            recipients.append(person)
+    return recipients
 
 
 def count_new_queries_for_department_staff(emp_type, admin=None):
@@ -303,7 +324,7 @@ def count_new_queries_for_department_staff(emp_type, admin=None):
     """
     if admin is None and emp_type is None:
         return 0
-    department = _resolve_department_for_inbox(admin, emp_type) if admin else _emp_type_to_department(emp_type)
+    department = _resolve_department_for_inbox(admin) if admin else _emp_type_to_department(emp_type)
     if not department:
         return 0
     return _tenant_queries(tenant_id_for_admin(admin) if admin else None).filter(
@@ -319,13 +340,11 @@ def count_department_query_unread(admin_id, emp_type=None):
     admin = db.session.get(Admin, admin_id)
     if not admin:
         return 0
-    if _resolve_department_for_inbox(admin, emp_type) is None:
+    if _resolve_department_for_inbox(admin) is None:
         return 0
-    return Notification.query.filter_by(
-        recipient_admin_id=admin_id,
-        notif_type="query",
-        is_read=False,
-    ).count()
+    return visible_query_notifications(Notification.query.filter_by(
+        recipient_admin_id=admin_id, notif_type="query", is_read=False,
+    ), admin).count()
 
 
 def _unread_counts_by_query_id(admin_id, query_ids):
@@ -359,93 +378,22 @@ def _emp_type_to_department(emp_type):
     return None
 
 
-def _infer_department_from_text(value):
-    text = (value or "").strip()
-    if not text:
-        return None
-    n = _norm(text)
-    # Super Admin is not a department inbox; avoid matching "admin" inside that label.
-    if "super" in n and "admin" in n:
-        return None
-    if re.search(r"\bhuman\s+resources?\b|\bhr\b", text, re.I):
-        return "Human Resource"
-    if re.search(r"\binformation\s+technology\b|\bit\s+department\b|\bit\b|\binventory\b", text, re.I):
-        return "IT"
-    if re.search(r"\baccounts\b|\baccountant\b|\baccount\b", text, re.I):
-        return "Accounts"
-    if re.search(r"\badministration\b", text, re.I):
-        return "Administration"
-    if n in {"admin", "administrator"}:
-        return "Administration"
-    return None
-
-
-def _resolve_department_for_inbox(admin, jwt_emp_type=None):
-    """Map a staff user to their query inbox department (JWT, profile, or job title)."""
+def _resolve_department_for_inbox(admin):
+    """Prefer the home department, then an explicitly granted inbox."""
     if not admin:
         return None
-
-    candidates = []
-    for value in (jwt_emp_type, getattr(admin, "emp_type", None)):
-        if value and str(value).strip():
-            candidates.append(str(value).strip())
-
-    employee = Employee.query.filter_by(admin_id=admin.id).first()
-    if employee and getattr(employee, "designation", None):
-        candidates.append(str(employee.designation).strip())
-
-    seen = set()
-    for cand in candidates:
-        key = cand.lower()
-        if key in seen:
-            continue
-        seen.add(key)
-
-        dept = _emp_type_to_department(cand)
-        if dept:
-            return dept
-
-        if _norm(cand) in DEPARTMENT_ROLES:
-            inferred = _infer_department_from_text(cand)
-            if inferred:
-                return inferred
-
-        inferred = _infer_department_from_text(cand)
-        if inferred:
-            return inferred
-
-    return None
+    primary = _canonical_inbox_department(admin.emp_type)
+    if primary and _can_access_inbox_department(admin, primary):
+        return primary
+    return next((dept for dept in _QUERY_MODULES if _can_access_inbox_department(admin, dept)), None)
 
 
-def _department_staff_can_close(emp_type):
-    """Who may close queries on behalf of the department (matches inbox roles + engineering)."""
-    n = _norm(emp_type)
-    return n in {
-        "human resource",
-        "human resources",
-        "hr",
-        "accounts",
-        "engineering",
-        "it",
-        "it department",
-        "inventory",
-        "admin",
-        "administration",
-    }
-
-
-def _can_access_query(admin, emp_type, query_obj):
-    if not admin:
+def _can_access_query(admin, query_obj, *, write=False):
+    if not admin or not admin_id_in_tenant(query_obj.admin_id, tenant_id_for_admin(admin)):
         return False
     if query_obj.admin_id == admin.id:
         return True
-    if not admin_id_in_tenant(query_obj.admin_id, tenant_id_for_admin(admin)):
-        return False
-
-    department = _resolve_department_for_inbox(admin, emp_type)
-    if not department:
-        return False
-    return _query_belongs_to_inbox(query_obj.department, department)
+    return _can_access_inbox_department(admin, query_obj.department, write=write)
 
 
 def _create_notifications_for_admins(admins, title, body, query_id):
@@ -485,101 +433,41 @@ def _create_query_notification_to_owner(query_obj, title, body, actor_admin_id=N
 @query.route("/queries", methods=["POST"])
 @jwt_required()
 def create_query_api():
-    claims = get_jwt()
-    email = claims.get("email")
-
     admin = current_admin()
     if not admin:
         return jsonify({"success": False, "message": "User not found"}), 404
 
-    data = request.form if request.form else (request.get_json(silent=True) or {})
-    title = (data.get("title") or "").strip() if not isinstance(data.get("title"), list) else ""
-    query_text = (data.get("query_text") or "").strip() if not isinstance(data.get("query_text"), list) else ""
+    data = request.form if request.form else request.get_json(silent=True)
+    if not hasattr(data, "get"):
+        return jsonify(success=False, message="Provide the query details."), 400
+    title, query_text = (data.get(name) for name in ("title", "query_text"))
+    if not all(isinstance(value, str) and value.strip() for value in (title, query_text)):
+        return jsonify(success=False, message="A title and message are required."), 400
+    title, query_text = title.strip(), query_text.strip()
 
-    # Multi-department: form getlist, JSON array, or comma-separated single field
-    departments = []
-    if request.form:
-        departments = [
-            (d or "").strip()
-            for d in (request.form.getlist("department") or request.form.getlist("departments") or [])
-            if (d or "").strip()
-        ]
-        if not departments:
-            raw = (request.form.get("department") or "").strip()
-            if raw:
-                departments = [p.strip() for p in raw.split(",") if p.strip()]
-    else:
-        raw_depts = data.get("departments")
-        if raw_depts is None:
-            raw_depts = data.get("department")
-        if isinstance(raw_depts, (list, tuple)):
-            departments = [str(d).strip() for d in raw_depts if str(d).strip()]
-        elif raw_depts:
-            departments = [p.strip() for p in str(raw_depts).split(",") if p.strip()]
+    from .plan_features import canonical_query_department, is_allowed_query_department, plan_forbidden_response
 
-    # De-dupe preserving order
-    seen = set()
-    unique_departments = []
-    for d in departments:
-        key = d.lower()
-        if key in seen:
-            continue
-        seen.add(key)
-        unique_departments.append(d)
-    departments = unique_departments
+    submitted = []
+    for key in ("department", "departments"):
+        values = request.form.getlist(key) if request.form else data.get(key, [])
+        if not isinstance(values, list):
+            values = [values]
+        for value in values:
+            if not isinstance(value, str) or not value.strip():
+                return jsonify(success=False, message="Choose one valid department."), 400
+            submitted.extend(value.split(","))
+    departments = {canonical_query_department(value) for value in submitted}
+    if len(departments) != 1 or None in departments:
+        return jsonify(success=False, message="Select exactly one department for this query."), 400
+    department = departments.pop()
+    if not is_allowed_query_department(department):
+        return plan_forbidden_response("query_hr_and_accounts" if department == "Accounts" else "query_all_departments")
 
-    if not title or not departments or not query_text:
-        return jsonify({
-            "success": False,
-            "message": "title, department(s) and query_text are required"
-        }), 400
-
-    from .plan_features import (
-        QUERY_DEPARTMENT_CANONICAL,
-        canonical_query_department,
-        has_feature,
-        is_allowed_query_department,
-        plan_forbidden_response,
-    )
-
-    # Normalize to canonical raise targets only (Human Resource / IT / Accounts).
-    normalized = []
-    seen_canon = set()
-    for raw_dept in departments:
-        canon = canonical_query_department(raw_dept)
-        if not canon or canon not in QUERY_DEPARTMENT_CANONICAL:
-            return jsonify({
-                "success": False,
-                "message": f"Invalid department: {raw_dept}. Choose Human Resource, IT, or Accounts.",
-            }), 400
-        if not is_allowed_query_department(canon):
-            required = (
-                "query_hr_and_accounts"
-                if has_feature("query_hr_and_accounts")
-                else "query_all_departments"
-            )
-            return plan_forbidden_response(required)
-        if canon in seen_canon:
-            continue
-        seen_canon.add(canon)
-        normalized.append(canon)
-    departments = normalized
-
-    if not departments:
-        return jsonify({
-            "success": False,
-            "message": "title, department(s) and query_text are required"
-        }), 400
-
-    files = request.files.getlist("files") if request.files else []
+    files = [file for file in request.files.getlist("files") if file and file.filename]
     saved_files = []
 
     if files:
-        upload_dir = _query_upload_dir(tenant_id_for_admin(admin))
-        os.makedirs(upload_dir, exist_ok=True)
         for file in files:
-            if not file or not file.filename:
-                continue
             file.seek(0, os.SEEK_END)
             size = file.tell()
             file.seek(0)
@@ -589,56 +477,33 @@ def create_query_api():
                     "message": f"{file.filename} exceeds 2MB limit"
                 }), 413
 
-            safe_name = secure_filename(file.filename)
+        upload_dir = _query_upload_dir(tenant_id_for_admin(admin))
+        os.makedirs(upload_dir, exist_ok=True)
+        for file in files:
+            safe_name = secure_filename(file.filename) or "attachment"
             unique_name = f"{uuid.uuid4().hex}_{safe_name}"
             file.save(os.path.join(upload_dir, unique_name))
             saved_files.append(unique_name)
 
-    photo_json = json.dumps(saved_files) if saved_files else None
-    created_ids = []
-    for department in departments:
-        query_obj = Query(
-            admin_id=admin.id,
-            title=title,
-            department=department,
-            query_text=query_text,
-            created_at=utc_now(),
-            photo=photo_json,
-        )
-        db.session.add(query_obj)
-        db.session.flush()
-        created_ids.append(query_obj.id)
-
-        try:
-            notify_query_event(query_obj, action="created")
-        except Exception:
-            pass
-
-        recipients = _department_recipients(department, exclude_admin_id=admin.id)
-        _create_notifications_for_admins(
-            recipients,
-            title=f"New Query: {title}",
-            body=f"{admin.first_name or admin.email} raised a query for {department}.",
-            query_id=query_obj.id,
-        )
-
+    query_obj = Query(
+        admin_id=admin.id, title=title, department=department, query_text=query_text,
+        created_at=utc_now(), photo=json.dumps(saved_files) if saved_files else None,
+    )
+    db.session.add(query_obj)
+    db.session.flush()
+    query_id = query_obj.id
+    recipients = _department_recipients(department, exclude_admin_id=admin.id, tenant_id=tenant_id_for_admin(admin))
+    _create_notifications_for_admins(
+        recipients, title=f"New Query: {title}",
+        body=f"{admin.first_name or admin.email} raised a query for {department}.", query_id=query_id,
+    )
     db.session.commit()
+    notify_query_event(query_obj, action="created")
 
-    dept_label = ", ".join(departments)
-    return jsonify({
-        "success": True,
-        "message": (
-            f"Query created for {dept_label}"
-            if len(departments) == 1
-            else f"Query created for {len(departments)} departments: {dept_label}"
-        ),
-        "query_id": created_ids[0] if created_ids else None,
-        "query_ids": created_ids,
-        "departments": departments,
-    }), 201
-
-
-
+    return jsonify(
+        success=True, message=f"Query created for {department}",
+        query_id=query_id, query_ids=[query_id], departments=[department],
+    ), 201
 
 
 #for employee to view all queries
@@ -793,10 +658,6 @@ def _department_inbox_response(admin, department):
 @jwt_required()
 def department_queries():
     try:
-        claims = get_jwt()
-        emp_type = claims.get("emp_type")
-
-        email = get_jwt().get("email")
         admin = current_admin()
         if not admin:
             return jsonify({"success": False, "message": "User not found"}), 404
@@ -806,10 +667,10 @@ def department_queries():
             department = _canonical_inbox_department(requested)
             if not department:
                 return jsonify({"success": False, "message": "Invalid department"}), 400
-            if not _can_access_inbox_department(admin, emp_type, department):
+            if not _can_access_inbox_department(admin, department):
                 return jsonify({"success": False, "message": "Unauthorized"}), 403
         else:
-            department = _resolve_department_for_inbox(admin, emp_type)
+            department = _resolve_department_for_inbox(admin)
             if not department:
                 return jsonify({"success": False, "message": "Unauthorized"}), 403
             department = _canonical_inbox_department(department) or department
@@ -826,15 +687,12 @@ def department_queries():
 def it_department_queries():
     """IT ticket inbox only — hard-scoped; used by IT Open Tickets panel."""
     try:
-        claims = get_jwt()
-        emp_type = claims.get("emp_type")
-        email = claims.get("email")
         admin = current_admin()
         if not admin:
             return jsonify({"success": False, "message": "User not found"}), 404
 
         department = "IT"
-        if not _can_access_inbox_department(admin, emp_type, department):
+        if not _can_access_inbox_department(admin, department):
             return jsonify({"success": False, "message": "Unauthorized"}), 403
 
         return _department_inbox_response(admin, department)
@@ -847,9 +705,6 @@ def it_department_queries():
 @query.route("/queries/<int:query_id>/mark-read", methods=["POST"])
 @jwt_required()
 def mark_query_notifications_read(query_id):
-    claims = get_jwt()
-    email = claims.get("email")
-    emp_type = claims.get("emp_type")
     admin = current_admin()
     if not admin:
         return jsonify({"success": False, "message": "User not found"}), 404
@@ -857,7 +712,7 @@ def mark_query_notifications_read(query_id):
     query_obj = _get_tenant_query(query_id)
     if not query_obj:
         return jsonify({"success": False, "message": "Query not found"}), 404
-    if not _can_access_query(admin, emp_type, query_obj):
+    if not _can_access_query(admin, query_obj):
         return jsonify({"success": False, "message": "Unauthorized"}), 403
 
     rows = Notification.query.filter_by(
@@ -885,14 +740,11 @@ def mark_query_notifications_read(query_id):
 @query.route("/queries/<int:query_id>", methods=["GET"])
 @jwt_required()
 def query_details(query_id):
-    claims = get_jwt()
-    email = claims.get("email")
-    emp_type = claims.get("emp_type")
     admin = current_admin()
     query_obj = _get_tenant_query(query_id)
     if not query_obj:
         return jsonify({"success": False, "message": "Query not found"}), 404
-    if not _can_access_query(admin, emp_type, query_obj):
+    if not _can_access_query(admin, query_obj):
         return jsonify({"success": False, "message": "Unauthorized"}), 403
 
     attachments = _parse_query_attachments(query_obj.photo)
@@ -944,9 +796,6 @@ def query_details(query_id):
 @query.route("/queries/<int:query_id>/files/<path:filename>", methods=["GET"])
 @jwt_required()
 def download_query_file(query_id, filename):
-    claims = get_jwt()
-    email = claims.get("email")
-    emp_type = claims.get("emp_type")
     admin = current_admin()
     if not admin:
         return jsonify({"success": False, "message": "User not found"}), 404
@@ -954,7 +803,7 @@ def download_query_file(query_id, filename):
     query_obj = _get_tenant_query(query_id)
     if not query_obj:
         return jsonify({"success": False, "message": "Query not found"}), 404
-    if not _can_access_query(admin, emp_type, query_obj):
+    if not _can_access_query(admin, query_obj):
         return jsonify({"success": False, "message": "Unauthorized"}), 403
 
     stored = (filename or "").strip()
@@ -991,15 +840,11 @@ def download_query_file(query_id, filename):
 @query.route("/queries/<int:query_id>/reply", methods=["POST"])
 @jwt_required()
 def reply_query(query_id):
-    claims = get_jwt()
-    email = claims.get("email")
-    emp_type = claims.get("emp_type")
-
     admin = current_admin()
     query_obj = _get_tenant_query(query_id)
     if not query_obj:
         return jsonify({"success": False, "message": "Query not found"}), 404
-    if not _can_access_query(admin, emp_type, query_obj):
+    if not _can_access_query(admin, query_obj, write=True):
         return jsonify({"success": False, "message": "Unauthorized"}), 403
 
     data = request.get_json() or {}
@@ -1008,7 +853,7 @@ def reply_query(query_id):
     if not reply_text:
         return jsonify({"success": False, "message": "reply_text required"}), 400
 
-    user_type = "DEPARTMENT" if _resolve_department_for_inbox(admin, emp_type) else "EMPLOYEE"
+    user_type = "EMPLOYEE" if query_obj.admin_id == admin.id else "DEPARTMENT"
 
     reply = QueryReply(
         query_id=query_id,
@@ -1031,7 +876,7 @@ def reply_query(query_id):
             actor_admin_id=admin.id,
         )
     else:
-        recipients = _department_recipients(query_obj.department, exclude_admin_id=admin.id)
+        recipients = _department_recipients(query_obj.department, exclude_admin_id=admin.id, tenant_id=tenant_id_for_admin(admin))
         _create_notifications_for_admins(
             recipients,
             title=f"Employee Reply: {query_obj.title}",
@@ -1055,10 +900,6 @@ def reply_query(query_id):
 @query.route("/queries/<int:query_id>/close", methods=["POST"])
 @jwt_required()
 def close_query_api(query_id):
-
-    claims = get_jwt()
-    emp_type = claims.get("emp_type")
-    closed_by_email = claims.get("email")
     closed_by_admin = current_admin()
     query_obj = _get_tenant_query(query_id)
 
@@ -1067,43 +908,23 @@ def close_query_api(query_id):
     if not query_obj:
         return jsonify({"success": False, "message": "Query not found"}), 404
 
+    if not _can_access_query(closed_by_admin, query_obj, write=True):
+        return jsonify(success=False, message="Unauthorized"), 403
     if query_obj.status == "Closed":
-        return jsonify({"success": True, "message": "Query already closed"}), 200
-
-    allowed = _can_access_query(closed_by_admin, emp_type, query_obj) and (
-        query_obj.admin_id == closed_by_admin.id
-        or _department_staff_can_close(emp_type)
-    )
-    if not allowed:
-        return jsonify({"success": False, "message": "Unauthorized"}), 403
+        return jsonify(success=True, message="Query already closed"), 200
 
     query_obj.status = "Closed"
 
     _create_query_notification_to_owner(
         query_obj=query_obj,
         title=f"Query Closed: {query_obj.title}",
-        body=f"Your query has been closed by {closed_by_email}.",
-        actor_admin_id=closed_by_admin.id if closed_by_admin else None,
+        body=f"Your query has been closed by {closed_by_admin.email}.",
+        actor_admin_id=closed_by_admin.id,
     )
 
     db.session.commit()
 
-    # 🔔 Send compiled chat email
     notify_query_event(query_obj, action="closed")
-    summary_text = " ".join((query_obj.query_text or "").split()[:20])
-    attachments = []
-    if query_obj.photo:
-        try:
-            attachments = json.loads(query_obj.photo)
-        except json.JSONDecodeError:
-            attachments = []
-    send_query_closed_email(
-        query_obj=query_obj,
-        closed_by_email=closed_by_email,
-        summary_text=summary_text,
-        attachments=attachments
-    )
-
     return jsonify({
         "success": True,
         "message": "Query closed and notification sent"
