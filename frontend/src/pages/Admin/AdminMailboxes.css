@@ -1,4 +1,4 @@
-/* Company mailboxes — Admin settings page */
+/* Company settings hub and department settings forms */
 
 .mbox-page {
   --mbox-text: #142d52;
@@ -30,13 +30,86 @@
   box-shadow: none;
 }
 
-.mbox-hero__eyebrow {
-  margin: 0 0 6px;
-  font-size: 0.6875rem;
-  font-weight: 700;
-  letter-spacing: 0.07em;
-  text-transform: uppercase;
+.mbox-back {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 16px;
   color: #0c716a;
+  font-size: 0.875rem;
+  font-weight: 650;
+  text-decoration: none;
+}
+
+.mbox-back:hover {
+  text-decoration: underline;
+}
+
+.company-settings-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+}
+
+.company-settings-card {
+  --card-accent: #08786f;
+  --card-tint: #e8f5f3;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 15px;
+  min-height: 116px;
+  box-sizing: border-box;
+  padding: 20px;
+  border: 1px solid var(--mbox-border);
+  border-radius: 14px;
+  box-shadow: 0 4px 16px rgba(20, 45, 82, 0.04);
+  background: var(--mbox-surface);
+  color: var(--mbox-text);
+  text-decoration: none;
+  transition: border-color 0.15s, box-shadow 0.15s;
+}
+
+.company-settings-card--amber { --card-accent: #96540a; --card-tint: #fff2db; }
+.company-settings-card--blue { --card-accent: #2259a0; --card-tint: #eaf2ff; }
+.company-settings-card--violet { --card-accent: #6843a0; --card-tint: #f2ebff; }
+
+.company-settings-card:hover {
+  border-color: var(--card-accent);
+  box-shadow: 0 6px 18px rgba(20, 45, 82, 0.08);
+}
+
+.company-settings-card:focus-visible,
+.mbox-back:focus-visible {
+  outline: 3px solid var(--mbox-primary);
+  outline-offset: 3px;
+}
+
+.company-settings-card__icon {
+  display: grid;
+  width: 46px;
+  height: 46px;
+  place-items: center;
+  border-radius: 12px;
+  background: var(--card-tint);
+  color: var(--card-accent);
+}
+
+.company-settings-card__copy h2 {
+  margin: 0 0 5px;
+  font-size: 1rem;
+  line-height: 1.3;
+}
+
+.company-settings-card__copy p {
+  margin: 0;
+  color: var(--mbox-muted);
+  font-size: 0.8125rem;
+  line-height: 1.45;
+}
+
+.company-settings-card__arrow {
+  color: var(--card-accent);
 }
 
 .mbox-hero h1 {
@@ -87,7 +160,7 @@
 .mbox-panel__head p {
   margin: 0;
   font-size: 0.8125rem;
-  color: #94a3b8;
+  color: var(--mbox-muted);
 }
 
 .mbox-loading {
@@ -146,44 +219,51 @@
 .mbox-field--amber { border-top-color: #f59e0b; }
 .mbox-field--slate { border-top-color: #64748b; }
 
-.mbox-notice-info {
-  margin: 0 0 14px;
-  padding: 0;
-  border: 0;
-  background: none;
-  font-size: 0.875rem;
-  line-height: 1.5;
-  color: var(--mbox-muted);
-}
-
-.mbox-notice-info strong {
-  color: var(--mbox-text);
-  font-weight: 700;
-}
-
 .mbox-notice-add {
   display: grid;
   grid-template-columns: minmax(0, 1.4fr) 110px auto;
-  gap: 8px;
-  margin: 12px 0;
+  align-items: end;
+  gap: 12px;
+  margin-bottom: 18px;
+}
+
+.mbox-notice-add label {
+  display: grid;
+  min-width: 0;
+  gap: 6px;
+  color: var(--mbox-text);
+  font-size: 0.875rem;
+  font-weight: 650;
 }
 
 .mbox-notice-add select,
 .mbox-notice-add input,
-.mbox-notice-add button,
 .mbox-notice-list button {
+  min-height: 40px;
   border: 1px solid var(--mbox-border);
   border-radius: 8px;
   padding: 8px 10px;
   font: inherit;
 }
 
-.mbox-notice-add button,
+.mbox-notice-add input,
+.mbox-notice-add select {
+  width: 100%;
+  box-sizing: border-box;
+  color: var(--mbox-text);
+  background: var(--mbox-surface);
+}
+
 .mbox-notice-list button {
   background: #e8f5f3;
   color: #0c716a;
   font-weight: 700;
   cursor: pointer;
+}
+
+.mbox-notice-list button:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
 }
 
 .mbox-notice-list {
@@ -205,6 +285,17 @@
   border-radius: 10px;
 }
 
+.mbox-notice-list li div {
+  display: grid;
+  gap: 3px;
+  overflow-wrap: anywhere;
+}
+
+.mbox-notice-list li span {
+  color: var(--mbox-muted);
+  font-size: 0.8125rem;
+}
+
 .mbox-field__label {
   font-size: 0.8125rem;
   font-weight: 700;
@@ -214,7 +305,7 @@
 .mbox-field__hint {
   font-size: 0.6875rem;
   font-weight: 500;
-  color: #94a3b8;
+  color: var(--mbox-muted);
   margin-bottom: 4px;
 }
 
@@ -283,7 +374,8 @@
     padding: 16px;
   }
 
-  .mbox-grid {
+  .mbox-grid,
+  .company-settings-grid {
     grid-template-columns: 1fr;
   }
 
@@ -293,5 +385,17 @@
 
   .mbox-btn {
     width: 100%;
+  }
+}
+
+@media (max-width: 480px) {
+  .company-settings-card {
+    gap: 12px;
+    padding: 16px;
+    min-height: 100px;
+  }
+
+  .mbox-notice-add {
+    grid-template-columns: 1fr;
   }
 }

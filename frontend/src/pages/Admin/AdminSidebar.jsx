@@ -89,6 +89,7 @@ const groups = [
 ];
 
 function linkIsActive(item, pathname, isActive) {
+  if (item.id === 'mailboxes') return isActive || ['/admin/module-access', '/admin/document-branding'].includes(pathname);
   if (item.id === 'customers') return pathname === '/admin/customers';
   if (item.id === 'kyb') {
     return pathname === '/admin/kyb' || /\/admin\/customers\/\d+\/kyb$/.test(pathname);

@@ -1064,32 +1064,57 @@ def company_document_branding(preview):
 
 
 @admin_bp.route("/module-access", methods=["GET"], defaults={"employee_id": None})
+@admin_bp.route("/module-access/assigned", methods=["GET"], defaults={"employee_id": None, "assigned": True})
 @admin_bp.route("/module-access/<int:employee_id>", methods=["GET", "PUT"])
 @jwt_required()
 @_admin_required
-def company_module_access(employee_id):
-    from sqlalchemy import or_
+def company_module_access(employee_id, assigned=False):
+    from sqlalchemy import case, or_
 
-    from .module_access import AccessVersionConflict, describe_access, is_protected_admin, save_access
+    from .module_access import MODULES, AccessVersionConflict, describe_access, is_protected_admin, save_access
+    from .models.company_setting import EmployeeModuleAccess
     from .tenant_context import tenant_admin_query, tenant_id_for_admin
 
     actor = current_admin()
     if not actor or not is_protected_admin(actor):
         return jsonify(success=False, message="Company Admin access is required."), 403
-    employees = tenant_admin_query(tenant_id_for_admin(actor))
+    tenant_id = tenant_id_for_admin(actor)
+    employees = tenant_admin_query(tenant_id)
 
     def summary(employee):
-        return {"id": employee.id, "name": _employee_list_row(employee)["name"],
+        return {"id": employee.id, "name": (employee.first_name or "").strip() or employee.email or "",
                 "emp_id": employee.emp_id, "department": employee.emp_type, "email": employee.email}
+
+    if assigned:
+        after_id = request.args.get("after_id", default=0, type=int)
+        page_size = 25
+        rows = employees.join(EmployeeModuleAccess, EmployeeModuleAccess.admin_id == Admin.id).add_entity(
+            EmployeeModuleAccess,
+        ).filter(
+            EmployeeModuleAccess.tenant_id == tenant_id,
+            EmployeeModuleAccess.admin_id > after_id,
+            or_(*(EmployeeModuleAccess.overrides[key]["mode"].as_string().in_(("view", "manage", "blocked"))
+                  for key in MODULES)),
+        ).order_by(EmployeeModuleAccess.admin_id).limit(page_size + 1).all()
+        assignments = []
+        for employee, policy in rows[:page_size]:
+            access = describe_access(employee, access_row=policy)
+            modules = {key: value for key, value in access["modules"].items() if value["mode"] != "default"}
+            if modules:
+                assignments.append({"employee": summary(employee), "version": access["version"], "modules": modules})
+        next_after_id = rows[page_size - 1][0].id if len(rows) > page_size else None
+        return jsonify(success=True, assignments=assignments, next_after_id=next_after_id)
 
     if employee_id is None:
         search = (request.args.get("q") or "").strip()[:100]
-        if search:
-            employees = employees.filter(or_(*(
-                field.icontains(search, autoescape=True) for field in (Admin.first_name, Admin.user_name, Admin.emp_id, Admin.email)
-            )))
-        rows = employees.order_by(Admin.first_name, Admin.id).limit(41).all()
-        return jsonify(success=True, employees=[summary(row) for row in rows[:40]], has_more=len(rows) > 40)
+        if len(search) < 2:
+            return jsonify(success=True, employees=[], has_more=False)
+        fields = (Admin.first_name, Admin.user_name, Admin.emp_id, Admin.email)
+        matches = employees.filter(or_(*(field.icontains(search, autoescape=True) for field in fields)))
+        exact = or_(*(func.lower(field) == search.lower() for field in fields))
+        page_size = 20
+        rows = matches.order_by(case((exact, 0), else_=1), Admin.first_name, Admin.id).limit(page_size + 1).all()
+        return jsonify(success=True, employees=[summary(row) for row in rows[:page_size]], has_more=len(rows) > page_size)
     target = employees.filter(Admin.id == employee_id).first()
     if target is None:
         return jsonify(success=False, message="Employee not found."), 404

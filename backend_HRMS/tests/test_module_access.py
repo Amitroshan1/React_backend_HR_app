@@ -134,6 +134,78 @@ def test_access_management_is_company_scoped_and_atomic(app):
     assert denied.status_code == 403
 
 
+def test_employee_search_requires_a_term_and_limits_tenant_matches(app):
+    flask_app, headers, _ = app
+    client = flask_app.test_client()
+    for query in ("", "?q=", "?q=%20%20", "?q=E", "?q=%25%25"):
+        assert client.get(BASE + query, headers=headers[1]).get_json()["employees"] == []
+    for query in ("example%202", "EMP2", "PERSON2%40example.test"):
+        result = client.get(f"{BASE}?q={query}", headers=headers[1]).get_json()
+        assert [employee["id"] for employee in result["employees"]] == [2]
+        assert result["employees"][0]["email"] == "person2@example.test"
+    assert client.get(f"{BASE}?q=EMP5", headers=headers[1]).get_json()["employees"] == []
+
+    with flask_app.app_context():
+        db.session.add_all(Admin(
+            id=oid, tenant_id=1, first_name=f"Another Search Test {oid}", emp_type="Engineering",
+            emp_id=f"EMP2{oid}", email=f"search{oid}@example.test",
+        ) for oid in range(100, 130))
+        db.session.commit()
+    result = client.get(f"{BASE}?q=Search", headers=headers[1]).get_json()
+    assert len(result["employees"]) == 20
+    assert result["has_more"] is True
+    exact = client.get(f"{BASE}?q=EMP2", headers=headers[1]).get_json()
+    assert exact["has_more"] is True
+    assert exact["employees"][0]["id"] == 2
+
+
+def test_assigned_access_pages_and_restores_only_the_selected_module(app):
+    flask_app, headers, _ = app
+    client = flask_app.test_client()
+    endpoint = f"{BASE}/assigned"
+    assert client.get(endpoint, headers=headers[6]).status_code == 403
+    assert client.get(endpoint, headers=headers[1]).get_json()["assignments"] == []
+    assert _change(client, headers[4], 5, 0, hr="view").status_code == 200
+    assert _change(client, headers[1], 2, 0, hr="blocked", it="view").status_code == 200
+    with flask_app.app_context():
+        db.session.add(EmployeeModuleAccess(tenant_id=1, admin_id=3, version=3, overrides={}))
+        db.session.add(EmployeeModuleAccess(tenant_id=1, admin_id=7, version=1, overrides={
+            "hr": {"mode": "view", "expires_on": "2020-01-01"},
+        }))
+        db.session.add_all(Admin(
+            id=oid, tenant_id=1, first_name=f"Assigned {oid}", emp_type="Engineering",
+            emp_id=f"Assigned{oid}", email=f"assigned{oid}@example.test",
+        ) for oid in range(100, 130))
+        db.session.flush()
+        db.session.add_all(EmployeeModuleAccess(tenant_id=1, admin_id=oid, version=1, overrides={
+            "it": {"mode": "view", "expires_on": None},
+        }) for oid in range(100, 130))
+        db.session.commit()
+    first_page = client.get(endpoint, headers=headers[1]).get_json()
+    first_ids = [item["employee"]["id"] for item in first_page["assignments"]]
+    assert first_ids == [2, 7, *range(100, 123)]
+    item, expired, *_ = first_page["assignments"]
+    assert item["version"] == 1
+    assert set(item["modules"]) == {"hr", "it"}
+    assert expired["modules"]["hr"]["expired"] is True
+    assert first_page["next_after_id"] == 122
+    next_page = client.get(f"{endpoint}?after_id=122", headers=headers[1]).get_json()
+    assert [item["employee"]["id"] for item in next_page["assignments"]] == list(range(123, 130))
+    assert next_page["next_after_id"] is None
+    assert [item["employee"]["id"] for item in client.get(endpoint, headers=headers[4]).get_json()["assignments"]] == [5]
+
+    restored = _change(client, headers[1], 2, item["version"], hr="default").get_json()
+    assert restored["version"] == 2
+    assert restored["modules"]["hr"]["effective"] == "role"
+    assert client.get(PANELS["hr"], headers=headers[2]).status_code == 200
+    assert _change(client, headers[1], 2, item["version"], it="default").status_code == 409
+    current = client.get(endpoint, headers=headers[1]).get_json()["assignments"][0]
+    assert set(current["modules"]) == {"it"}
+    assert _change(client, headers[1], 2, current["version"], it="default").status_code == 200
+    assert 2 not in [item["employee"]["id"] for item in client.get(endpoint, headers=headers[1]).get_json()["assignments"]]
+    assert client.get(PANELS["it"], headers=headers[2]).status_code == 403
+
+
 def test_issued_file_link_rechecks_permissions_after_revoke(app):
     from website.secure_file_service import build_signed_file_url
 

@@ -197,8 +197,10 @@ def test_company_mailbox_falls_back_to_env_only_for_the_default_company(app):
         assert company_mailbox("EMAIL_IT", 1) == "desk@one.com"
 
 
-def test_company_admin_edits_only_own_mailboxes(app):
+@pytest.mark.parametrize(("plan", "editable_mailbox"), [("basic", "mailbox_admin"), ("enterprise", "mailbox_it")])
+def test_company_admin_edits_only_own_mailboxes(app, plan, editable_mailbox):
     with app.app_context():
+        db.session.get(Tenant, 2).plan = plan
         db.session.add(Admin(
             id=200, tenant_id=2, email="boss@two.com", emp_id="ADM2", first_name="Boss",
             circle="NHQ", emp_type="Admin", doj=TODAY, is_active=True, is_exited=False,
@@ -220,21 +222,28 @@ def test_company_admin_edits_only_own_mailboxes(app):
     assert body["company"] == "Two"
     assert body["uses_env_fallback"] is False
     assert body["mailboxes"]["mailbox_hr"] == "hr@two.com"
+    assert editable_mailbox in body["allowed"]
+    assert ("mailbox_it" in body["allowed"]) == (plan == "enterprise")
 
-    bad = client.put("/api/admin/mailboxes", json={"mailbox_it": "not-an-email"}, headers=headers)
+    bad = client.put("/api/admin/mailboxes", json={editable_mailbox: "not-an-email"}, headers=headers)
     assert bad.status_code == 400
+    circle_rule = {"by_circle": {"NHQ": 45}}
+    assert client.put("/api/admin/notice-settings", json=circle_rule, headers=headers).status_code == 200
     saved = client.put(
         "/api/admin/mailboxes",
-        json={"mailbox_it": " Desk@Two.com ", "mailbox_hr": ""},
+        json={editable_mailbox: " Desk@Two.com ", "mailbox_hr": ""},
         headers=headers,
     )
     assert saved.status_code == 200
     mailboxes = saved.get_json()["mailboxes"]
-    assert mailboxes["mailbox_it"] == "desk@two.com" and mailboxes["mailbox_hr"] == ""
+    assert mailboxes[editable_mailbox] == "desk@two.com" and mailboxes["mailbox_hr"] == ""
+    assert client.get("/api/admin/notice-settings", headers=headers).get_json()["notice"]["by_circle"] == circle_rule["by_circle"]
+    assert client.put("/api/admin/notice-settings", json={"by_circle": {}}, headers=headers).status_code == 200
+    assert client.get("/api/admin/mailboxes", headers=headers).get_json()["mailboxes"][editable_mailbox] == "desk@two.com"
     with app.app_context():
-        assert db.session.get(Tenant, 1).mailbox_it is None
+        assert getattr(db.session.get(Tenant, 1), editable_mailbox) is None
         assert db.session.get(Tenant, 2).mailbox_accounts is None
-        assert company_mailbox("EMAIL_IT", 2) == "desk@two.com"
+        assert company_mailbox("EMAIL_IT" if plan == "enterprise" else "EMAIL_ADMIN", 2) == "desk@two.com"
         assert company_mailbox("EMAIL_HR", 2) is None
     assert client.get("/api/admin/mailboxes", headers={"Authorization": f"Bearer {staff}"}).status_code == 403
 

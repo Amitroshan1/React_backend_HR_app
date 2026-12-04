@@ -1,14 +1,19 @@
 import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { ArrowLeft, FileText, Upload } from 'lucide-react';
+import { ArrowLeft, Download, FileText, Upload } from 'lucide-react';
 import { getAccessToken } from '../../utils/authSession';
 import './AdminMailboxes.css';
 import './AdminDocumentBranding.css';
 
 const API = '/api/admin/document-branding';
+const SECTIONS = [
+  { id: 'letterhead', label: 'Letterhead', description: 'Set the company details shown on generated PDFs.' },
+  { id: 'watermark', label: 'Watermark', description: 'Choose text, the company logo, or no watermark.' },
+  { id: 'signatory', label: 'Payslip signatory', description: 'Set the name, designation, and signature shown on payslips.' },
+];
 const HEADER_FIELDS = [
-  { name: 'company_name', label: 'Company name on documents', max: 120 },
-  { name: 'address', label: 'Address (up to three lines)', max: 244, multiline: true },
+  { name: 'company_name', label: 'Company name on documents', max: 120, wide: true },
+  { name: 'address', label: 'Address (up to three lines)', max: 244, multiline: true, wide: true },
   { name: 'registration', label: 'Registration or tax ID line', max: 90 },
   { name: 'footer', label: 'Footer text', max: 120 },
 ];
@@ -29,6 +34,8 @@ async function brandingRequest(path, options = {}) {
 
 export default function AdminDocumentBranding() {
   const [form, setForm] = useState(null);
+  const [section, setSection] = useState('letterhead');
+  const [loadAttempt, setLoadAttempt] = useState(0);
   const [files, setFiles] = useState({});
   const [removed, setRemoved] = useState({});
   const [previewType, setPreviewType] = useState('payslip');
@@ -41,10 +48,13 @@ export default function AdminDocumentBranding() {
     const controller = new AbortController();
     brandingRequest(API, { signal: controller.signal })
       .then((response) => response.json())
-      .then((data) => setForm(data.branding))
+      .then((data) => {
+        if (!data.branding) throw new Error('Document branding could not be loaded.');
+        if (!controller.signal.aborted) setForm(data.branding);
+      })
       .catch((err) => { if (!controller.signal.aborted) setError(err.message); });
     return () => controller.abort();
-  }, []);
+  }, [loadAttempt]);
 
   useEffect(() => {
     return () => { if (previewUrl) URL.revokeObjectURL(previewUrl); };
@@ -68,6 +78,9 @@ export default function AdminDocumentBranding() {
       if (action === 'preview') {
         body.append('kind', previewType);
         const response = await brandingRequest(`${API}/preview`, { method: 'POST', body });
+        if (response.headers.get('Content-Type')?.split(';')[0].trim().toLowerCase() !== 'application/pdf') {
+          throw new Error('The server did not return a PDF preview.');
+        }
         setPreviewUrl(URL.createObjectURL(await response.blob()));
       } else {
         const response = await brandingRequest(API, { method: 'PUT', body });
@@ -84,10 +97,10 @@ export default function AdminDocumentBranding() {
     }
   };
 
-  const field = ({ name, label, max, multiline }) => {
-    const control = { value: form[name], maxLength: max, onChange: (event) => change(name, event.target.value) };
+  const field = ({ name, label, max, multiline, wide }) => {
+    const control = { value: form[name] ?? '', maxLength: max, onChange: (event) => change(name, event.target.value) };
     return (
-      <label className="branding-field" key={name}>
+      <label className={`branding-field${wide ? ' branding-field--wide' : ''}`} key={name}>
         <span>{label}</span>
         {multiline ? <textarea {...control} rows={3} /> : <input {...control} />}
       </label>
@@ -125,27 +138,42 @@ export default function AdminDocumentBranding() {
 
   return (
     <main className="mbox-page">
-      <div className="mbox-shell">
-        <Link className="branding-back" to="/admin/mailboxes"><ArrowLeft size={16} /> Company settings</Link>
-        <header className="mbox-hero">
+      <div className="mbox-shell branding-shell">
+        <Link className="mbox-back" to="/admin/mailboxes"><ArrowLeft size={16} aria-hidden /> Company settings</Link>
+        <header className="mbox-hero branding-header">
           <div>
             <h1>Document branding</h1>
-            <p>Customize company-issued PDFs. Published changes apply to future documents.</p>
+            <p>Set the branding for future company-issued PDFs.</p>
           </div>
+          {form && (
+            <button className="mbox-btn mbox-btn--primary branding-button" type="submit" form="document-branding-form" disabled={!!busy}>
+              <Upload size={16} aria-hidden /> {busy === 'publish' ? 'Publishing…' : 'Publish branding'}
+            </button>
+          )}
         </header>
         {error && <p role="alert" className="mbox-alert mbox-alert--error">{error}</p>}
         {message && <p role="status" className="mbox-alert mbox-alert--ok">{message}</p>}
         {!form && !error && <p role="status" className="mbox-loading">Loading branding…</p>}
+        {!form && error && (
+          <button type="button" className="mbox-btn branding-button branding-button--secondary" onClick={() => {
+            setError('');
+            setLoadAttempt((attempt) => attempt + 1);
+          }}>Retry</button>
+        )}
         {form && (
           <div className="branding-layout">
-            <form className="mbox-panel branding-settings" onSubmit={(event) => { event.preventDefault(); submit('publish'); }}>
-              <fieldset disabled={!!busy}>
-                <legend>Letterhead</legend>
+            <form id="document-branding-form" className="branding-settings" onSubmit={(event) => { event.preventDefault(); submit('publish'); }}>
+              <div className="branding-section-picker" role="group" aria-label="Branding settings">
+                {SECTIONS.map(({ id, label }) => (
+                  <button key={id} type="button" aria-pressed={section === id} onClick={() => setSection(id)}>{label}</button>
+                ))}
+              </div>
+              <p className="branding-section-description">{SECTIONS.find(({ id }) => id === section).description}</p>
+              <fieldset aria-label="Letterhead" hidden={section !== 'letterhead'} disabled={!!busy}>
                 {HEADER_FIELDS.map(field)}
                 {imageField('logo', 'Company logo')}
               </fieldset>
-              <fieldset disabled={!!busy}>
-                <legend>Watermark</legend>
+              <fieldset aria-label="Watermark" hidden={section !== 'watermark'} disabled={!!busy}>
                 <label className="branding-field">
                   <span>Watermark type</span>
                   <select value={form.watermark_mode} onChange={(event) => change('watermark_mode', event.target.value)}>
@@ -156,33 +184,36 @@ export default function AdminDocumentBranding() {
                 </label>
                 {form.watermark_mode === 'text' && field({ name: 'watermark_text', label: 'Watermark text', max: 48 })}
               </fieldset>
-              <fieldset disabled={!!busy}>
-                <legend>Payslip signatory</legend>
+              <fieldset aria-label="Payslip signatory" hidden={section !== 'signatory'} disabled={!!busy}>
                 {SIGNATORY_FIELDS.map(field)}
                 {imageField('signature', 'Authorised signature image')}
               </fieldset>
-              <button className="mbox-btn mbox-btn--primary" type="submit" disabled={!!busy}>
-                <Upload size={16} /> {busy === 'publish' ? 'Publishing…' : 'Publish branding'}
-              </button>
             </form>
 
-            <aside className="mbox-panel branding-preview" aria-label="Document preview">
-              <div className="mbox-panel__head"><h2>Preview</h2></div>
-              <label className="branding-field">
-                <span>Sample document</span>
-                <select value={previewType} disabled={!!busy} onChange={(event) => { setPreviewType(event.target.value); setPreviewUrl(''); }}>
-                  <option value="payslip">Payslip</option>
-                  <option value="acknowledgement">Asset acknowledgement</option>
-                </select>
-              </label>
-              <button type="button" className="mbox-btn" disabled={!!busy} onClick={() => submit('preview')}>
-                <FileText size={16} /> {busy === 'preview' ? 'Preparing preview…' : 'Preview PDF'}
-              </button>
-              {previewUrl && (
+            <aside className="branding-preview" aria-label="Document preview">
+              <h2>PDF preview</h2>
+              <div className="branding-preview__controls">
+                <label className="branding-field">
+                  <span>Sample document</span>
+                  <select value={previewType} disabled={!!busy} onChange={(event) => { setPreviewType(event.target.value); setPreviewUrl(''); }}>
+                    <option value="payslip">Payslip</option>
+                    <option value="acknowledgement">Asset acknowledgement</option>
+                  </select>
+                </label>
+                <button type="button" className="mbox-btn branding-button branding-button--secondary" disabled={!!busy} onClick={() => submit('preview')}>
+                  <FileText size={16} aria-hidden /> {busy === 'preview' ? 'Preparing…' : 'Preview PDF'}
+                </button>
+              </div>
+              {previewUrl ? (
                 <>
                   <iframe title="Sample PDF with document branding" src={previewUrl} />
-                  <a href={previewUrl} download="branding-preview.pdf">Download sample PDF</a>
+                  <a className="branding-preview__download" href={previewUrl} download="branding-preview.pdf"><Download size={16} aria-hidden /> Download sample PDF</a>
                 </>
+              ) : (
+                <div className="branding-preview__empty" role="status">
+                  <span className="branding-preview__file"><FileText size={28} aria-hidden /></span>
+                  <p>{busy === 'preview' ? 'Generating your sample PDF…' : 'Generate a sample PDF to review your draft.'}</p>
+                </div>
               )}
             </aside>
           </div>

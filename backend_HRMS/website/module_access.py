@@ -123,12 +123,12 @@ def role_default(admin, module):
     return bool(checks[module](role) or (module == "hr" and role in {"human resource", "human resources"}))
 
 
-def describe_access(admin, *, history=False):
+def describe_access(admin, *, history=False, access_row=None):
     from .plan_features import get_plan, has_feature
 
     tenant_id = tenant_id_for_admin(admin)
     protected = is_protected_admin(admin)
-    row = None if protected else _policy(admin)
+    row = None if protected else (access_row if access_row is not None else _policy(admin))
     overrides = row.overrides if row else {}
     plan = get_plan(tenant_id=tenant_id)
     modules = {}
@@ -142,7 +142,8 @@ def describe_access(admin, *, history=False):
             effective = "role" if inherited else "blocked"
         modules[key] = {
             "label": label, "available": available, "role_default": inherited,
-            "mode": saved["mode"], "expires_on": saved.get("expires_on"), "effective": effective,
+            "mode": saved["mode"], "expires_on": saved.get("expires_on"),
+            "expired": saved["mode"] != "default" and mode == "default", "effective": effective,
         }
     result = {"version": row.version if row else 0, "protected": protected, "modules": modules}
     if history:
