@@ -6,6 +6,8 @@ const EMPTY_PLAN = Object.freeze({
   is_platform_super_admin: false,
 });
 
+const COMPANY_ADMIN_TYPES = ['admin', 'administrator', 'administration'];
+
 let _planContext = { ...EMPTY_PLAN };
 
 function dropLegacyPlanDisk() {
@@ -58,8 +60,9 @@ export function getPlan() {
 export function isPlatformSuperAdmin(user) {
   if (getPlanContext().is_platform_super_admin) return true;
   const tid = Number(user?.tenant_id);
-  const et = String(user?.emp_type || '').trim().toLowerCase().replace(/[-_]+/g, ' ').replace(/\s+/g, ' ');
-  return tid === 1 && (et === 'super admin' || et.replace(/\s+/g, '') === 'superadmin');
+  const empType = String(user?.emp_type || '').trim().toLowerCase();
+  const compact = compactEmpType(user).replace(/\s+/g, '');
+  return tid === 1 && (COMPANY_ADMIN_TYPES.includes(empType) || compact === 'superadmin');
 }
 
 function compactEmpType(user) {
@@ -72,7 +75,7 @@ function compactEmpType(user) {
 
 export function isCompanyAdmin(user) {
   const et = compactEmpType(user) || String(user?.department || '').trim().toLowerCase();
-  return ['admin', 'administrator', 'administration'].includes(et);
+  return COMPANY_ADMIN_TYPES.includes(et);
 }
 
 /** HR Admin / Accounts Admin / Finance Admin — not company Admin or Super Admin. */

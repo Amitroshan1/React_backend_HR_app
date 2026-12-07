@@ -87,7 +87,10 @@ def _headers(app, identity, email, emp_type, tenant_id):
 def test_helpers_lock_super_admin_to_tenant_one():
     assert is_platform_super_admin({"emp_type": "Super Admin", "tenant_id": 1})
     assert not is_platform_super_admin({"emp_type": "Super Admin", "tenant_id": 2})
-    assert not is_platform_super_admin({"emp_type": "Admin", "tenant_id": 1})
+    assert is_platform_super_admin({"emp_type": "Admin", "tenant_id": 1})
+    assert not is_platform_super_admin({"emp_type": "Admin", "tenant_id": 2})
+    assert not is_platform_super_admin({"emp_type": "HR Admin", "tenant_id": 1})
+    assert not is_platform_super_admin({"emp_type": "Admin"})
     assert is_org_admin({"emp_type": "Admin", "tenant_id": 2})
     assert not is_org_admin({"emp_type": "Super Admin", "tenant_id": 2})
     assert reserved_platform_role_error(2, "SuperAdmin")
@@ -137,10 +140,23 @@ def test_company_cannot_open_customers_or_crm(app):
     assert client.get("/api/admin/crm/deals", headers=headers).status_code == 403
 
 
-def test_owner_super_admin_can_open_customers(app):
-    client = app.test_client()
-    headers = _headers(app, 1, "owner@one.com", "Super Admin", 1)
-    assert client.get("/api/admin/customers", headers=headers).status_code == 200
+@pytest.mark.parametrize("admin_id, emp_type, platform", [
+    (1, "Super Admin", True),
+    (1, "Admin", True),
+    (2, "Admin", False),
+])
+def test_login_uses_tenant_to_grant_platform_access(app, admin_id, emp_type, platform):
+    from website.auth import _issue_login_token
+
+    row = db.session.get(Admin, admin_id)
+    row.emp_type = emp_type
+    db.session.commit()
+    payload = _issue_login_token(row)
+    assert payload["is_platform_super_admin"] is platform
+    assert payload["user"]["emp_type"] == emp_type
+    headers = {"Authorization": f"Bearer {payload['token']}"}
+    response = app.test_client().get("/api/admin/customers", headers=headers)
+    assert response.status_code == (200 if platform else 403)
 
 
 def test_company_super_admin_login_is_remapped_to_admin(app):

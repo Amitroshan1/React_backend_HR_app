@@ -257,7 +257,7 @@ def reserved_platform_role_error(tenant_id, name: str) -> Optional[str]:
 
 
 def is_platform_super_admin(claims: Optional[dict] = None) -> bool:
-    """Application owner: tenant 1 + Super Admin emp_type only."""
+    """Platform access for company Admin and Super Admin roles in tenant 1."""
     claims = _jwt_claims(claims)
     from .tenant_context import DEFAULT_TENANT_ID
 
@@ -267,7 +267,8 @@ def is_platform_super_admin(claims: Optional[dict] = None) -> bool:
         return False
     if tid != DEFAULT_TENANT_ID:
         return False
-    return is_super_admin_emp_type(claims.get("emp_type") or "")
+    emp_type = claims.get("emp_type") or ""
+    return _norm_emp_type(emp_type) in ADMIN_EMP_TYPES or is_super_admin_emp_type(emp_type)
 
 
 def jwt_is_module_staff(role_fn, claims: Optional[dict] = None) -> bool:
