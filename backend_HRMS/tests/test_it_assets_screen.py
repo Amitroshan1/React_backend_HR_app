@@ -488,6 +488,18 @@ def test_query_count_does_not_grow_with_rows(view):
     assert counts[0] == counts[1], f"{view}: {counts}"
 
 
+def test_assigned_laptop_sort_excludes_large_photo_columns(on):
+    client, headers = on
+    with client.application.app_context():
+        engine = db.engine
+    with count_queries(engine) as statements:
+        result = _get(on, "/api/it/assets/screen", view="assigned", laptops=1, order="name-asc", page=1)
+    assert result["rows"]
+    unit_queries = [str(sql).lower() for sql in statements if "it_asset_units" in str(sql).lower()]
+    assert any("order by" in sql and "limit" in sql for sql in unit_queries)
+    assert all("photos_json" not in sql for sql in unit_queries)
+
+
 def test_other_tenant_rows_never_show(on):
     rows = _get(on, "/api/it/assets/screen", view="assigned")["rows"]
     assert all(r["empId"] != "IT1" or r["empName"] != "Two IT" for r in rows)

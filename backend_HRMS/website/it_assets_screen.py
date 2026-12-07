@@ -12,7 +12,7 @@ from flask_jwt_extended import jwt_required
 from sqlalchemy.orm import selectinload
 
 from . import db
-from .employee_photo import photo_url_for_admin, prime_photo_urls
+from .employee_photo import photo_url_for_admin, photo_url_for_admin_id, prime_photo_urls
 from .it import _INVENTORY_MEDIA, _admin_name, _err, _ok, it_bp
 from .it_inventory_screens import item_tab
 from .itam.tenancy import it_query
@@ -351,7 +351,7 @@ def _laptop_screen(view, order, tokens):
             ), token)
         id_col, name = unit.id, db.func.coalesce(db.func.nullif(unit.brand, ""), unit.asset_name)
 
-    total = query.count()
+    total = query.with_entities(db.func.count(id_col)).scalar()
     ordering = {
         "name-asc": (db.func.lower(name).asc(), id_col.asc()),
         "name-desc": (db.func.lower(name).desc(), id_col.asc()),
@@ -374,15 +374,20 @@ def _laptop_screen(view, order, tokens):
         } for row, code in records]
     else:
         total_assets = total
-        records = query.add_entity(Admin).order_by(*ordering).offset((params.page - 1) * 10).limit(10).all()
-        prime_photo_urls(admin.id for _, admin in records if admin is not None)
+        # MySQL filesort can fail when the sorted rows include the unit's photo JSON.
+        records = query.with_entities(
+            unit.id, unit.unit_code, unit.asset_name, unit.brand, unit.model, unit.serial_number,
+            Admin.id.label("holder_id"), Admin.emp_id, Admin.first_name, Admin.email,
+        ).order_by(*ordering).offset((params.page - 1) * 10).limit(10).all()
+        prime_photo_urls(row.holder_id for row in records if row.holder_id is not None)
         rows = []
-        for row, admin in records:
-            emp_id, emp_name, emp_photo = _employee_view(admin) if admin else ("", "—", "")
+        for row in records:
+            emp_id = row.emp_id or (str(row.holder_id) if row.holder_id is not None else "")
+            emp_name = row.first_name or row.email or (f"Admin-{row.holder_id}" if row.holder_id is not None else "—")
             rows.append({
                 "id": row.unit_code or row.id, "unitId": row.id, "name": _unit_name(row.brand, row.model, row.asset_name),
                 "category": "Hardware", "hwType": "Laptop", "serialNumber": row.serial_number,
-                "empId": emp_id, "empName": emp_name, "empPhoto": emp_photo,
+                "empId": emp_id, "empName": emp_name, "empPhoto": photo_url_for_admin_id(row.holder_id),
             })
     return _ok({
         "rows": rows, "totalAssets": total_assets,

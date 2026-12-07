@@ -133,7 +133,7 @@ export function usePagedList({
 
   return {
     ...view,
-    meta: skip ? null : result?.meta ?? null,
+    meta: skip || (append && result?.scope !== pageScope) ? null : result?.meta ?? null,
     perPage,
     enabled,
     loading: pending,
