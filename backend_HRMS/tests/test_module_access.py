@@ -93,7 +93,9 @@ def test_multiple_modules_can_be_granted_and_revoked_with_the_same_login(app):
     for name, path in PANELS.items():
         result = client.get(path, headers=worker)
         assert result.status_code == 200, (name, result.get_json())
-    assert client.get("/api/auth/employee/module-access", headers=worker).get_json()["module_access"] == dict.fromkeys(PANELS, True)
+    assert client.get("/api/auth/employee/module-access", headers=worker).get_json()["module_access"] == {
+        **dict.fromkeys(PANELS, True), "admin": False,
+    }
 
     assert client.post("/api/it/assignments/units", headers=worker, json={}).status_code == 403
     assert client.post("/api/finance/expense-claims/1/payout", headers=worker, json={}).status_code == 403
@@ -112,6 +114,45 @@ def test_multiple_modules_can_be_granted_and_revoked_with_the_same_login(app):
     assert client.post("/api/it/assignments/units", headers=worker, json={}).status_code == 403
     assert _change(client, headers[1], 2, 2, hr="default").status_code == 200
     assert client.get(PANELS["hr"], headers=worker).status_code == 200
+
+
+def test_admin_panel_view_grant_is_tenant_scoped_and_cannot_delegate_access(app):
+    flask_app, headers, _ = app
+    client = flask_app.test_client()
+    worker = headers[5]
+    dashboard = "/api/admin/dashboard"
+    assert client.get(dashboard, headers=worker).status_code == 403
+    grant = _change(client, headers[4], 5, 0, admin="view")
+    assert grant.status_code == 200
+    assert grant.get_json()["modules"]["admin"]["effective"] == "view"
+    access = client.get("/api/auth/employee/module-access", headers=worker).get_json()
+    assert access["module_access"]["admin"] is True
+    assert access["admin_view_only"] is True
+    result = client.get(dashboard, headers=worker).get_json()
+    assert result["company_total_employees"] == 2
+    assert result["can_manage_customers"] is False
+    for path in ("/api/admin/leaves", "/api/admin/resignations"):
+        assert client.get(path, headers=worker).status_code == 200
+    for path in (BASE, "/api/admin/approval-settings", "/api/admin/customers", "/api/admin/employees"):
+        assert client.get(path, headers=worker).status_code == 403
+    assert _change(client, worker, 5, 1, admin="default").status_code == 403
+    assert _change(client, headers[4], 5, 1, admin="manage").status_code == 400
+    assert _change(client, headers[4], 5, 1, admin="default").status_code == 200
+    assert client.get(dashboard, headers=worker).status_code == 403
+
+
+def test_department_admin_can_be_limited_blocked_and_restored(app):
+    flask_app, headers, _ = app
+    client = flask_app.test_client()
+    path = "/api/admin/leaves"
+    assert client.get(path, headers=headers[6]).status_code == 200
+    assert _change(client, headers[1], 6, 0, admin="view").status_code == 200
+    assert client.get(path, headers=headers[6]).status_code == 200
+    assert client.get("/api/admin/employees", headers=headers[6]).status_code == 403
+    assert _change(client, headers[1], 6, 1, admin="blocked").status_code == 200
+    assert client.get(path, headers=headers[6]).status_code == 403
+    assert _change(client, headers[1], 6, 2, admin="default").status_code == 200
+    assert client.get(path, headers=headers[6]).status_code == 200
 
 
 def test_access_management_is_company_scoped_and_atomic(app):

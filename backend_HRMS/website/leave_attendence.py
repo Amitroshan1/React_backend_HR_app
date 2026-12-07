@@ -49,13 +49,10 @@ def _notice_period_days(admin):
     return notice_period_days_for(admin)
 
 
-def _is_weekend_non_working_for_emp(emp_type: str, d: date) -> bool:
-    wd = d.weekday()  # Mon=0 ... Sun=6
-    if wd == 6:
-        return True
-    if wd == 5:
-        return (emp_type or "").strip() not in ["Human Resource", "Accounts"]
-    return False
+def _is_weekend_non_working_for_emp(emp_type: str, d: date, tenant_id=None) -> bool:
+    from .work_schedule import is_weekly_off
+
+    return is_weekly_off(d, emp_type, tenant_id)
 
 
 def _load_holiday_sets(year: int, start_date: date, end_date: date, tenant_id=None, circle=None):
@@ -249,7 +246,7 @@ def _compute_leave_days_with_sandwich(*, emp_type: str, start_date: date, end_da
         # Treat both mandatory and optional holidays as non-working for sandwich computation
         if d in mandatory_holidays or d in optional_holidays:
             return True
-        return _is_weekend_non_working_for_emp(emp_type, d)
+        return _is_weekend_non_working_for_emp(emp_type, d, tenant_id)
 
     all_days = []
     cur = start_date
@@ -293,7 +290,7 @@ def _compute_working_and_sandwich_days(*, emp_type: str, start_date: date, end_d
     def _is_non_working(d: date) -> bool:
         if d in mandatory_holidays or d in optional_holidays:
             return True
-        return _is_weekend_non_working_for_emp(emp_type, d)
+        return _is_weekend_non_working_for_emp(emp_type, d, tenant_id)
 
     all_days = []
     cur = start_date
@@ -575,12 +572,10 @@ def _attendance_summary_impl():
         if punch_out_seconds else None
     )
 
-    total_weekdays = sum(
-        1 for day in range(1, last_day.day + 1)
-        if date(selected_year, selected_month, day).weekday() < 5
-    )
+    from .work_schedule import dates_in_span
 
-    expected_work_hours = total_weekdays * 9
+    scheduled_days = sum(ctx.is_calendar_working_day(day) for day in dates_in_span(ctx.first_day, ctx.last_day))
+    expected_work_hours = scheduled_days * 9
     expected_work_seconds = expected_work_hours * 3600
     difference_seconds = total_work_seconds - expected_work_seconds
     difference_sign = "-" if difference_seconds < 0 else ""
@@ -590,6 +585,7 @@ def _attendance_summary_impl():
         "month": f"{calendar.month_name[selected_month]} {selected_year}",
         "total_present_days": total_present_days,
         "total_working_days": total_working_days,
+        "scheduled_working_days": scheduled_days,
         "unpaid_leave_days": round(unpaid_leave_days, 1),
         "average_punch_in": avg_punch_in,
         "average_punch_out": avg_punch_out,
@@ -1172,6 +1168,19 @@ def submit_wfh():
             "success": False,
             "message": "End date must be on or after start date"
         }), 400
+
+    from .holiday_resolver import holiday_map_for_admin_span
+    from .work_schedule import dates_in_span, is_weekly_off, schedule_on
+
+    tenant_id = tenant_id_for_admin(admin)
+    if schedule_on(end_d, tenant_id):
+        holidays = holiday_map_for_admin_span(admin, start_d, end_d)
+        if not any(
+            not is_weekly_off(day, admin.emp_type, tenant_id)
+            and (day not in holidays or holidays[day].is_optional)
+            for day in dates_in_span(start_d, end_d)
+        ):
+            return jsonify(success=False, message="Choose at least one scheduled workday for this WFH request."), 400
 
     # Prevent re-application for same/overlapping dates (Pending or Approved)
     overlapping_wfh = WorkFromHomeApplication.query.filter(

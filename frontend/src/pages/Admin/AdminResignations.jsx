@@ -1,5 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import './AdminList.css';
+import { useUser } from '../../components/layout/UserContext';
+import { isAdminViewOnly } from '../../utils/planFeatures';
 import { useRefreshOnNavigate } from '../../hooks/useRefreshOnNavigate';
 import { formatDate } from '../../utils/dateFormat';
 import { matchesListQuery } from './adminListQuery';
@@ -8,6 +10,8 @@ import { getAccessToken } from "../../utils/authSession";
 const API = '/api/admin/resignations';
 
 const AdminResignations = () => {
+  const { userData } = useUser();
+  const viewOnly = isAdminViewOnly(userData?.user);
   const [requests, setRequests] = useState([]);
   const [loading, setLoading] = useState(true);
   const [status, setStatus] = useState('All');
@@ -82,7 +86,7 @@ const AdminResignations = () => {
                 <th>Emp ID</th>
                 <th>Circle</th>
                 <th>Resignation Date</th>
-                <th>Reason</th>
+                {!viewOnly && <th>Reason</th>}
                 <th>Status</th>
                 <th>Applied On</th>
               </tr>
@@ -94,7 +98,7 @@ const AdminResignations = () => {
                   <td>{r.emp_id || '—'}</td>
                   <td>{r.circle || '—'}</td>
                   <td>{formatDate(r.resignation_date)}</td>
-                  <td className="cell-reason">{(r.reason || '—').slice(0, 80)}{(r.reason && r.reason.length > 80) ? '…' : ''}</td>
+                  {!viewOnly && <td className="cell-reason">{(r.reason || '—').slice(0, 80)}{(r.reason && r.reason.length > 80) ? '…' : ''}</td>}
                   <td><span className={`status-badge ${(r.status || '').toLowerCase()}`}>{r.status || '—'}</span></td>
                   <td>{r.applied_on || '—'}</td>
                 </tr>

@@ -1,6 +1,6 @@
 import { createElement, useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { ArrowLeft, ArrowRight, CalendarDays, FileText, Mail, ShieldCheck } from 'lucide-react';
+import { ArrowLeft, ArrowRight, CalendarDays, CalendarRange, FileText, Mail, ShieldCheck } from 'lucide-react';
 import { useUser } from '../../components/layout/UserContext';
 import { getAccessToken } from '../../utils/authSession';
 import { isCompanyAdmin, isPlatformSuperAdmin, userFromAccessToken } from '../../utils/planFeatures';
@@ -13,6 +13,7 @@ const CARDS = [
   { title: 'Notice Period', description: 'Set resignation notice days for employees in each circle.', to: `${SETTINGS_PATH}/notice-period`, icon: CalendarDays, color: 'amber' },
   { title: 'Module Access', description: 'Grant or revoke employee access to company modules.', to: '/admin/module-access', icon: ShieldCheck, color: 'blue', companyAdminOnly: true },
   { title: 'Document Branding', description: 'Customize the logo, watermark, and signature on company PDFs.', to: '/admin/document-branding', icon: FileText, color: 'violet', companyAdminOnly: true },
+  { title: 'Work Schedule', description: 'Set which departments work on Saturdays and when the schedule starts.', to: `${SETTINGS_PATH}/work-schedule`, icon: CalendarRange, color: 'teal', companyAdminOnly: true },
 ];
 
 async function requestSetting(endpoint, options = {}) {
@@ -236,6 +237,108 @@ export function AdminNoticePeriod() {
           </>
         )}
       </section>
+    </SettingsPage>
+  );
+}
+
+const WORK_SCHEDULE_API = '/api/admin/work-schedule';
+const saturdayLabel = (working) => working ? 'Working' : 'Paid weekly off';
+
+function WorkScheduleForm({ schedule, saving, save }) {
+  const [month, setMonth] = useState(schedule.effective_month);
+  const [departments, setDepartments] = useState(() => Object.fromEntries(
+    schedule.departments.map(department => [department.key, department.working]),
+  ));
+  const [preview, setPreview] = useState(null);
+  const [checking, setChecking] = useState(false);
+  const [error, setError] = useState('');
+  const changes = { effective_month: month, departments, version: schedule.version };
+
+  async function review(event) {
+    event.preventDefault();
+    setChecking(true);
+    setError('');
+    try {
+      const result = await requestSetting(WORK_SCHEDULE_API, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ...changes, preview: true }),
+      });
+      setPreview(result.preview);
+    } catch (failure) {
+      setError(failure.message);
+    } finally {
+      setChecking(false);
+    }
+  }
+
+  return (
+    <form className="mbox-panel work-schedule-form" onSubmit={review}>
+      <label className="work-schedule-month">
+        <span>Effective payroll month</span>
+        <input type="month" min={schedule.effective_month} required value={month}
+          disabled={checking || saving || Boolean(preview)} onChange={event => setMonth(event.target.value)} />
+      </label>
+      {schedule.scheduled_on && <p>Next saved schedule starts {schedule.scheduled_on}.</p>}
+      <div className="work-schedule-rows">
+        {schedule.departments.map(department => (
+          <div className="work-schedule-row" key={department.key}>
+            <div><strong>{department.name}</strong><small>Current Saturday: {saturdayLabel(department.current)}</small></div>
+            <label>
+              <span>Saturday</span>
+              <select aria-label={`${department.name} Saturday schedule`} value={String(departments[department.key])}
+                disabled={checking || saving || Boolean(preview)}
+                onChange={event => setDepartments(previous => ({ ...previous, [department.key]: event.target.value === 'true' }))}>
+                <option value="true">Working</option>
+                <option value="false">Paid weekly off</option>
+              </select>
+            </label>
+          </div>
+        ))}
+      </div>
+      {error && <p className="mbox-alert mbox-alert--error" role="alert">{error}</p>}
+      {preview && (
+        <section className="work-schedule-preview" aria-label="Schedule review">
+          <h2>Review work schedule</h2>
+          <p>{month} has {preview.saturdays} Saturdays. {preview.changed.length
+            ? `${preview.changed.length} departments will change their Saturday schedule.`
+            : 'The department choices match the current schedule.'}</p>
+          {!!preview.changed.length && <ul>{preview.changed.map(name => <li key={name}>{name}</li>)}</ul>}
+          {preview.approved_leave_count > 0 && (
+            <div role="status">
+              <p>Ask HR to review {preview.approved_leave_count} approved leave requests that cover an affected Saturday. Saved leave balances are unchanged.</p>
+              <ul>{(preview.approved_leave || []).map(leave => (
+                <li key={leave.id}>Request #{leave.id} · {leave.emp_id || 'Employee'} · {leave.start} to {leave.end}</li>
+              ))}</ul>
+              {preview.approved_leave?.length < preview.approved_leave_count && <p>Showing the first ten affected requests.</p>}
+            </div>
+          )}
+          <p>Payroll will use the paid weekly-off setting from this month.</p>
+        </section>
+      )}
+      <div className="work-schedule-actions">
+        {preview ? (
+          <>
+            <button type="button" className="mbox-btn" disabled={saving} onClick={() => setPreview(null)}>Back to editing</button>
+            <button type="button" className="mbox-btn mbox-btn--primary" disabled={saving}
+              onClick={() => save(changes, 'Work schedule saved.')}>{saving ? 'Saving…' : 'Save schedule'}</button>
+          </>
+        ) : (
+          <button type="submit" className="mbox-btn mbox-btn--primary" disabled={checking || !schedule.departments.length}>
+            {checking ? 'Checking…' : 'Review schedule'}
+          </button>
+        )}
+      </div>
+    </form>
+  );
+}
+
+export function AdminWorkSchedule() {
+  const setting = useCompanySetting(WORK_SCHEDULE_API);
+  return (
+    <SettingsPage title="Work Schedule" description="Choose which departments work Saturdays. Sundays remain weekly offs.">
+      <SettingFeedback {...setting} />
+      {setting.data && <WorkScheduleForm key={setting.data.version} schedule={setting.data} saving={setting.saving} save={setting.save} />}
     </SettingsPage>
   );
 }

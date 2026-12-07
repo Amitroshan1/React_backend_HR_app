@@ -95,7 +95,17 @@ export function isDepartmentAdmin(user) {
 }
 
 export function isAdminUser(user) {
+  if (typeof user?.module_access?.admin === 'boolean') return user.module_access.admin;
   return isCompanyAdmin(user) || isPlatformSuperAdmin(user) || isDepartmentAdmin(user);
+}
+
+export const ADMIN_VIEW_PATHS = ['/admin', '/admin/leaves', '/admin/resignations'];
+
+export function isAdminViewOnly(user) {
+  return user?.admin_view_only === true || (
+    user?.module_access?.admin === true
+    && !isCompanyAdmin(user) && !isPlatformSuperAdmin(user) && !isDepartmentAdmin(user)
+  );
 }
 
 /** Super Admin and company Admin land on Admin; department Admins keep the punch dashboard. */

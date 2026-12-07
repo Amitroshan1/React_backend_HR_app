@@ -12,6 +12,7 @@ from .models.company_setting import EmployeeModuleAccess, EmployeeModuleAccessAu
 from .tenant_context import current_admin, tenant_admin_query, tenant_id_for_admin
 
 MODULES = {
+    "admin": ("Admin", None),
     "hr": ("HR", "hr_panel"),
     "account": ("Accounts", "account_panel"),
     "it": ("IT", "it_panel"),
@@ -112,6 +113,8 @@ def role_default(admin, module):
 
     if is_protected_admin(admin):
         return True
+    if module == "admin":
+        return plans.is_department_admin_emp_type(admin.emp_type or "")
     checks = {
         "hr": plans.is_hr_department,
         "account": plans.is_accounts_department,
@@ -135,7 +138,7 @@ def describe_access(admin, *, history=False, access_row=None):
     for key, (label, feature) in MODULES.items():
         saved = overrides.get(key) or {"mode": "default"}
         mode = _active_mode(saved) or "default"
-        available = key == "hr" or has_feature(feature, plan=plan)
+        available = feature is None or key == "hr" or has_feature(feature, plan=plan)
         inherited = role_default(admin, key)
         effective = "unavailable" if not available else mode
         if effective == "default":
@@ -193,6 +196,8 @@ def save_access(actor, target, data):
         if not isinstance(selection, dict) or not isinstance(selection.get("mode"), str) or selection["mode"] not in MODES:
             raise ValueError(f"Choose a valid access setting for {MODULES[module][0]}.")
         mode = selection["mode"]
+        if module == "admin" and mode == "manage":
+            raise ValueError("Choose view access to delegate the Admin panel.")
         expires = selection.get("expires_on") or None
         if expires:
             try:

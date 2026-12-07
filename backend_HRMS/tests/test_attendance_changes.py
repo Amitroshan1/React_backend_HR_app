@@ -8,7 +8,7 @@ from test_shared_db_multitenancy_manager_module import app  # noqa: F401
 from website import db
 from website.attendance_changes import attendance_changes, stage_worked_during_leave
 from website.models.Admin_models import Admin
-from website.models.attendance import LeaveApplication, LeaveBalance, Punch, WorkFromHomeApplication
+from website.models.attendance import AttendanceChangeRequest, LeaveApplication, LeaveBalance, Punch, WorkFromHomeApplication
 from website.models.manager_model import ManagerContact
 from website.models.query import Query
 
@@ -49,6 +49,40 @@ def submit(client, source_id, day, *, kind="wfh", leave_type="Casual Leave"):
 def decide(client, item, actor=1, **decision):
     return client.post(f"/changes/manager/{item['id']}", headers=headers(actor, 2 if actor == 3 else 1),
                        json={"action": "approve", "revision": item["revision"], **decision})
+
+
+def test_employee_history_pages_only_own_requests(case):
+    client, _, day = case
+    for row_id in range(1, 14):
+        db.session.add(AttendanceChangeRequest(
+            id=row_id, admin_id=4 if row_id == 13 else 2, day=day,
+            kind="correction", source_id=0, original={},
+            leave_type="Punch correction", reason="Test attendance history.", status="Withdrawn",
+        ))
+    db.session.commit()
+
+    path = "/changes/mine/history"
+    first = client.get(path, headers=headers(2)).json
+    assert [row["id"] for row in first["requests"]] == [12, 11, 10, 9, 8]
+    next_page = client.get(path, headers=headers(2), query_string={"before": first["next_cursor"]}).json
+    assert [row["id"] for row in next_page["requests"]] == [7, 6, 5, 4, 3]
+    last = client.get(path, headers=headers(2), query_string={"before": next_page["next_cursor"]}).json
+    assert [row["id"] for row in last["requests"]] == [2, 1]
+    assert last["next_cursor"] is None
+    other = client.get(path, headers=headers(4, 2)).json
+    assert [row["id"] for row in other["requests"]] == [13]
+
+
+def test_punch_preview_only_reads_signed_in_employee(case):
+    client, _, day = case
+    start = datetime.combine(day, time(9))
+    db.session.add(Punch(admin_id=2, punch_date=day, punch_in=start))
+    db.session.commit()
+    url = f"/changes/mine/punch-preview?day={day.isoformat()}"
+
+    assert client.get(url, headers=headers(2)).json["punch"]["punch_in"] == start.isoformat()
+    assert client.get(url, headers=headers(4, 2)).json["punch"]["punch_in"] is None
+    assert client.get("/changes/mine/punch-preview?day=invalid", headers=headers(2)).status_code == 400
 
 
 def test_approved_wfh_conversion_preserves_other_dates_and_debits_once(case):

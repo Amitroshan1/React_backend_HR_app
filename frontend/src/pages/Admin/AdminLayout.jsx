@@ -1,12 +1,13 @@
 import { useEffect, useState } from 'react';
-import { Navigate, Outlet, useLocation } from 'react-router-dom';
+import { Link, Navigate, Outlet, useLocation } from 'react-router-dom';
 import { Menu } from 'lucide-react';
 import AdminSidebar from './AdminSidebar';
 import { clearAdminDepartmentVisit } from './adminVisit';
 import { canManageCustomerRegistry } from './customerRegistryAccess';
 import { useUser } from '../../components/layout/UserContext';
-import { isPlatformSuperAdmin } from '../../utils/planFeatures';
+import { ADMIN_VIEW_PATHS, isAdminViewOnly, isPlatformSuperAdmin } from '../../utils/planFeatures';
 import './AdminLayout.css';
+import './AdminDashboard.css';
 import { getAccessToken, hasSignedInHint } from "../../utils/authSession";
 
 const PLATFORM_ONLY = ['/admin/crm', '/admin/customers', '/admin/customers/register', '/admin/analytics', '/admin/kyb'];
@@ -16,6 +17,7 @@ export default function AdminLayout() {
   const location = useLocation();
   const { userData } = useUser();
   const user = userData?.user;
+  const viewOnly = isAdminViewOnly(user);
   const [navOpen, setNavOpen] = useState(false);
   const [platform, setPlatform] = useState(isPlatformSuperAdmin(user));
   const path = (location.pathname || '').replace(/\/$/, '') || '/';
@@ -23,10 +25,10 @@ export default function AdminLayout() {
 
   useEffect(() => {
     const token = getAccessToken();
-    if (!token && !hasSignedInHint()) return;
+    if (viewOnly || (!token && !hasSignedInHint())) return;
     const headers = token ? { Authorization: `Bearer ${token}` } : {};
     canManageCustomerRegistry(headers).then(setPlatform);
-  }, []);
+  }, [viewOnly]);
 
   useEffect(() => {
     if (isCommandCenter) {
@@ -60,7 +62,18 @@ export default function AdminLayout() {
           </button>
         </header>
         <div className="admin-platform__content">
-          {(PLATFORM_ONLY.includes(path) || path.startsWith('/admin/customers/')) &&
+          {viewOnly && !ADMIN_VIEW_PATHS.includes(path) ? (
+            <Navigate to="/admin" replace />
+          ) : viewOnly && isCommandCenter ? (
+            <section className="admin-dash">
+              <h1>Admin overview</h1>
+              <p>Review leave applications and resignations for your company.</p>
+              <div className="admin-dash__grid">
+                <Link to="/admin/leaves" className="admin-dash__panel">View leave applications</Link>
+                <Link to="/admin/resignations" className="admin-dash__panel">View resignations</Link>
+              </div>
+            </section>
+          ) : (PLATFORM_ONLY.includes(path) || path.startsWith('/admin/customers/')) &&
           !platform &&
           !isPlatformSuperAdmin(user) ? (
             <Navigate to="/admin" replace />

@@ -4,6 +4,7 @@ import { HomePage } from "./pages/HomePage";
 import { createBrowserRouter, RouterProvider, Outlet, Navigate } from "react-router-dom";
 import { ScrollToTop } from "./components/layout/ScrollToTop";
 import { Attendance } from "./pages/Attendance/Attendance";
+import AttendanceChangeRequests from "./pages/Attendance/AttendanceChangeRequests";
 import { Wfh } from "./pages/Wfh/Wfh";
 import { Salary } from "./pages/Salary/Salary";
 import { Payslip } from "./pages/Payslip/Payslip";
@@ -78,7 +79,7 @@ import AdminCustomers from "./pages/Admin/AdminCustomers";
 import AdminKybReview from "./pages/Admin/AdminKybReview";
 import AdminKybInbox from "./pages/Admin/AdminKybInbox";
 import AdminRegisterCompany from "./pages/Admin/AdminRegisterCompany";
-import { AdminCompanySettings, AdminDepartmentMail, AdminNoticePeriod } from "./pages/Admin/AdminCompanySettings";
+import { AdminCompanySettings, AdminDepartmentMail, AdminNoticePeriod, AdminWorkSchedule } from "./pages/Admin/AdminCompanySettings";
 import AdminDocumentBranding from "./pages/Admin/AdminDocumentBranding";
 import AdminModuleAccess from "./pages/Admin/AdminModuleAccess";
 import AdminApprovalSettings from "./pages/Admin/AdminApprovalSettings";
@@ -149,6 +150,7 @@ export const App = () => {
       children: [
         { path: "dashboard",                       element: <Dashboard /> },
         { path: "attendance",                      element: <Attendance /> },
+        { path: "attendance/change-requests",      element: <AttendanceChangeRequests /> },
         { path: "salary",                          element: <Salary /> },
         { path: "payslip",                         element: <SensitiveDataGate><Payslip /></SensitiveDataGate> },
         { path: "tax-declaration",                 element: <SensitiveDataGate><TaxDeclaration /></SensitiveDataGate> },
@@ -190,6 +192,7 @@ export const App = () => {
             { path: "mailboxes", element: <AdminCompanySettings /> },
             { path: "mailboxes/department-mail", element: <AdminDepartmentMail /> },
             { path: "mailboxes/notice-period", element: <AdminNoticePeriod /> },
+            { path: "mailboxes/work-schedule", element: <AdminWorkSchedule /> },
             { path: "document-branding", element: <AdminDocumentBranding /> },
             { path: "module-access", element: <AdminModuleAccess /> },
             { path: "approval-settings", element: <AdminApprovalSettings /> },

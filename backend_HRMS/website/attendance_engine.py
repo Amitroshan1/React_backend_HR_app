@@ -2,7 +2,7 @@
 Shared attendance rules for calendar, HR 360, Excel exports, and Accounts totals.
 
 Single source of truth for:
-  - Weekend rules (Saturday working for HR/Accounts)
+  - Weekend rules from the effective department schedule
   - 8-hour full / half-day punch threshold
   - Mandatory vs optional holidays
   - Approved leave / WFH / pending WFH display
@@ -23,18 +23,14 @@ from .models.Admin_models import Admin
 from .models.attendance import LeaveApplication, Punch, WorkFromHomeApplication
 from .models.holiday_calendar import HolidayCalendar
 
+from .tenant_context import tenant_id_for_admin
+from .work_schedule import is_weekly_off
+
 FULL_DAY_WORK_SECONDS = 8 * 3600
-HR_ACCOUNTS_EMP_TYPES = ("Human Resource", "Accounts")
 
 
-def is_weekend_non_working(d: date, emp_type: str) -> bool:
-    """Sunday is always off; Saturday off except for HR/Accounts."""
-    weekday = d.weekday()  # Mon=0 ... Sun=6
-    if weekday == 6:
-        return True
-    if weekday == 5:
-        return (emp_type or "").strip() not in HR_ACCOUNTS_EMP_TYPES
-    return False
+def is_weekend_non_working(d: date, emp_type: str, tenant_id=None) -> bool:
+    return is_weekly_off(d, emp_type, tenant_id)
 
 
 def punch_work_seconds(p) -> int:
@@ -95,6 +91,7 @@ class AttendanceMonthContext:
     last_day: date
     today: date
     working_days_end: date
+    tenant_id: Optional[int] = None
     punch_map: Dict[date, Punch] = field(default_factory=dict)
     holiday_map: Dict[date, HolidayCalendar] = field(default_factory=dict)
     leaves: list = field(default_factory=list)
@@ -142,12 +139,12 @@ class AttendanceMonthContext:
     def is_calendar_working_day(self, d: date) -> bool:
         holiday = self.holiday_map.get(d)
         is_mandatory = bool(holiday) and not bool(getattr(holiday, "is_optional", False))
-        return (not is_weekend_non_working(d, self.emp_type)) and (not is_mandatory)
+        return (not is_weekend_non_working(d, self.emp_type, self.tenant_id)) and (not is_mandatory)
 
     def is_sandwich_non_working(self, d: date) -> bool:
         if self.holiday_map.get(d):
             return True
-        return is_weekend_non_working(d, self.emp_type)
+        return is_weekend_non_working(d, self.emp_type, self.tenant_id)
 
     @property
     def mandatory_holidays(self) -> Set[date]:
@@ -220,6 +217,7 @@ def load_attendance_month_context(
         last_day=last_day,
         today=today,
         working_days_end=working_days_end,
+        tenant_id=tenant_id_for_admin(admin) if admin else None,
         punch_map=punch_map,
         holiday_map=holiday_map,
         leaves=leaves,
@@ -461,7 +459,7 @@ def resolve_day_status(ctx: AttendanceMonthContext, current_day: date) -> dict:
         day_status["details"]["holiday_name"] = holiday.holiday_name
         day_status["details"]["is_optional"] = bool(holiday.is_optional)
 
-    elif is_weekend_non_working(current_day, ctx.emp_type):
+    elif is_weekend_non_working(current_day, ctx.emp_type, ctx.tenant_id):
         day_status["status"] = "WEEKEND"
 
     elif is_future:
@@ -631,7 +629,7 @@ def calculate_accounts_totals(ctx: AttendanceMonthContext) -> Tuple[float, float
 
     current = ctx.first_day
     while current <= end_date:
-        is_weekend = is_weekend_non_working(current, ctx.emp_type)
+        is_weekend = is_weekend_non_working(current, ctx.emp_type, ctx.tenant_id)
         is_mandatory = current in ctx.mandatory_holidays
         is_calendar_working = (not is_weekend) and (not is_mandatory)
 

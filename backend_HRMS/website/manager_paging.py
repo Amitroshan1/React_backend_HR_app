@@ -13,13 +13,13 @@ def scan_manager_rows(query, id_column):
         batch = query.filter(id_column < batch[-1].id).limit(50).all()
 
 
-def manager_page(query, id_column, visible, legacy_order=None, *, sort_date=None, ascending=False):
+def manager_page(query, id_column, visible, legacy_order=None, *, sort_date=None, ascending=False, page_size=None):
     """Read bounded batches while applying the existing manager visibility rules."""
-    if "limit" not in request.args:
+    if page_size is None and "limit" not in request.args:
         rows = query.order_by(None).order_by(*(legacy_order or (id_column.desc(),))).all()
         return [row for row in rows if visible(row)], {}
 
-    limit = 5 if request.args.get("limit") == "5" else 4
+    limit = page_size or (5 if request.args.get("limit") == "5" else 4)
     before = request.args.get("before")
     order = [id_column.asc() if ascending else id_column.desc()]
     if sort_date is not None:

@@ -1,4 +1,4 @@
-import { Navigate, useParams } from "react-router-dom";
+import { Navigate, useLocation, useParams } from "react-router-dom";
 import { useUser } from "../layout/UserContext";
 import { empTypeFromToken } from "../../utils/sessionTimeout";
 import { getAccessToken, hasSignedInHint } from "../../utils/authSession";
@@ -12,6 +12,7 @@ import {
   hasFeature,
   isAccountUser,
   isAdminUser,
+  isAdminViewOnly,
   isCompanyAdmin,
   isFinanceUser,
   isHrUser,
@@ -43,6 +44,7 @@ const PANEL_CHECKS = {
  * Unauthorized deep links / URL edits redirect to /dashboard.
  */
 export function RequirePanel({ panel, children, fallback = "/dashboard" }) {
+  const { pathname } = useLocation();
   const { userData, loadingUser, shellStatus } = useUser();
   const token = getAccessToken();
   const user = {
@@ -64,6 +66,9 @@ export function RequirePanel({ panel, children, fallback = "/dashboard" }) {
   }
 
   if (check(user)) {
+    if (panel === "admin" && isAdminViewOnly(user) && !/^\/admin(?:\/|$)/.test(pathname)) {
+      return <Navigate to="/admin" replace />;
+    }
     return children;
   }
   if (user.module_access?.[panel] === false) {

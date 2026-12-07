@@ -61,12 +61,20 @@ def _admin_required(fn):
     """Decorator: org Admin, Super Admin, or department Admin (HR/Accounts/Finance Admin)."""
     from functools import wraps
     from .plan_features import can_access_admin_panel
+    from .module_access import is_read_request, module_denied, override_mode
 
     @wraps(fn)
     def wrapper(*args, **kwargs):
         claims = get_jwt()
         if not claims:
             return jsonify({"success": False, "message": "Unauthorized"}), 401
+        mode = override_mode("admin")
+        if mode == "blocked":
+            return module_denied("admin")
+        if mode == "view":
+            if is_read_request() and fn.__name__ in {"get_dashboard", "list_all_leaves", "list_all_resignations"}:
+                return fn(*args, **kwargs)
+            return module_denied("admin")
         if not can_access_admin_panel(claims):
             return jsonify({
                 "success": False,
@@ -381,6 +389,9 @@ def _claim_status_from_items(items):
 @jwt_required()
 @_admin_required
 def list_all_leaves():
+    from .module_access import override_mode
+
+    view_only = override_mode("admin") == "view"
     status = (request.args.get("status") or "All").strip()
     params = list_params()
     q = LeaveApplication.query.join(Admin, LeaveApplication.admin_id == Admin.id).filter(
@@ -408,7 +419,7 @@ def list_all_leaves():
             "circle": admin.circle if admin else None,
             "emp_type": admin.emp_type if admin else None,
             "leave_type": row.leave_type,
-            "reason": row.reason or "",
+            "reason": "" if view_only else row.reason or "",
             "start_date": _date_iso(row.start_date),
             "end_date": _date_iso(row.end_date),
             "status": row.status,
@@ -572,6 +583,9 @@ def list_all_claims():
 @jwt_required()
 @_admin_required
 def list_all_resignations():
+    from .module_access import override_mode
+
+    view_only = override_mode("admin") == "view"
     status = (request.args.get("status") or "All").strip()
     q = Resignation.query.join(Admin, Resignation.admin_id == Admin.id).filter(
         admin_tenant_clause()
@@ -590,7 +604,7 @@ def list_all_resignations():
             "circle": admin.circle if admin else None,
             "emp_type": admin.emp_type if admin else None,
             "resignation_date": _date_iso(row.resignation_date),
-            "reason": row.reason or "",
+            "reason": "" if view_only else row.reason or "",
             "status": row.status or "",
             "applied_on": _date_iso(row.applied_on),
         })
@@ -1157,6 +1171,31 @@ def company_notice_settings():
         "circles": active_master_names(tid, "circle"),
         "circle_counts": circle_employee_counts(tid),
     }), 200
+
+
+@admin_bp.route("/work-schedule", methods=["GET", "PUT"])
+@jwt_required()
+@_admin_required
+def company_work_schedule():
+    from .module_access import is_protected_admin
+    from .work_schedule import describe_schedule, prepare_schedule
+
+    actor = current_admin()
+    if not actor or not is_protected_admin(actor):
+        return jsonify(success=False, message="Company Admin access is required."), 403
+    tenant_id = get_current_tenant_id()
+    if request.method == "GET":
+        return jsonify(success=True, **describe_schedule(tenant_id))
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return jsonify(success=False, message="Provide the department schedule."), 400
+    preview_only = data.get("preview") is True
+    try:
+        preview = prepare_schedule(tenant_id, data, saving=not preview_only, actor_id=actor.id)
+    except ValueError as exc:
+        db.session.rollback()
+        return jsonify(success=False, message=str(exc)), 400
+    return jsonify(success=True, **describe_schedule(tenant_id), preview=preview)
 
 
 @admin_bp.route("/approval-settings", methods=["GET", "PUT"])

@@ -26,10 +26,12 @@ import {
 } from 'lucide-react';
 import { markAdminDepartmentVisit } from './adminVisit';
 import {
+  ADMIN_VIEW_PATHS,
   canAccessAccountPanel,
   canAccessFinancePanel,
   canAccessItPanel,
   canAccessInventoryPanel,
+  isAdminViewOnly,
   isPlatformSuperAdmin,
 } from '../../utils/planFeatures';
 import './AdminSidebar.css';
@@ -111,8 +113,12 @@ export default function AdminSidebar({ onNavigate, platform = false, user }) {
   const [collapsed, setCollapsed] = useState({});
   const { pathname } = useLocation();
   const owner = platform || isPlatformSuperAdmin(user);
+  const viewOnly = isAdminViewOnly(user);
   const visibleGroups = groups
     .map((group) => {
+      if (viewOnly) {
+        return { ...group, items: group.items.filter((item) => ADMIN_VIEW_PATHS.includes(item.to)) };
+      }
       if (group.id === 'overview') {
         return {
           ...group,
@@ -157,7 +163,7 @@ export default function AdminSidebar({ onNavigate, platform = false, user }) {
         </span>
         <div>
           <strong>SaffoPeople</strong>
-          <span>Platform Admin</span>
+          <span>{viewOnly ? 'Admin' : 'Platform Admin'}</span>
         </div>
       </div>
       <div className="admin-side__scroll">

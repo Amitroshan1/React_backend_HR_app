@@ -5007,31 +5007,26 @@ def download_payroll_slip(payroll_id):
     pl_balance = float((leave_balance.privilege_leave_balance if leave_balance else 0.0) or 0.0)
     cl_balance = float((leave_balance.casual_leave_balance if leave_balance else 0.0) or 0.0)
 
-    # Weekly Off in the PDF should be *weekend-only*, not derived from attendance.
-    # Policy requested:
-    # - For Accounts and HR employees: weekly off = Sundays only
-    # - For all others: weekly off = Saturdays + Sundays
-    emp_type_str = (getattr(admin, "emp_type", None) or "").strip().lower()
-    is_accounts_or_hr = (
-        emp_type_str.startswith("account")
-        or emp_type_str == "hr"
-        or emp_type_str.startswith("human resource")
-        or emp_type_str.startswith("human resources")
-    )
+    from .work_schedule import dates_in_span, is_weekly_off, schedule_on
+    from .models.payroll_batch import PayrollBatchMember
 
     month_num = int(getattr(payroll, "month_num", 0) or 0)
     year_int = int(getattr(payroll, "year", 0) or 0)
-    sunday_count = 0
-    saturday_count = 0
-    if month_num >= 1 and month_num <= 12 and year_int > 0:
-        _, month_days = calendar.monthrange(year_int, month_num)
-        for d in range(1, month_days + 1):
-            wd = date(year_int, month_num, d).weekday()  # Mon=0 ... Sun=6
-            if wd == 6:
-                sunday_count += 1
-            elif wd == 5:
-                saturday_count += 1
-    weekly_off_days = sunday_count if is_accounts_or_hr else (sunday_count + saturday_count)
+    weekly_off_days = 0
+    if 1 <= month_num <= 12 and year_int > 0:
+        start = date(year_int, month_num, 1)
+        end = start.replace(day=calendar.monthrange(year_int, month_num)[1])
+        tenant_id = tenant_id_for_admin(admin)
+        emp_type = (getattr(admin, "emp_type", None) or "").strip()
+        if schedule_on(start, tenant_id):
+            member = PayrollBatchMember.query.filter_by(payroll_id=payroll.id).first()
+            if member and member.batch and member.batch.tenant_id == tenant_id:
+                emp_type = member.batch.emp_type
+            weekly_off_days = sum(is_weekly_off(day, emp_type, tenant_id) for day in dates_in_span(start, end))
+        else:
+            legacy_working = emp_type.lower().startswith(("account", "human resource")) or emp_type.lower() == "hr"
+            weekly_off_days = sum(day.weekday() == 6 or (day.weekday() == 5 and not legacy_working)
+                                  for day in dates_in_span(start, end))
 
     def _fmt_balance(v):
         vv = float(v or 0.0)

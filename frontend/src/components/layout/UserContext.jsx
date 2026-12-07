@@ -175,12 +175,14 @@ export const UserProvider = ({ children }) => {
                     headers: { Authorization: `Bearer ${token}` }, signal: controller.signal,
                 });
                 if (!response.ok) return;
-                const { module_access } = await response.json();
+                const { module_access, admin_view_only } = await response.json();
                 if (!module_access || getAccessToken() !== token) return;
                 setUserData((current) => {
-                    if (current.user?.id !== employeeId ||
-                        Object.entries(module_access).every(([key, value]) => current.user.module_access?.[key] === value)) return current;
-                    return { ...current, user: { ...current.user, module_access } };
+                    if (current.user?.id !== employeeId || (
+                        current.user.admin_view_only === admin_view_only &&
+                        Object.entries(module_access).every(([key, value]) => current.user.module_access?.[key] === value)
+                    )) return current;
+                    return { ...current, user: { ...current.user, module_access, admin_view_only } };
                 });
             } catch {
                 // Module APIs check current permissions independently of this menu refresh.

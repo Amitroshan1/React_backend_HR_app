@@ -980,12 +980,12 @@ def _homepage_profile_gaps(admin, employee, leave_balance, managers):
 @auth.route('/employee/module-access', methods=['GET'])
 @jwt_required()
 def employee_effective_module_access():
-    from .module_access import effective_panels
+    from .module_access import effective_panels, override_mode
 
     admin = current_admin()
     if not admin:
         return jsonify(success=False, message="Unauthorized"), 401
-    response = jsonify(success=True, module_access=effective_panels(admin))
+    response = jsonify(success=True, module_access=effective_panels(admin), admin_view_only=override_mode("admin") == "view")
     response.headers["Cache-Control"] = "private, no-store"
     return response
 
@@ -1318,7 +1318,7 @@ def _employee_homepage_impl():
             photo_url = _static_upload_photo_url(photo_fn)
 
     from .probation_utils import build_employee_probation_status
-    from .module_access import effective_panels
+    from .module_access import effective_panels, override_mode
 
     probation = build_employee_probation_status(admin, run_date=today)
 
@@ -1341,6 +1341,7 @@ def _employee_homepage_impl():
             "doj": _safe_doj(admin),
             "has_manager_access": has_manager_access,
             "module_access": effective_panels(admin),
+            "admin_view_only": override_mode("admin") == "view",
             "photo_url": photo_url
         },
         "employee": {

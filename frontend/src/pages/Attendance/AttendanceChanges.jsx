@@ -2,23 +2,10 @@ import { useManagerPage } from "../Manager/useManagerPage";
 import { LoadMore } from "../Manager/ManagerLoadMore";
 import { addManagerPageParams, managerPageResult } from "../Manager/api";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { getAccessToken } from "../../utils/authSession";
+import { changeRequest, formatPunch } from "./attendanceChangeApi";
 import "./AttendanceChanges.css";
 
 const LEAVE_TYPES = ["Casual Leave", "Privilege Leave", "Half Day Leave"];
-const API = "/api/attendance-changes";
-
-async function changeRequest(path, method = "GET", data) {
-  const response = await fetch(API + path, {
-    method,
-    headers: { Authorization: "Bearer " + getAccessToken(), "Content-Type": "application/json" },
-    body: data === undefined ? undefined : JSON.stringify(data),
-  });
-  const result = await response.json();
-  if (!response.ok || !result.success) throw new Error(result.message || "Attendance request failed.");
-  return result;
-}
-
 export function ChangeRequestForm({ source, onClose, onSubmitted }) {
   const today = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Kolkata", dateStyle: "short" }).format(new Date());
   const [day, setDay] = useState(source.day || (today >= source.from && today <= source.to ? today : source.from));
@@ -94,7 +81,17 @@ function PunchTimes({ times, setTimes }) {
   );
 }
 
-function PunchCorrectionForm({ onSubmitted, onClose }) {
+export function PunchCorrectionForm({ onSubmitted, onClose }) {
+  const [day, setDay] = useState("");
+  const [preview, setPreview] = useState(null);
+  useEffect(() => {
+    if (!day) return;
+    let cancelled = false;
+    changeRequest("/mine/punch-preview?" + new URLSearchParams({ day }))
+      .then(result => { if (!cancelled) setPreview({ day, punch: result.punch }); })
+      .catch(() => { if (!cancelled) setPreview({ day, error: true }); });
+    return () => { cancelled = true; };
+  }, [day]);
   const [times, setTimes] = useState({ punch_in: "", punch_out: "" });
   const [reason, setReason] = useState("");
   const [error, setError] = useState("");
@@ -107,7 +104,7 @@ function PunchCorrectionForm({ onSubmitted, onClose }) {
       setError("");
       try {
         const result = await changeRequest("/mine/punch-correction", "POST", {
-          ...times, day: times.punch_in.slice(0, 10), reason,
+          ...times, day, reason,
         });
         await onSubmitted(result.request);
       } catch (failure) {
@@ -116,15 +113,27 @@ function PunchCorrectionForm({ onSubmitted, onClose }) {
         setBusy(false);
       }
     }}>
-      <PunchTimes times={times} setTimes={setTimes} />
+      <label>Affected date
+        <input type="date" required value={day}
+          onChange={event => {
+            setDay(event.target.value);
+            setTimes({ punch_in: "", punch_out: "" });
+          }} />
+      </label>
+      {day && <div className="acr-recorded" role="status">
+        {preview?.day !== day ? "Checking recorded punches…" : preview.error ? "Recorded punches could not be loaded." : (
+          <>Recorded punches (IST) <strong>{formatPunch(preview.punch.punch_in)} to {formatPunch(preview.punch.punch_out)}</strong></>
+        )}
+      </div>}
+      <div className="acr-time-fields"><PunchTimes times={times} setTimes={setTimes} /></div>
       <label>Reason
-        <textarea required minLength={20} maxLength={255} value={reason}
+        <textarea placeholder="Explain what happened in at least 20 characters." required minLength={20} maxLength={255} value={reason}
           onChange={(event) => setReason(event.target.value)} />
       </label>
       {error && <p role="alert">{error}</p>}
       <div className="attendance-change-actions">
-        <button type="submit" disabled={busy}>Send to assigned manager</button>
-        <button type="button" disabled={busy} onClick={onClose}>Close</button>
+        <button type="submit" disabled={busy}>{busy ? "Sending…" : "Send request"}</button>
+        {onClose && <button type="button" disabled={busy} onClick={onClose}>Close</button>}
       </div>
     </form>
   );
@@ -173,11 +182,6 @@ function Decision({ item, decide, busy }) {
       <button type="submit" disabled={busy}>Submit decision</button>
     </form>
   );
-}
-
-function formatPunch(value) {
-  if (!value) return "—";
-  return value.replace("T", " ").slice(0, 16);
 }
 
 export function AttendanceChanges({ manager = false, kind, source, onClose, onUpdated, updateSignal }) {

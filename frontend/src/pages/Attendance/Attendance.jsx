@@ -1,4 +1,4 @@
-import { AttendanceChanges } from "./AttendanceChanges";
+import { Link, useSearchParams } from "react-router-dom";
 // import React, { useState, useMemo, useEffect } from 'react';
 // import { MdOutlineWatchLater } from 'react-icons/md';
 // import { FiArrowRight, FiDownload, FiChevronDown, FiCalendar } from 'react-icons/fi';
@@ -526,8 +526,9 @@ export const Attendance = () => {
     const [loading, setLoading] = useState(true);
     const [error, setError] = useState(null);
     const [downloadingExcel, setDownloadingExcel] = useState(false);
-    const [currentMonth, setCurrentMonth] = useState(MONTH_NAMES[new Date().getMonth()]);
-    const [currentYear, setCurrentYear] = useState(String(new Date().getFullYear()));
+    const [params] = useSearchParams();
+    const [currentMonth, setCurrentMonth] = useState(() => MONTH_NAMES[Number(params.get("month")) - 1] || MONTH_NAMES[new Date().getMonth()]);
+    const [currentYear, setCurrentYear] = useState(() => /^(19|20)\d{2}$/.test(params.get("year") || "") ? params.get("year") : String(new Date().getFullYear()));
 
   const monthNum = useMemo(() => MONTH_NAMES.indexOf(currentMonth) + 1, [currentMonth]);
   const yearNum = useMemo(() => parseInt(currentYear, 10), [currentYear]);
@@ -575,6 +576,7 @@ export const Attendance = () => {
         setData({
           summary: {
             presentDays: json.total_working_days ?? json.total_present_days ?? 0,
+            scheduledDays: json.scheduled_working_days,
             avgPunchIn: formatTimeFromTimedelta(json.average_punch_in),
             avgPunchOut: formatTimeFromTimedelta(json.average_punch_out),
             totalHours: formatHours(json.actual_work_hours),
@@ -691,7 +693,7 @@ export const Attendance = () => {
 
     return (
         <div className="attendance-dashboard-container">
-            <AttendanceChanges kind="correction" />
+
             {error && (
                 <div className="attendance-error">
                     {error}
@@ -700,7 +702,7 @@ export const Attendance = () => {
 
             {/* 1. TOP SUMMARY CARDS */}
             <div className="attendance-summary-grid">
-                {renderSummaryCard(<FiCalendar className="attendance-card-icon" />, `${data.summary.presentDays}`, 'Working Days', '', 'attendance-card-blue')}
+                {renderSummaryCard(<FiCalendar className="attendance-card-icon" />, `${data.summary.presentDays}`, 'Working Days', data.summary.scheduledDays != null ? `${data.summary.scheduledDays} scheduled` : '', 'attendance-card-blue')}
                 {renderSummaryCard(<FiArrowRight className="attendance-card-icon" />, `${data.summary.avgPunchIn}`, 'Average Punch In', data.summary.onTimeStatus, 'attendance-card-green')}
                 {renderSummaryCard(<FiArrowRight className="attendance-card-icon attendance-icon-flipped" />, `${data.summary.avgPunchOut}`, 'Average Punch Out', data.summary.overtimeStatus, 'attendance-card-orange')}
                 {renderSummaryCard(<MdOutlineWatchLater className="attendance-card-icon" />, `${data.summary.totalHours}`, 'Total Hours', `Target ${data.summary.targetHours}`, 'attendance-card-yellow')}
@@ -738,6 +740,10 @@ export const Attendance = () => {
                             <FiDownload className="icon-white" />
                             {downloadingExcel ? 'Downloading...' : 'Print to Excel'}
                         </button>
+                        <Link className="attendance-btn attendance-btn-change"
+                            to={`/attendance/change-requests?month=${monthNum}&year=${yearNum}`}>
+                            Attendance Change Request
+                        </Link>
                     </div>
                 </div>
 

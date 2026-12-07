@@ -288,6 +288,7 @@ export default function AdminModuleAccess() {
               {record.protected ? <p>Company Admin permissions are managed separately.</p> : (
                 <>
                   <p className="module-access-help">Grants apply company-wide. Manage access allows routine work. Approval, payroll and sensitive-data rules still apply.</p>
+                  <p className="module-access-help">Admin view access includes the dashboard, leave applications and resignations.</p>
                   <div className="module-access-rows">
                     {Object.entries(record.modules).map(([key, module]) => {
                       const selection = draft[key] || module;
@@ -302,7 +303,7 @@ export default function AdminModuleAccess() {
                           <label>
                             <span>Access setting</span>
                             <select aria-label={`${module.label} access setting`} value={selection.mode} disabled={disabled} onChange={(event) => change(key, { mode: event.target.value, expires_on: null })}>
-                              {Object.entries(MODES).map(([mode, text]) => <option key={mode} value={mode} disabled={!module.available && ['view', 'manage'].includes(mode)}>{text}</option>)}
+                              {Object.entries(MODES).filter(([mode]) => key !== 'admin' || mode !== 'manage').map(([mode, text]) => <option key={mode} value={mode} disabled={!module.available && ['view', 'manage'].includes(mode)}>{text}</option>)}
                             </select>
                           </label>
                           {selection.mode !== 'default' && (

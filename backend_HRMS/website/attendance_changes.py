@@ -412,6 +412,27 @@ def mine():
     return jsonify(success=True, request=_serialize(item, actor, actor)), 201
 
 
+@attendance_changes.get("/mine/history")
+@jwt_required()
+def employee_history():
+    actor = _actor()
+    rows, page = manager_page(
+        AttendanceChangeRequest.query.filter_by(admin_id=actor.id),
+        AttendanceChangeRequest.id,
+        lambda item: True,
+        page_size=5,
+    )
+    return jsonify(success=True, requests=[_serialize(item, actor, actor) for item in rows], **page)
+
+
+@attendance_changes.get("/mine/punch-preview")
+@jwt_required()
+def employee_punch_preview():
+    actor = _actor()
+    day = _day(request.args)
+    return jsonify(success=True, punch=_punch_snapshot(_punch(actor.id, day)))
+
+
 def _punch_snapshot(punch):
     return {
         "punch_in": punch.punch_in.isoformat() if punch and punch.punch_in else None,
