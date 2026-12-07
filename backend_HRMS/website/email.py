@@ -1064,7 +1064,12 @@ def get_department_email(department, tenant_id=None):
     from .plan_features import canonical_query_department
 
     canonical = canonical_query_department(department)
-    key = {"Human Resource": "EMAIL_HR", "IT": "EMAIL_IT", "Accounts": "EMAIL_ACCOUNTS"}.get(canonical)
+    key = {
+        "Human Resource": "EMAIL_HR",
+        "IT": "EMAIL_IT",
+        "Inventory": "EMAIL_INVENTORY",
+        "Accounts": "EMAIL_ACCOUNTS",
+    }.get(canonical)
     return company_mailbox(key, tenant_id) if key else None
 
 

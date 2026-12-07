@@ -101,6 +101,7 @@ INVENTORY_DEPARTMENT_ALIASES = frozenset({
 QUERY_DEPARTMENT_CANONICAL = (
     "Human Resource",
     "IT",
+    "Inventory",
     "Accounts",
 )
 
@@ -519,8 +520,9 @@ def is_inventory_department(name: str) -> bool:
 def canonical_query_department(name: str) -> str | None:
     if is_hr_department(name):
         return "Human Resource"
-    if is_it_department(name) or is_inventory_department(name):
-        # Preserve legacy Inventory labels for IT tickets and department master data.
+    if is_inventory_department(name):
+        return "Inventory"
+    if is_it_department(name):
         return "IT"
     if is_accounts_department(name):
         return "Accounts"

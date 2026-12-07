@@ -513,7 +513,7 @@ import { getAccessToken } from "../../utils/authSession";
 const API_BASE_URL = '/api/query';
 const MASTER_OPTIONS_API = '/api/auth/master-options';
 
-const QUERY_DEPARTMENT_CANONICAL = ['Human Resource', 'IT', 'Accounts'];
+const QUERY_DEPARTMENT_CANONICAL = ['Human Resource', 'IT', 'Inventory', 'Accounts'];
 
 const FALLBACK_DEPARTMENTS = QUERY_DEPARTMENT_CANONICAL;
 
@@ -523,7 +523,8 @@ const canonicalQueryDepartment = (name) => {
   if (n === 'human resource' || n === 'human resources' || n === 'hr' || n.includes('human resource')) {
     return 'Human Resource';
   }
-  if (n === 'it' || n === 'it department' || n === 'inventory') return 'IT';
+  if (n === 'inventory') return 'Inventory';
+  if (n === 'it' || n === 'it department' || n === 'information technology') return 'IT';
   if (
     n === 'account' ||
     n === 'accounts' ||

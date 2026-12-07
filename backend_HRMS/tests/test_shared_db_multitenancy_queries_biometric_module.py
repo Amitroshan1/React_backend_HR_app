@@ -153,6 +153,7 @@ def _setup_query_routing(monkeypatch, *, missing_it_mailbox=False):
     company.mailbox_hr = "hr-two@example.test"
     company.mailbox_accounts = "accounts-two@example.test"
     company.mailbox_it = None if missing_it_mailbox else "it-two@example.test"
+    company.mailbox_inventory = "inventory-two@example.test"
     db.session.get(Tenant, 1).mailbox_hr = "hr-one@example.test"
     for person_id, role in [(5, "IT"), (6, "Accounts Admin"), (7, "Engineering"), (8, "Inventory"), (9, "Admin")]:
         db.session.add(Admin(
@@ -286,6 +287,26 @@ def test_it_query_uses_it_mailbox_or_manager_only(app, monkeypatch, missing_it_m
     assert [mail["recipient_email"] for mail in emails] == expected
     assert [n.recipient_admin_id for n in Notification.query.filter_by(entity_id=response.get_json()["query_id"])] == [5]
     assert c.get("/api/query/queries/it-inbox", headers=_staff(app, 8, "Inventory")).status_code == 403
+
+
+def test_inventory_query_uses_inventory_mailbox_and_inbox(app, monkeypatch):
+    emails = _setup_query_routing(monkeypatch)
+    c = app.test_client()
+    response = c.post("/api/query/queries", headers=_emp(app, 2), json={
+        "title": "Stock count", "query_text": "Headset missing", "department": "Inventory",
+    })
+    assert response.status_code == 201, response.get_json()
+    ticket_id = response.get_json()["query_id"]
+    assert db.session.get(Query, ticket_id).department == "Inventory"
+    assert [mail["recipient_email"] for mail in emails] == ["inventory-two@example.test", "staff7@example.test"]
+    assert [n.recipient_admin_id for n in Notification.query.filter_by(entity_id=ticket_id)] == [8]
+    inventory = _staff(app, 8, "Inventory")
+    it_staff = _staff(app, 5, "IT")
+    assert ticket_id in {row["id"] for row in c.get("/api/query/queries", headers=inventory).get_json()["queries"]}
+    it_rows = c.get("/api/query/queries/it-inbox", headers=it_staff).get_json()["queries"]
+    assert ticket_id not in {row["id"] for row in it_rows}
+    assert c.get(f"/api/query/queries/{ticket_id}", headers=it_staff).status_code == 403
+    assert c.get(f"/api/query/queries/{ticket_id}", headers=inventory).status_code == 200
 
 
 def test_multiple_query_departments_are_rejected_before_saving(app, monkeypatch):

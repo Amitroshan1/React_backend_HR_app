@@ -18,7 +18,8 @@ export const canonicalQueryDepartment = (name) => {
   ) {
     return 'Human Resource';
   }
-  if (n === 'it' || n === 'it department' || n === 'engineering' || n === 'inventory') {
+  if (n === 'inventory') return 'Inventory';
+  if (n === 'it' || n === 'it department' || n === 'information technology' || n === 'engineering') {
     return 'IT';
   }
   if (
@@ -146,6 +147,7 @@ export function shortDepartmentLabel(department) {
   if (canon === 'Human Resource') return 'HR';
   if (canon === 'Accounts') return 'Accounts';
   if (canon === 'IT') return 'IT';
+  if (canon === 'Inventory') return 'Inventory';
   const raw = String(department || '').trim();
   return raw || '—';
 }

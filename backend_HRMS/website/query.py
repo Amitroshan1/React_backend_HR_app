@@ -156,9 +156,10 @@ def _department_variants(department):
     variants = {d}
     if d in {"human resource", "human resources", "hr"}:
         variants.update({"human resource", "human resources", "hr"})
-    elif d in {"it", "it department", "information technology", "engineering", "inventory"}:
-        # Legacy ticket tags belong to the IT inbox.
-        variants.update({"it", "it department", "information technology", "engineering", "inventory"})
+    elif d in {"it", "it department", "information technology", "engineering"}:
+        variants.update({"it", "it department", "information technology", "engineering"})
+    elif d == "inventory":
+        variants.add("inventory")
     elif d in {"accounts", "account", "accountant"}:
         variants.update({"accounts", "account", "accountant"})
     elif d in {"admin", "administration"}:
@@ -167,7 +168,7 @@ def _department_variants(department):
 
 
 def _canonical_inbox_department(name):
-    """Canonical inbox department: Human Resource | IT | Accounts."""
+    """Canonical inbox department: Human Resource | IT | Inventory | Accounts."""
     from .plan_features import QUERY_DEPARTMENT_CANONICAL, canonical_query_department
 
     if not name:
@@ -229,7 +230,29 @@ def _query_belongs_to_inbox(query_department, inbox_department):
     return _norm(query_department) in labels
 
 
-_QUERY_MODULES = {"Human Resource": "hr", "Accounts": "account", "IT": "it"}
+_QUERY_MODULES = {
+    "Human Resource": "hr",
+    "Accounts": "account",
+    "IT": "it",
+    "Inventory": "inventory",
+}
+_QUERY_PLAN_FEATURES = {
+    "hr": None,
+    "account": "account_panel",
+    "it": "it_panel",
+    "inventory": "it_panel",
+}
+
+
+def _query_module_enabled(module, tenant_id):
+    from .plan_features import get_plan, has_feature
+
+    if module not in _QUERY_PLAN_FEATURES:
+        return False
+    feature = _QUERY_PLAN_FEATURES[module]
+    if not feature:
+        return True
+    return has_feature(feature, get_plan(tenant_id=tenant_id))
 
 
 def _stored_department(name):
@@ -241,7 +264,6 @@ def _stored_department(name):
 def _can_access_inbox_department(admin, inbox_department, *, write=False):
     """Use the current department role or an explicit grant, never a job title."""
     from .module_access import override_mode, role_default
-    from .plan_features import get_plan, has_feature
 
     module = _QUERY_MODULES.get(_stored_department(inbox_department))
     if admin is None or not module or admin.is_active is False or admin.is_exited:
@@ -249,7 +271,7 @@ def _can_access_inbox_department(admin, inbox_department, *, write=False):
     mode = override_mode(module)
     if mode == "blocked" or (write and mode == "view"):
         return False
-    if module != "hr" and not has_feature(f"{module}_panel", get_plan(tenant_id=tenant_id_for_admin(admin))):
+    if not _query_module_enabled(module, tenant_id_for_admin(admin)):
         return False
     if mode in {"manage", "view"}:
         return True
@@ -294,10 +316,9 @@ def _get_tenant_query(query_id):
 def _department_recipients(department, exclude_admin_id=None, tenant_id=None):
     from .models.company_setting import EmployeeModuleAccess
     from .module_access import _active_mode, role_default
-    from .plan_features import get_plan, has_feature
 
     module = _QUERY_MODULES.get(_stored_department(department))
-    if not module or (module != "hr" and not has_feature(f"{module}_panel", get_plan(tenant_id=tenant_id))):
+    if not module or not _query_module_enabled(module, tenant_id):
         return []
     people = tenant_admin_query(tenant_id).filter(
         or_(Admin.is_active.is_(None), Admin.is_active.is_(True)),
@@ -369,7 +390,9 @@ def _emp_type_to_department(emp_type):
     normalized = _norm(emp_type)
     if normalized in {"human resource", "human resources", "hr"}:
         return "Human Resource"
-    if normalized in {"it", "it department", "engineering", "inventory"}:
+    if normalized == "inventory":
+        return "Inventory"
+    if normalized in {"it", "it department", "engineering"}:
         return "IT"
     if normalized in {"admin", "administration"}:
         return "Administration"
