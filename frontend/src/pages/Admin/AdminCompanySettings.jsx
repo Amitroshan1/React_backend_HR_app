@@ -23,7 +23,12 @@ async function requestSetting(endpoint, options = {}) {
     headers: { ...(token ? { Authorization: `Bearer ${token}` } : {}), ...options.headers },
   });
   const result = await response.json().catch(() => ({}));
-  if (!response.ok || !result.success) throw new Error(result.message || 'Could not complete the request.');
+  if (!response.ok || !result.success) {
+    const fallback = endpoint === '/api/admin/work-schedule' && response.status === 404
+      ? 'The server does not have the Work Schedule endpoint. Check that the backend deployment is up to date.'
+      : `The server could not complete the request (HTTP ${response.status}).`;
+    throw new Error(result.message || fallback);
+  }
   return result;
 }
 

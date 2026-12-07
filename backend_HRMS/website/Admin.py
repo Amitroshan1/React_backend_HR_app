@@ -1177,6 +1177,7 @@ def company_notice_settings():
 @jwt_required()
 @_admin_required
 def company_work_schedule():
+    from sqlalchemy.exc import SQLAlchemyError
     from .module_access import is_protected_admin
     from .work_schedule import describe_schedule, prepare_schedule
 
@@ -1184,18 +1185,22 @@ def company_work_schedule():
     if not actor or not is_protected_admin(actor):
         return jsonify(success=False, message="Company Admin access is required."), 403
     tenant_id = get_current_tenant_id()
-    if request.method == "GET":
-        return jsonify(success=True, **describe_schedule(tenant_id))
-    data = request.get_json(silent=True)
-    if not isinstance(data, dict):
-        return jsonify(success=False, message="Provide the department schedule."), 400
-    preview_only = data.get("preview") is True
     try:
+        if request.method == "GET":
+            return jsonify(success=True, **describe_schedule(tenant_id))
+        data = request.get_json(silent=True)
+        if not isinstance(data, dict):
+            return jsonify(success=False, message="Provide the department schedule."), 400
+        preview_only = data.get("preview") is True
         preview = prepare_schedule(tenant_id, data, saving=not preview_only, actor_id=actor.id)
+        return jsonify(success=True, **describe_schedule(tenant_id), preview=preview)
     except ValueError as exc:
         db.session.rollback()
         return jsonify(success=False, message=str(exc)), 400
-    return jsonify(success=True, **describe_schedule(tenant_id), preview=preview)
+    except SQLAlchemyError:
+        db.session.rollback()
+        current_app.logger.exception("Work Schedule database request failed for tenant %s", tenant_id)
+        return jsonify(success=False, message="Work Schedule could not verify company or payroll records. Try again or contact support."), 503
 
 
 @admin_bp.route("/approval-settings", methods=["GET", "PUT"])

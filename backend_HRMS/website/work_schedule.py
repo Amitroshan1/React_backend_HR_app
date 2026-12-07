@@ -74,10 +74,17 @@ def _first_open_month(tenant_id):
         MonthlyPayroll.status.in_(("reviewed", "paid", "locked", "approved", "payslips_issued")),
     )
     for query, model in ((locked_batches, PayrollBatch), (locked_payroll, MonthlyPayroll)):
-        latest = query.with_entities(model.year, model.month_num).order_by(model.year.desc(), model.month_num.desc()).first()
-        if latest:
-            end = date(int(latest.year), latest.month_num, 28)
+        periods = query.with_entities(model.year, model.month_num).filter(
+            model.month_num.between(1, 12),
+            model.year.between(str(candidates[0].year), "9998"),
+        ).distinct().order_by(model.year.desc(), model.month_num.desc())
+        for period in periods:
+            year = str(period.year or "").strip()
+            if len(year) != 4 or not year.isascii() or not year.isdecimal():
+                continue
+            end = date(int(year), period.month_num, 28)
             candidates.append((end + timedelta(days=4)).replace(day=1))
+            break
     return max(candidates)
 
 

@@ -84,6 +84,8 @@ def test_frozen_payroll_moves_the_first_available_month(schedule_client):
     draft = proposed(c, owner)
     db.session.add(PayrollBatch(tenant_id=1, circle="NHQ", emp_type="Engineering", month="February",
                                month_num=2, year="2025", status="approved"))
+    db.session.add(MonthlyPayroll(admin_id=2, month="Legacy", month_num=0, year="2099", status="locked"))
+    db.session.add(MonthlyPayroll(admin_id=2, month="Legacy", month_num=2, year="20XX", status="locked"))
     db.session.commit()
     assert c.put(API, headers=owner, json=draft).status_code == 400
     assert c.get(API, headers=owner).get_json()["effective_month"] == "2025-03"
