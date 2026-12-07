@@ -52,7 +52,6 @@ import "./pages/Holiday/HolidayCalendarUser.css";
 import InventoryDashboard from "./pages/IT/InventoryPage/InventoryDashboard";
 import OpenTicket from "./pages/IT/OpenTicketPage/OpenTicket";
 import OpenTicketDetail from "./pages/IT/OpenTicketPage/OpenTicketDetail";
-import ActiveDevice from "./pages/IT/ActiveDevicePage/ActiveDevice";
 import AssetsDashboard from "./pages/IT/AssetsPage/AssetsDashboard";
 import ActivityLogPage from "./pages/IT/itam/ActivityLogPage";
 import AddEmployee from "./pages/IT/AssetsPage/AddEmployee";
@@ -213,9 +212,9 @@ export const App = () => {
             { index: true, element: <ITPanel /> },
             { path: "OpenTicket", element: <OpenTicket /> },
             { path: "OpenTicket/:ticketId", element: <OpenTicketDetail /> },
-            { path: "ActiveDevices", element: <ActiveDevice /> },
+            { path: "ActiveDevices", element: <AssetsDashboard key="assigned-laptops" initialView="Assigned" /> },
             { path: "Assets/activity-log", element: <ActivityLogPage defaultScope="it" /> },
-            { path: "Assets", element: <AssetsDashboard /> },
+            { path: "Assets", element: <AssetsDashboard key="available-laptops" /> },
             { path: "AssetsPage/AddSoftWare", element: <Navigate to="/it/inventory/add-assets" replace /> },
             { path: "AssetsPage/AddEmployee", element: <AddEmployee /> },
             { path: "daily-checkout", element: <ITDailyCheckoutPage /> },

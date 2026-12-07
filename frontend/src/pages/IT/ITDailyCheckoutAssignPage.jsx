@@ -10,7 +10,6 @@ import {
 } from "./Data";
 import { useDebounced, usePagedList } from "../../hooks/usePagedList";
 import Pager from "../../components/Pager";
-import { isPagedScreenEnabled } from "../../utils/pagedScreens";
 import { formatDateTimeDDMMYYYY } from "../../utils/dateFormat";
 import {
   getAssetCodeField,
@@ -79,7 +78,7 @@ function columnsForHwType(hwType) {
   ];
 }
 
-const PICKER_PER_PAGE = 30;
+const PICKER_PER_PAGE = 10;
 
 const selectUnits = (body) => (Array.isArray(body?.units) ? body.units : []);
 
@@ -92,7 +91,7 @@ export default function ITDailyCheckoutAssignPage() {
   const [saving, setSaving] = useState(false);
   const [request, setRequest] = useState(null);
   const [search, setSearch] = useState("");
-  const pagedPicker = useMemo(() => isPagedScreenEnabled("itDayUsePicker"), []);
+  const pagedPicker = true;
   const [activeSlotKey, setActiveSlotKey] = useState(null);
   const [selections, setSelections] = useState({}); // key -> { unitId, remarks, unit }
   const [accessoryComments, setAccessoryComments] = useState({});

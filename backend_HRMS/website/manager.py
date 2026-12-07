@@ -23,6 +23,7 @@ from .models.attendance import LeaveApplication, WorkFromHomeApplication, Punch,
 from .models.expense import ExpenseClaimHeader, ExpenseLineItem
 from .models.seperation import Resignation
 from .noc_department_service import (
+    count_noc_requests,
     download_noc_document,
     list_noc_requests,
     reject_pending_noc_rows_for_resignation,
@@ -34,6 +35,7 @@ from .models.manager_model import ManagerContact
 from .email import send_leave_decision_email, send_wfh_decision_email, send_probation_review_submitted_email
 from .employee_photo import photo_url_for_admin
 from .punch_aggregate import ensure_punch_sessions_backfill, recompute_punch_aggregate, serialize_punch_sessions
+from .manager_paging import manager_page, scan_manager_rows
 from .expense_utils import claim_attach_storage_name
 
 
@@ -128,12 +130,10 @@ def _append_self_approval_audit_if_needed(*, approver, target, entity_name, enti
 
 
 def _team_member_admin_ids(manager_admin):
-    rows = (
-        tenant_admin_query(tenant_id_for_admin(manager_admin))
-        .filter(func.coalesce(Admin.is_exited, False) == False)
-        .order_by(Admin.first_name.asc(), Admin.id.asc())
-        .all()
+    query = tenant_admin_query(tenant_id_for_admin(manager_admin)).filter(
+        func.coalesce(Admin.is_exited, False) == False
     )
+    rows = scan_manager_rows(query, Admin.id)
     ids = []
     for row in rows:
         if row.id == manager_admin.id:
@@ -339,11 +339,15 @@ def list_leave_requests():
     elif status.lower() != "all":
         query = query.filter(LeaveApplication.status == status)
 
-    rows = query.order_by(LeaveApplication.created_at.desc(), LeaveApplication.id.desc()).all()
-    managed = [row for row in rows if _is_manager_for_target(admin, row.admin)]
-    if actionable_only:
-        from .leave_two_step import can_act
-        managed = [row for row in managed if can_act(admin, row)]
+    def visible(row):
+        return _is_manager_for_target(admin, row.admin) and (
+            not actionable_only or _leave_can_act(admin, row)
+        )
+
+    managed, page = manager_page(
+        query, LeaveApplication.id, visible,
+        (LeaveApplication.created_at.desc(), LeaveApplication.id.desc()),
+    )
 
     # Comp Off: FIFO credit preview so manager sees expiry / earned dates per request
     from collections import defaultdict
@@ -358,6 +362,16 @@ def list_leave_requests():
             pending_compoff_by_admin[row.admin_id].append(row)
         elif row.status == "Approved":
             approved_compoff_admins.add(row.admin_id)
+
+    if page:
+        for admin_id in pending_compoff_by_admin:
+            pending_compoff_by_admin[admin_id] = [
+                row for row in query.filter(
+                    LeaveApplication.admin_id == admin_id,
+                    LeaveApplication.leave_type == "Compensatory Leave",
+                    LeaveApplication.status == "Pending",
+                ).all() if visible(row)
+            ]
 
     compoff_preview_by_id = {}
     for admin_id, leaves in pending_compoff_by_admin.items():
@@ -412,7 +426,7 @@ def list_leave_requests():
             "compoff_approval_ok": (preview or {}).get("approval_ok"),
         })
 
-    return jsonify({"success": True, "requests": items}), 200
+    return jsonify({"success": True, "requests": items, **page}), 200
 
 
 def _apply_approved_leave_balance(leave_obj):
@@ -537,13 +551,14 @@ def list_wfh_requests():
     elif status.lower() != "all":
         query = query.filter(WorkFromHomeApplication.status == status)
 
-    rows = query.order_by(WorkFromHomeApplication.created_at.desc(), WorkFromHomeApplication.id.desc()).all()
+    rows, page = manager_page(
+        query, WorkFromHomeApplication.id,
+        lambda row: _is_manager_for_target(admin, row.admin)
+        and (not actionable_only or _leave_can_act(admin, row)),
+        (WorkFromHomeApplication.created_at.desc(), WorkFromHomeApplication.id.desc()),
+    )
     items = []
     for row in rows:
-        if not _is_manager_for_target(admin, row.admin):
-            continue
-        if actionable_only and not _leave_can_act(admin, row):
-            continue
         items.append({
             "id": row.id,
             "employee_name": row.admin.first_name,
@@ -560,7 +575,7 @@ def list_wfh_requests():
             "created_at": _serialize_date(row.created_at),
         })
 
-    return jsonify({"success": True, "requests": items}), 200
+    return jsonify({"success": True, "requests": items, **page}), 200
 
 
 @manager.route("/wfh-requests/<int:wfh_id>/action", methods=["POST"])
@@ -782,24 +797,22 @@ def list_claim_requests():
         return err
 
     requested_status = (request.args.get("status") or "Pending").strip()
-    rows = (
-        ExpenseClaimHeader.query.filter(ExpenseClaimHeader.admin_id.in_(_tenant_ids(admin)))
-        .order_by(ExpenseClaimHeader.id.desc())
-        .all()
-    )
+    query = ExpenseClaimHeader.query.filter(ExpenseClaimHeader.admin_id.in_(_tenant_ids(admin)))
+    matched = {}
 
-    items = []
-    for row in rows:
+    def visible(row):
         if not _is_manager_for_target(admin, row.admin):
-            continue
+            return False
         line_items = ExpenseLineItem.query.filter_by(claim_id=row.id).order_by(ExpenseLineItem.sr_no.asc()).all()
-        derived_status = _claim_status(line_items)
-        if requested_status.lower() != "all" and derived_status.lower() != requested_status.lower():
-            continue
+        if requested_status.lower() != "all" and _claim_status(line_items).lower() != requested_status.lower():
+            return False
+        matched[row.id] = line_items
+        return True
 
-        items.append(_serialize_manager_claim(row, line_items))
+    rows, page = manager_page(query, ExpenseClaimHeader.id, visible)
+    items = [_serialize_manager_claim(row, matched[row.id]) for row in rows]
 
-    return jsonify({"success": True, "requests": items}), 200
+    return jsonify({"success": True, "requests": items, **page}), 200
 
 
 @manager.route("/claim-requests/<int:claim_id>", methods=["GET"])
@@ -913,11 +926,13 @@ def list_resignation_requests():
     if status.lower() != "all":
         query = query.filter(Resignation.status == status)
 
-    rows = query.order_by(Resignation.applied_on.desc(), Resignation.id.desc()).all()
+    rows, page = manager_page(
+        query, Resignation.id,
+        lambda row: _is_manager_for_target(admin, row.admin),
+        (Resignation.applied_on.desc(), Resignation.id.desc()),
+    )
     items = []
     for row in rows:
-        if not _is_manager_for_target(admin, row.admin):
-            continue
         items.append({
             "id": row.id,
             "employee_name": row.admin.first_name,
@@ -931,7 +946,7 @@ def list_resignation_requests():
             "applied_on": _serialize_date(row.applied_on),
         })
 
-    return jsonify({"success": True, "requests": items}), 200
+    return jsonify({"success": True, "requests": items, **page}), 200
 
 
 @manager.route("/resignation-requests/<int:resignation_id>/action", methods=["POST"])
@@ -987,19 +1002,19 @@ def pending_request_counts():
     noc_count = 0
 
     if team_ids:
+        leave_query = LeaveApplication.query.filter(
+            LeaveApplication.status.in_(["Pending", "L1 Approved"]),
+            LeaveApplication.admin_id.in_(team_ids),
+        )
         leave_count = sum(
-            1 for row in LeaveApplication.query.filter(
-                LeaveApplication.status.in_(["Pending", "L1 Approved"]),
-                LeaveApplication.admin_id.in_(team_ids),
-            ).all()
-            if _leave_can_act(admin, row)
+            1 for row in scan_manager_rows(leave_query, LeaveApplication.id) if _leave_can_act(admin, row)
+        )
+        wfh_query = WorkFromHomeApplication.query.filter(
+            WorkFromHomeApplication.status.in_(["Pending", "L1 Approved"]),
+            WorkFromHomeApplication.admin_id.in_(team_ids),
         )
         wfh_count = sum(
-            1 for row in WorkFromHomeApplication.query.filter(
-                WorkFromHomeApplication.status.in_(["Pending", "L1 Approved"]),
-                WorkFromHomeApplication.admin_id.in_(team_ids),
-            ).all()
-            if _leave_can_act(admin, row)
+            1 for row in scan_manager_rows(wfh_query, WorkFromHomeApplication.id) if _leave_can_act(admin, row)
         )
         resignation_count = (
             Resignation.query.filter(
@@ -1008,12 +1023,8 @@ def pending_request_counts():
             ).count()
         )
 
-        claim_rows = (
-            ExpenseClaimHeader.query.filter(ExpenseClaimHeader.admin_id.in_(team_ids))
-            .order_by(ExpenseClaimHeader.id.desc())
-            .all()
-        )
-        for row in claim_rows:
+        claim_query = ExpenseClaimHeader.query.filter(ExpenseClaimHeader.admin_id.in_(team_ids))
+        for row in scan_manager_rows(claim_query, ExpenseClaimHeader.id):
             line_items = (
                 ExpenseLineItem.query.filter_by(claim_id=row.id)
                 .order_by(ExpenseLineItem.sr_no.asc())
@@ -1023,8 +1034,7 @@ def pending_request_counts():
                 claim_count += 1
 
     try:
-        noc_items = list_noc_requests("manager", admin, "Pending")
-        noc_count = len(noc_items or [])
+        noc_count = count_noc_requests("manager", admin, "Pending")
     except Exception:
         current_app.logger.exception("pending_request_counts: noc count failed")
         noc_count = 0
@@ -1038,8 +1048,10 @@ def pending_request_counts():
         pending_prs = InventoryPurchaseRequest.query.filter(
             InventoryPurchaseRequest.tenant_id == get_current_tenant_id(),
             InventoryPurchaseRequest.status == "pending_manager",
-        ).all()
-        purchase_count = sum(1 for row in pending_prs if _can_manager_act(admin, row))
+        )
+        purchase_count = sum(
+            1 for row in scan_manager_rows(pending_prs, InventoryPurchaseRequest.id) if _can_manager_act(admin, row)
+        )
     except Exception:
         current_app.logger.exception("pending_request_counts: purchase count failed")
         purchase_count = 0
@@ -1066,8 +1078,8 @@ def list_noc_department_requests():
         return err
 
     status_raw = (request.args.get("status") or "All").strip()
-    items = list_noc_requests("manager", approver, status_raw)
-    return jsonify({"success": True, "requests": items}), 200
+    items, page = list_noc_requests("manager", approver, status_raw, paginated=True)
+    return jsonify({"success": True, "requests": items, **page}), 200
 
 
 @manager.route("/noc-requests/<int:req_id>/upload", methods=["POST"])
@@ -1203,14 +1215,28 @@ def team_attendance():
     if not month or month < 1 or month > 12:
         month = today.month
 
-    team_ids = _team_member_admin_ids(manager_admin)
-    mid = getattr(manager_admin, "id", None)
-    if mid is not None and mid not in team_ids:
-        team_ids.append(mid)
-
     num_days = calendar.monthrange(year, month)[1]
     month_start = date(year, month, 1)
     month_end = date(year, month, num_days)
+
+    page = {}
+    if "limit" in request.args:
+        employee_ids = db.session.query(Punch.admin_id).filter(
+            Punch.punch_date.between(month_start, month_end)
+        )
+        query = tenant_admin_query(tenant_id_for_admin(manager_admin)).filter(
+            Admin.id.in_(employee_ids)
+        )
+
+        def visible(employee):
+            return employee.id == manager_admin.id or (
+                not employee.is_exited and _is_manager_for_target(manager_admin, employee)
+            )
+
+        employees, page = manager_page(query, Admin.id, visible)
+        team_ids = [employee.id for employee in employees]
+    else:
+        team_ids = _team_member_admin_ids(manager_admin) + [manager_admin.id]
 
     wfh_rows = WorkFromHomeApplication.query.filter(
         WorkFromHomeApplication.admin_id.in_(team_ids),
@@ -1222,6 +1248,10 @@ def team_attendance():
     for w in wfh_rows:
         wfh_by_admin[w.admin_id].append(w)
 
+    punch_order = (
+        (Punch.admin_id.desc(), Punch.punch_date.desc()) if page
+        else (Punch.punch_date.desc(), Punch.admin_id.asc())
+    )
     punches = (
         Punch.query.options(joinedload(Punch.admin).joinedload(Admin.employee_details))
         .filter(
@@ -1229,7 +1259,7 @@ def team_attendance():
             Punch.punch_date >= month_start,
             Punch.punch_date <= month_end,
         )
-        .order_by(Punch.punch_date.desc(), Punch.admin_id.asc())
+        .order_by(*punch_order)
         .all()
     )
 
@@ -1254,6 +1284,7 @@ def team_attendance():
         has_open = any(s.get("is_open") for s in sessions)
         out_rows.append(
             {
+                "id": p.id,
                 "date": p.punch_date.isoformat() if p.punch_date else "",
                 "name": name,
                 "punch_in": p.punch_in.strftime("%H:%M:%S") if p.punch_in else "",
@@ -1273,6 +1304,7 @@ def team_attendance():
             "month": month,
             "year": year,
             "rows": out_rows,
+            **page,
         }
     ), 200
 
@@ -1384,20 +1416,14 @@ def _list_manager_probation_reviews(manager_admin, status_filter="pending"):
         except Exception:
             db.session.rollback()
 
-    rows = (
-        ProbationReview.query.filter(ProbationReview.admin_id.in_(_tenant_ids(manager_admin)))
-        .order_by(ProbationReview.probation_end_date.asc(), ProbationReview.id.asc())
-        .all()
-    )
-    out = []
-    pending_total = 0
-    submitted_total = 0
+    query = ProbationReview.query.filter(ProbationReview.admin_id.in_(_tenant_ids(manager_admin)))
     run_date = date.today()
-    for pr in rows:
+    targets = {}
+
+    def classify(pr):
         target = get_admin_in_tenant(pr.admin_id, tenant_id_for_admin(manager_admin))
         if not target or not _is_manager_for_target(manager_admin, target):
-            continue
-
+            return None, False, False
         row_status = infer_status_from_row(pr)
         is_pending = is_pending_manager_review(pr, row_status) and is_probation_review_row_active(
             pr, target, run_date,
@@ -1405,27 +1431,52 @@ def _list_manager_probation_reviews(manager_admin, status_filter="pending"):
         is_submitted = pr.reviewed_at is not None and is_manager_submitted_review_visible(
             pr, target, run_date
         )
-        if is_pending:
-            pending_total += 1
-        if is_submitted:
-            submitted_total += 1
+        return target, is_pending, is_submitted
 
-        if status_filter == "pending" and not is_pending:
-            continue
-        if status_filter == "submitted" and not is_submitted:
-            continue
-        if status_filter == "all" and not (is_pending or is_submitted):
-            continue
+    def matches(pending, submitted):
+        return ((status_filter != "submitted" and pending)
+                or (status_filter != "pending" and submitted))
 
-        out.append(_serialize_manager_probation_review(pr, target, run_date))
+    count_only = request.args.get("count_only") == "1"
+    if count_only or "limit" in request.args:
+        pending_total = submitted_total = total = 0
+        if count_only or not request.args.get("before"):
+            for pr in scan_manager_rows(query, ProbationReview.id):
+                _, pending, submitted = classify(pr)
+                pending_total += int(pending)
+                submitted_total += int(submitted)
+                total += int(matches(pending, submitted))
+            summary = {"total": total, "pending": pending_total, "submitted": submitted_total}
+        else:
+            summary = None
+        if count_only:
+            return {"reviews": [], "summary": summary}
 
-    summary = {
-        "total": len(out),
-        "pending": pending_total,
-        "submitted": submitted_total,
-    }
+        def visible(pr):
+            target, pending, submitted = classify(pr)
+            if matches(pending, submitted):
+                targets[pr.id] = target
+                return True
+            return False
 
-    return {"reviews": out, "summary": summary}
+        rows, page = manager_page(
+            query, ProbationReview.id, visible, sort_date=ProbationReview.probation_end_date, ascending=True,
+        )
+        return {
+            "reviews": [_serialize_manager_probation_review(pr, targets[pr.id], run_date) for pr in rows],
+            "summary": summary,
+            **page,
+        }
+
+    out = []
+    pending_total = submitted_total = 0
+    for pr in query.order_by(ProbationReview.probation_end_date.asc(), ProbationReview.id.asc()).all():
+        target, pending, submitted = classify(pr)
+        pending_total += int(pending)
+        submitted_total += int(submitted)
+        if matches(pending, submitted):
+            out.append(_serialize_manager_probation_review(pr, target, run_date))
+    return {"reviews": out, "summary": {"total": len(out), "pending": pending_total, "submitted": submitted_total}}
 
 
 @manager.route("/probation-reviews", methods=["GET"])
@@ -1450,6 +1501,8 @@ def probation_reviews_due():
         return err
 
     payload = _list_manager_probation_reviews(admin, "pending")
+    if request.args.get("count_only") == "1":
+        return jsonify({"success": True, "count": payload["summary"]["pending"]}), 200
     return jsonify({"success": True, "reviews": payload["reviews"]}), 200
 
 

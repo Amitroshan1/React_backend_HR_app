@@ -1,3 +1,5 @@
+import { useManagerPage } from "../useManagerPage";
+import { LoadMore } from "../ManagerLoadMore";
 import { useEffect, useRef, useState, useCallback } from "react";
 import { fetchDepartmentNocRequests, uploadNocDepartmentRequest } from "../api";
 import { useRefreshOnNavigate } from "../../../hooks/useRefreshOnNavigate";
@@ -215,9 +217,14 @@ export const DepartmentNocPanel = ({
   /** If true (Accounts), Status is only reporting-manager; Action is upload or view this department's file. */
   managerStatusOnly = false,
 }) => {
-  const [requests, setRequests] = useState([]);
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState("");
+  const paginated = apiBase === "/api/manager";
+  const page = useManagerPage(statusFilter, options => fetchDepartmentNocRequests(apiBase, statusFilter, options), paginated);
+  const [legacyRequests, setRequests] = useState([]);
+  const [legacyLoading, setLoading] = useState(false);
+  const [legacyError, setError] = useState("");
+  const requests = paginated ? page.requests : legacyRequests;
+  const loading = paginated ? page.loading : legacyLoading;
+  const error = legacyError || (paginated ? page.error : "");
   const [uploadingId, setUploadingId] = useState(null);
   const [pendingFiles, setPendingFiles] = useState({});
   const [preview, setPreview] = useState(null);
@@ -245,8 +252,8 @@ export const DepartmentNocPanel = ({
     }
   }, [apiBase, statusFilter]);
 
-  useRefreshOnNavigate(loadRequests, [apiBase, statusFilter]);
-  useVisibilityInterval(() => loadRequests({ quiet: true }), refreshIntervalMs);
+  useRefreshOnNavigate(() => { if (!paginated) loadRequests(); }, [apiBase, statusFilter]);
+  useVisibilityInterval(() => { if (!paginated) loadRequests({ quiet: true }); }, refreshIntervalMs);
 
   useEffect(() => {
     return () => {
@@ -295,7 +302,8 @@ export const DepartmentNocPanel = ({
       await uploadNocDepartmentRequest(req.id, file, apiBase);
       clearPendingFile(req.id);
       if (onRequestUpdated) await onRequestUpdated();
-      await loadRequests();
+      if (paginated) await page.reload();
+      else await loadRequests();
     } catch (e) {
       setError(e.message || "Upload failed");
     } finally {
@@ -577,6 +585,7 @@ export const DepartmentNocPanel = ({
 
   return (
     <>
+      {paginated && <LoadMore page={page} showError={false} />}
       {previewModal}
       {error ? <p className="manager-noc-inline-error">{error}</p> : null}
       {requests.map((req) => {

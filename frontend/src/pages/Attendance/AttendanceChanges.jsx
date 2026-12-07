@@ -1,3 +1,6 @@
+import { useManagerPage } from "../Manager/useManagerPage";
+import { LoadMore } from "../Manager/ManagerLoadMore";
+import { addManagerPageParams, managerPageResult } from "../Manager/api";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { getAccessToken } from "../../utils/authSession";
 import "./AttendanceChanges.css";
@@ -178,17 +181,26 @@ function formatPunch(value) {
 }
 
 export function AttendanceChanges({ manager = false, kind, source, onClose, onUpdated, updateSignal }) {
-  const [items, setItems] = useState([]);
+  const [employeeItems, setItems] = useState([]);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
-  const [loading, setLoading] = useState(true);
+  const [employeeLoading, setLoading] = useState(true);
   const [busyId, setBusyId] = useState(null);
   const [editing, setEditing] = useState(null);
   const [correcting, setCorrecting] = useState(false);
 
-  const load = useCallback(async () => {
+  const page = useManagerPage(updateSignal, async options => {
+    const params = new URLSearchParams();
+    addManagerPageParams(params, options);
+    const result = await changeRequest(`/manager?${params}`);
+    return managerPageResult(result, "requests", options);
+  }, manager);
+  const items = manager ? page.requests : employeeItems;
+  const loading = manager ? page.loading : employeeLoading;
+
+  const loadEmployee = useCallback(async () => {
     try {
-      const result = await changeRequest(manager ? "/manager" : "/mine");
+      const result = await changeRequest("/mine");
       setItems(result.requests);
       setError("");
     } catch (failure) {
@@ -196,14 +208,17 @@ export function AttendanceChanges({ manager = false, kind, source, onClose, onUp
     } finally {
       setLoading(false);
     }
-  }, [manager]);
+  }, []);
 
-  useEffect(() => { void load(); }, [load, updateSignal]);
+  const load = manager ? page.reload : loadEmployee;
+
+  useEffect(() => { if (!manager) void loadEmployee(); }, [loadEmployee, manager, updateSignal]);
   useEffect(() => {
-    const refresh = () => { void load(); };
+    if (manager) return;
+    const refresh = () => { void loadEmployee(); };
     window.addEventListener("focus", refresh);
     return () => window.removeEventListener("focus", refresh);
-  }, [load]);
+  }, [loadEmployee, manager]);
 
   async function act(item, data) {
     setBusyId(item.id);
@@ -243,7 +258,7 @@ export function AttendanceChanges({ manager = false, kind, source, onClose, onUp
       </button>}
       {correcting && <PunchCorrectionForm onClose={() => setCorrecting(false)} onSubmitted={submitted} />}
       {notice && <p role="status">{notice}</p>}
-      {error && <p role="alert">{error} <button type="button" onClick={load}>Refresh</button></p>}
+      {error && <p role="alert">{error} <button type="button" onClick={() => load()}>Refresh</button></p>}
       {(source || editing) && <ChangeRequestForm key={(source || editing).id} source={source || editing}
         onClose={() => { setEditing(null); onClose?.(); }} onSubmitted={submitted} />}
       {loading ? <p>Loading requests…</p> : !visible.length && !error && <p>No attendance change requests.</p>}
@@ -278,6 +293,7 @@ export function AttendanceChanges({ manager = false, kind, source, onClose, onUp
           </div>}
         </article>
       ))}
+      {manager && <LoadMore page={page} />}
     </section>
   );
 }

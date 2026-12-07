@@ -2,7 +2,6 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { useRefreshOnNavigate } from "../../hooks/useRefreshOnNavigate";
 import { usePagedList } from "../../hooks/usePagedList";
 import Pager from "../../components/Pager";
-import { isPagedScreenEnabled } from "../../utils/pagedScreens";
 import { useNavigate } from "react-router-dom";
 import { toast } from "react-toastify";
 import {
@@ -21,7 +20,7 @@ import { remarkPayload } from "./itam/transitionUi";
 
 const STATUS_OPTIONS = ["all", "pending", "approved", "rejected", "completed"];
 
-const PER_PAGE = 25;
+const PER_PAGE = 10;
 
 const formatReturnDest = (dest) =>
   dest === "removed_from_it" ? "Removed From IT" : "Available";
@@ -36,7 +35,7 @@ export default function ReturnRequests() {
   const navigate = useNavigate();
   const { requestRemark } = useTransitionRemark();
   const [status, setStatus] = useState("all");
-  const pagedEnabled = useMemo(() => isPagedScreenEnabled("itReturnRequests"), []);
+  const pagedEnabled = true;
   const filters = useMemo(() => (status === "all" ? {} : { status }), [status]);
   const list = usePagedList({
     fetchList: fetchReturnRequestsPageAPI,

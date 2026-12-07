@@ -1,46 +1,33 @@
 import { useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { useRefreshOnNavigate } from "../../../../hooks/useRefreshOnNavigate";
+import { useManagerPage } from "../../useManagerPage";
+import { LoadMore } from "../../ManagerLoadMore";
 import { RequestCard } from "../Requests/RequestCard";
 import { actOnManagerRequest, fetchManagerRequests } from "../../api";
 
 export const ClaimRequests = ({ statusFilter = "Pending", onRequestUpdated }) => {
   const navigate = useNavigate();
-  const [requests, setRequests] = useState([]);
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState("");
   const [actingId, setActingId] = useState(null);
 
-  useRefreshOnNavigate(() => {
-    const load = async () => {
-      try {
-        setLoading(true);
-        setError("");
-        const rows = await fetchManagerRequests("claim", statusFilter);
-        const mapped = rows.map((r) => {
-          const itemCount = r.line_items?.length || 0;
-          const total = Number(r.total_amount || 0);
-          const currency = r.currency || r.line_items?.[0]?.currency || "INR";
-          return {
-            id: r.id,
-            type: "Claim",
-            status: r.status,
-            employeeName: r.employee_name || "N/A",
-            reason: `${r.project_name || "Project"} - ${r.country_state || "N/A"} · ${itemCount} item(s) · ${currency} ${total.toLocaleString()}`,
-            claim: r,
-          };
-        });
-        setRequests(mapped.sort((a, b) => (b.id - a.id)));
-      } catch (e) {
-        setError(e.message || "Unable to load claim requests");
-        setRequests([]);
-      } finally {
-        setLoading(false);
-      }
-    };
-
-    load();
-  }, [statusFilter]);
+  const page = useManagerPage(statusFilter, async (options) => {
+    const result = await fetchManagerRequests("claim", statusFilter, options);
+    const rows = result.items;
+    const mapped = rows.map((r) => {
+      const itemCount = r.line_items?.length || 0;
+      const total = Number(r.total_amount || 0);
+      const currency = r.currency || r.line_items?.[0]?.currency || "INR";
+      return {
+        id: r.id,
+        type: "Claim",
+        status: r.status,
+        employeeName: r.employee_name || "N/A",
+        reason: `${r.project_name || "Project"} - ${r.country_state || "N/A"} · ${itemCount} item(s) · ${currency} ${total.toLocaleString()}`,
+        claim: r,
+      };
+    });
+    return { ...result, items: mapped };
+  });
+  const { requests, setRequests, loading, error, setError } = page;
 
   const handleAction = async (id, action) => {
     try {
@@ -63,8 +50,8 @@ export const ClaimRequests = ({ statusFilter = "Pending", onRequestUpdated }) =>
   };
 
   if (loading) return <p>Loading claim requests...</p>;
-  if (error) return <p>{error}</p>;
-  if (!requests.length) return <p>No claim requests found.</p>;
+  if (error && !requests.length && page.cursor === null) return <p role="alert">{error}</p>;
+  if (!requests.length && page.cursor === null) return <p>No claim requests found.</p>;
 
   return (
     <>
@@ -79,6 +66,7 @@ export const ClaimRequests = ({ statusFilter = "Pending", onRequestUpdated }) =>
           }
         />
       ))}
+      <LoadMore page={page} />
     </>
   );
 };

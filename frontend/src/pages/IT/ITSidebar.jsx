@@ -68,7 +68,7 @@ export default function ITSidebar({ onNavigate }) {
     let cancelled = false;
     const load = () => {
       const token = getAccessToken();
-      fetch('/api/it/summary', {
+      fetch('/api/it/summary?laptops=1', {
         headers: token ? { Authorization: `Bearer ${token}` } : {},
       })
         .then((res) => res.json().catch(() => ({})))

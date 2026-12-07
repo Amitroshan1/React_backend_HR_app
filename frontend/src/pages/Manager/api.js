@@ -27,6 +27,17 @@ async function parseApiJson(response) {
   }
 }
 
+export function addManagerPageParams(params, page) {
+  if (!page) return;
+  params.set("limit", page.limit);
+  if (page.before != null) params.set("before", page.before);
+}
+
+export function managerPageResult(result, key, page) {
+  const items = result[key] || [];
+  return page ? { items, next_cursor: result.next_cursor } : items;
+}
+
 const endpointMap = {
   leave: {
     list: "/leave-requests",
@@ -49,11 +60,12 @@ const endpointMap = {
   },
 };
 
-export async function fetchDepartmentNocRequests(apiBase = API_BASE, statusFilter = "Pending") {
+export async function fetchDepartmentNocRequests(apiBase = API_BASE, statusFilter = "Pending", page) {
   let st = statusFilter || "Pending";
   if (st === "Approved") st = "Uploaded";
   const params = new URLSearchParams();
   params.set("status", st);
+  addManagerPageParams(params, page);
 
   const response = await fetch(`${apiBase}/noc-requests?${params.toString()}`, {
     method: "GET",
@@ -67,7 +79,7 @@ export async function fetchDepartmentNocRequests(apiBase = API_BASE, statusFilte
   if (!response.ok || !result.success) {
     throw new Error(result.message || "Failed to load requests");
   }
-  return result.requests || [];
+  return managerPageResult(result, "requests", page);
 }
 
 export async function fetchTeamOffboarding() {
@@ -85,17 +97,18 @@ export async function fetchTeamOffboarding() {
   return result.members || [];
 }
 
-export async function fetchManagerRequests(type, statusFilter = "Pending") {
+export async function fetchManagerRequests(type, statusFilter = "Pending", page) {
   const config = endpointMap[type];
   if (!config) throw new Error(`Unsupported manager request type: ${type}`);
 
   if (type === "noc") {
-    return fetchDepartmentNocRequests(API_BASE, statusFilter);
+    return fetchDepartmentNocRequests(API_BASE, statusFilter, page);
   }
 
   const params = new URLSearchParams();
   let st = statusFilter || "Pending";
   params.set("status", st);
+  addManagerPageParams(params, page);
 
   const response = await fetch(`${API_BASE}${config.list}?${params.toString()}`, {
     method: "GET",
@@ -108,7 +121,7 @@ export async function fetchManagerRequests(type, statusFilter = "Pending") {
   if (!response.ok || !result.success) {
     throw new Error(result.message || "Failed to load requests");
   }
-  return result.requests || [];
+  return managerPageResult(result, "requests", page);
 }
 
 export async function submitApprovalConsent({ leaveIds = [], wfhIds = [] }) {
@@ -176,45 +189,20 @@ export async function uploadNocDepartmentRequest(requestId, file, apiBase = API_
 }
 
 export async function fetchPendingCounts() {
-  try {
-    const response = await fetch(`${API_BASE}/pending-counts`, {
-      method: "GET",
-      headers: {
-        Accept: "application/json",
-        ...authHeaders(),
-      },
-    });
-    const result = await parseApiJson(response);
-    if (response.ok && result.success && result.counts) {
-      return {
-        leave: Number(result.counts.leave || 0),
-        wfh: Number(result.counts.wfh || 0),
-        claim: Number(result.counts.claim || 0),
-        resignation: Number(result.counts.resignation || 0),
-        noc: Number(result.counts.noc || 0),
-        purchase: Number(result.counts.purchase || 0),
-      };
-    }
-  } catch {
-    /* fall through to legacy multi-list path */
+  const response = await fetch(`${API_BASE}/pending-counts`, {
+    headers: { Accept: "application/json", ...authHeaders() },
+  });
+  const result = await parseApiJson(response);
+  if (!response.ok || !result.success || !result.counts) {
+    throw new Error(result.message || "Failed to load pending counts");
   }
-
-  // Fallback for older backends without /pending-counts
-  const [leave, wfh, claim, resignation, noc] = await Promise.all([
-    fetchManagerRequests("leave", "Pending"),
-    fetchManagerRequests("wfh", "Pending"),
-    fetchManagerRequests("claim", "Pending"),
-    fetchManagerRequests("resignation", "Pending"),
-    fetchManagerRequests("noc", "Pending"),
-  ]);
-
   return {
-    leave: leave.length,
-    wfh: wfh.length,
-    claim: claim.length,
-    resignation: resignation.length,
-    noc: noc.length,
-    purchase: 0,
+    leave: Number(result.counts.leave || 0),
+    wfh: Number(result.counts.wfh || 0),
+    claim: Number(result.counts.claim || 0),
+    resignation: Number(result.counts.resignation || 0),
+    noc: Number(result.counts.noc || 0),
+    purchase: Number(result.counts.purchase || 0),
   };
 }
 
@@ -282,10 +270,11 @@ export async function fetchManagerProfile() {
   return result.profile || null;
 }
 
-export async function fetchManagerTeamAttendance(month, year) {
+export async function fetchManagerTeamAttendance(month, year, page) {
   const params = new URLSearchParams();
   params.set("month", String(month));
   params.set("year", String(year));
+  addManagerPageParams(params, page);
   const response = await fetch(`${API_BASE}/team-attendance?${params.toString()}`, {
     method: "GET",
     headers: {
@@ -296,16 +285,18 @@ export async function fetchManagerTeamAttendance(month, year) {
   if (!response.ok || !result.success) {
     throw new Error(result.message || "Failed to load team attendance");
   }
-  return result.rows || [];
+  return managerPageResult(result, "rows", page);
 }
 
-export async function fetchManagerPerformanceQueue(filters = {}) {
+export async function fetchManagerPerformanceQueue(filters = {}, page) {
   const params = new URLSearchParams();
   const month = String(filters.month || "").trim();
   const status = String(filters.status || "").trim();
   if (month) params.set("month", month);
   if (status && status.toLowerCase() !== "all") params.set("status", status);
 
+  addManagerPageParams(params, page);
+  if (filters.countOnly) params.set("count_only", "1");
   const query = params.toString();
   const response = await fetch(
     `/api/performance/manager/queue${query ? `?${query}` : ""}`,
@@ -321,7 +312,7 @@ export async function fetchManagerPerformanceQueue(filters = {}) {
   if (!response.ok || !result.success) {
     throw new Error(result.message || "Failed to load performance queue");
   }
-  return result.items || [];
+  return filters.countOnly ? result.count : managerPageResult(result, "items", page);
 }
 
 export async function submitManagerPerformanceReview(performanceId, payload) {
@@ -342,12 +333,11 @@ export async function submitManagerPerformanceReview(performanceId, payload) {
 }
 
 export async function fetchPendingPerformanceReviewsCount() {
-  const items = await fetchManagerPerformanceQueue({ status: "Submitted" });
-  return Array.isArray(items) ? items.length : 0;
+  return fetchManagerPerformanceQueue({ status: "Submitted", countOnly: true });
 }
 
-export async function fetchProbationReviewsDue() {
-  const response = await fetch(`${API_BASE}/probation-reviews-due`, {
+export async function fetchPendingProbationReviewsCount() {
+  const response = await fetch(`${API_BASE}/probation-reviews-due?count_only=1`, {
     method: "GET",
     headers: authHeaders(),
   });
@@ -355,12 +345,13 @@ export async function fetchProbationReviewsDue() {
   if (!response.ok || !result.success) {
     throw new Error(result.message || "Failed to load probation reviews");
   }
-  return result.reviews || [];
+  return result.count || 0;
 }
 
-export async function fetchManagerProbationReviews({ status = "all" } = {}) {
+export async function fetchManagerProbationReviews({ status = "all" } = {}, page) {
   const params = new URLSearchParams();
   if (status) params.set("status", status);
+  addManagerPageParams(params, page);
   const response = await fetch(`${API_BASE}/probation-reviews?${params.toString()}`, {
     method: "GET",
     headers: authHeaders(),
@@ -370,7 +361,7 @@ export async function fetchManagerProbationReviews({ status = "all" } = {}) {
     throw new Error(result.message || "Failed to load probation reviews");
   }
   return {
-    reviews: result.reviews || [],
+    ...(page ? managerPageResult(result, "reviews", page) : { reviews: result.reviews || [] }),
     summary: result.summary || {},
   };
 }

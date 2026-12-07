@@ -113,9 +113,9 @@ export default function ActivityLogPage({ defaultScope = "inventory", embedded =
       inventoryCategory:
         scope === "inventory" || scope === "all" ? category : "",
       page,
-      limit: 50,
+      limit: defaultScope === "it" ? 10 : 50,
     }),
-    [scope, action, qApplied, range.from, range.to, category, page],
+    [scope, action, qApplied, range.from, range.to, category, page, defaultScope],
   );
 
   useEffect(() => {

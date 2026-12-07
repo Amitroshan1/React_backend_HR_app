@@ -11,6 +11,7 @@ from flask import Blueprint, current_app, jsonify, request
 from flask_jwt_extended import get_jwt, jwt_required
 from werkzeug.utils import secure_filename
 
+from .manager_paging import manager_page
 from . import db
 from .datetime_utils import utc_now
 from .manager_utils import (
@@ -324,12 +325,16 @@ def list_requests():
     inbox = (request.args.get("inbox") or "mine").strip().lower()
     status = (request.args.get("status") or "").strip().lower()
     q = _tenant_query()
+    if request.args.get("laptops") == "1":
+        q = q.filter(InventoryPurchaseRequest.source == "it", db.func.lower(InventoryPurchaseRequest.category) == "laptop")
 
     if inbox == "manager":
-        rows = q.filter(InventoryPurchaseRequest.status == "pending_manager").order_by(
-            InventoryPurchaseRequest.id.desc()
-        ).all()
-        rows = [row for row in rows if _can_manager_act(viewer, row)]
+        rows, page = manager_page(
+            q.filter(InventoryPurchaseRequest.status == "pending_manager"),
+            InventoryPurchaseRequest.id,
+            lambda row: _can_manager_act(viewer, row),
+        )
+        return _ok({"requests": [_serialize(row) for row in rows], **page})
     elif inbox == "finance":
         if not _can_finance(viewer):
             return _err("Finance access required", 403)
@@ -362,6 +367,9 @@ def create_request():
         return _err("Inventory access required", 403)
 
     title = (request.form.get("title") or "").strip()
+    if _normalize_source(request.form.get("source")) == "it":
+        if (request.form.get("category") or "").strip().lower() != "laptop":
+            return _err("IT purchase requests must be for laptops.")
     justification = (request.form.get("justification") or "").strip()
     if not title:
         return _err("Add a short title for this purchase.")

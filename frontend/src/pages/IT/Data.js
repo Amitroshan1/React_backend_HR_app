@@ -1043,9 +1043,16 @@ export const compressImage = (file, _options = {}) =>
 
 const IT_API_BASE = "/api/it";
 
+export const itWorkspaceHeaders = () =>
+  typeof window !== "undefined"
+  && /^\/it(?:\/|$)/i.test(window.location.pathname)
+  && !/^\/it\/(?:inventory|employee)(?:\/|$)/i.test(window.location.pathname)
+    ? { "X-IT-Laptops": "1" }
+    : {};
+
 const _tokenHeaders = () => {
   const token = getAccessToken();
-  return token ? { Authorization: `Bearer ${token}` } : {};
+  return { ...(token ? { Authorization: `Bearer ${token}` } : {}), ...itWorkspaceHeaders() };
 };
 
 async function _itFetch(path, { method = "GET", body, headers = {}, signal } = {}) {
@@ -1948,6 +1955,7 @@ export const downloadActivityLogExcelAPI = async (filters = {}, filenameHint = "
     method: "GET",
     headers: {
       ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      ...itWorkspaceHeaders(),
     },
   });
   if (!res.ok) {
@@ -1999,6 +2007,7 @@ export const downloadUnitTimelineExcelAPI = async (unitId, assetLabel = "asset")
     method: "GET",
     headers: {
       ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      ...itWorkspaceHeaders(),
     },
   });
   if (!res.ok) {
@@ -2033,8 +2042,8 @@ export const deleteAssetUnitAPI = async (
     },
   });
 
-export const fetchEmployeeAssetsAPI = async (empId) => {
-  const res = await _itFetch(`/employees/${encodeURIComponent(empId)}/assets`);
+export const fetchEmployeeAssetsAPI = async (empId, { laptops = false } = {}) => {
+  const res = await _itFetch(`/employees/${encodeURIComponent(empId)}/assets${laptops ? "?laptops=1" : ""}`);
   return res.employee || null;
 };
 
@@ -2108,6 +2117,9 @@ const _listQuery = (params = {}) => {
 };
 
 /** Return requests body ({ requests, pagination? }); paging params are ignored when the server has paging off. */
+export const fetchLaptopUnitsPageAPI = (params) =>
+  _itFetch(`/units${_listQuery({ ...params, status: "available", fields: "summary", laptops: 1 })}`);
+
 export const fetchReturnRequestsPageAPI = async (params = {}) =>
   _itFetch(`/return-requests${_listQuery(params)}`);
 
@@ -2153,11 +2165,12 @@ export const listReturnRequestsAPI = async ({ status = "", mine = false, empId =
 };
 
 /** Return requests for the employee on the assets page (same person who submits Return). */
-export const listEmployeeReturnRequestsAPI = async (empId, { status = "" } = {}) => {
+export const listEmployeeReturnRequestsAPI = async (empId, { status = "", laptops = false } = {}) => {
   const id = String(empId || "").trim();
   if (!id) return [];
   const params = new URLSearchParams();
   if (status) params.set("status", status);
+  if (laptops) params.set("laptops", "1");
   const q = params.toString();
   const res = await _itFetch(
     `/employees/${encodeURIComponent(id)}/return-requests${q ? `?${q}` : ""}`,
@@ -2236,6 +2249,9 @@ export const fetchDayUseInboxAPI = async (status) => {
   const q = status ? `?status=${encodeURIComponent(status)}` : "";
   return _itFetch(`${DC_BASE}/inbox${q}`);
 };
+
+export const fetchLaptopLoanPageAPI = (params) =>
+  _itFetch(`${DC_BASE}/inbox${_listQuery({ ...params, laptops: 1 })}`);
 
 export const fetchDayUseRequestAPI = async (requestId) =>
   _itFetch(`${DC_BASE}/requests/${requestId}`);
@@ -2398,6 +2414,7 @@ export const downloadRepairBillsExcelAPI = async ({ month, q } = {}) => {
     method: "GET",
     headers: {
       ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      ...itWorkspaceHeaders(),
     },
   });
   if (!res.ok) {

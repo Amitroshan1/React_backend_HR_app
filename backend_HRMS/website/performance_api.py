@@ -1,6 +1,7 @@
 from datetime import datetime, timedelta
 
 from flask import Blueprint, jsonify, request
+from .manager_paging import manager_page, scan_manager_rows
 from .datetime_utils import utc_now, isoformat_api
 from flask_jwt_extended import get_jwt, jwt_required
 from sqlalchemy import func
@@ -179,12 +180,19 @@ def manager_queue():
     if status:
         q = q.filter(func.lower(func.trim(EmployeePerformance.status)) == _norm(status))
 
-    rows = []
-    for row in q.all():
-        if row.admin and _is_manager_for_target(manager_admin, row.admin):
-            rows.append(_serialize_performance(row))
+    def visible(row):
+        return row.admin and _is_manager_for_target(manager_admin, row.admin)
 
-    return jsonify({"success": True, "items": rows}), 200
+    if request.args.get("count_only") == "1":
+        count = sum(1 for row in scan_manager_rows(q, EmployeePerformance.id) if visible(row))
+        return jsonify({"success": True, "count": count}), 200
+
+    rows, page = manager_page(
+        q, EmployeePerformance.id, visible,
+        (EmployeePerformance.submitted_at.desc(), EmployeePerformance.id.desc()),
+        sort_date=EmployeePerformance.submitted_at,
+    )
+    return jsonify({"success": True, "items": [_serialize_performance(row) for row in rows], **page}), 200
 
 
 @performance_api.route("/manager/review/<int:performance_id>", methods=["POST"])

@@ -1,5 +1,6 @@
 import { useMemo, useState } from "react";
-import { useRefreshOnNavigate } from "../../hooks/useRefreshOnNavigate";
+import { useManagerPage } from "./useManagerPage";
+import { LoadMore } from "./ManagerLoadMore";
 import {
   fetchManagerPerformanceQueue,
   submitManagerPerformanceReview,
@@ -31,51 +32,24 @@ export const ManagerPerformanceReviews = () => {
   const [status, setStatus] = useState("All");
   const [appliedMonth, setAppliedMonth] = useState("");
   const [appliedStatus, setAppliedStatus] = useState("All");
-  const [loading, setLoading] = useState(false);
   const [savingId, setSavingId] = useState(null);
-  const [error, setError] = useState("");
   const [success, setSuccess] = useState("");
-  const [items, setItems] = useState([]);
   const [activeItem, setActiveItem] = useState(null);
   const [rating, setRating] = useState("Good");
   const [comments, setComments] = useState("");
 
+  const page = useManagerPage(`${appliedMonth}:${appliedStatus}`, options =>
+    fetchManagerPerformanceQueue({ month: appliedMonth, status: appliedStatus }, options));
+  const { requests: items, loading, error, setError } = page;
   const filteredItems = useMemo(
     () => items.filter((item) => matchesPerformanceFilters(item, appliedMonth, appliedStatus)),
     [items, appliedMonth, appliedStatus]
   );
 
-  const pendingCount = useMemo(
-    () =>
-      filteredItems.filter((item) => String(item.status || "").toLowerCase() !== "reviewed").length,
-    [filteredItems]
-  );
-
-  const loadQueue = async (monthFilter = appliedMonth, statusFilter = appliedStatus) => {
-    setLoading(true);
-    setError("");
-    try {
-      const rows = await fetchManagerPerformanceQueue({
-        month: monthFilter,
-        status: statusFilter,
-      });
-      setItems(rows);
-    } catch (err) {
-      setItems([]);
-      setError(err.message || "Failed to load queue");
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  useRefreshOnNavigate(() => {
-    loadQueue("", "All");
-  });
-
-  const handleApplyFilters = async () => {
+  const handleApplyFilters = () => {
+    if (month === appliedMonth && status === appliedStatus) page.reload();
     setAppliedMonth(month);
     setAppliedStatus(status);
-    await loadQueue(month, status);
   };
 
   const openReview = (item) => {
@@ -104,7 +78,7 @@ export const ManagerPerformanceReviews = () => {
       });
       setSuccess("Review saved successfully.");
       closeReview();
-      await loadQueue();
+      await page.reload();
     } catch (err) {
       setError(err.message || "Failed to submit review");
     } finally {
@@ -121,7 +95,7 @@ export const ManagerPerformanceReviews = () => {
         </div>
         <div className="mpr-meta">
           <span>Total: {filteredItems.length}</span>
-          <span>Pending: {pendingCount}</span>
+          <span>Loaded: {filteredItems.length}</span>
         </div>
       </div>
 
@@ -202,6 +176,7 @@ export const ManagerPerformanceReviews = () => {
             )}
           </tbody>
         </table>
+        <LoadMore page={page} showError={false} />
       </div>
 
       {activeItem && (

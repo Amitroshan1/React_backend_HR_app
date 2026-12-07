@@ -1,4 +1,5 @@
-import React, { useCallback, useEffect, useState } from "react";
+import { usePagedList } from "../../hooks/usePagedList";
+import React, { useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { toast } from "react-toastify";
 import {
@@ -6,7 +7,7 @@ import {
   acknowledgeAndDownloadAcceptanceAPI,
   completeDayUseReturnAPI,
   downloadDayUseDocumentAPI,
-  fetchDayUseInboxAPI,
+  fetchLaptopLoanPageAPI,
   rejectDayUseRequestAPI,
   toastITApiFailure,
 } from "./Data";
@@ -70,25 +71,12 @@ function TimelineCell({ row }) {
 export default function ITDailyCheckoutPage() {
   const navigate = useNavigate();
   const [status, setStatus] = useState("");
-  const [rows, setRows] = useState([]);
-  const [loading, setLoading] = useState(true);
   const [busyId, setBusyId] = useState(null);
-
-  const loadInbox = useCallback(async () => {
-    setLoading(true);
-    try {
-      const data = await fetchDayUseInboxAPI(status || undefined);
-      setRows(data.requests || []);
-    } catch (err) {
-      toastITApiFailure(err, "Unable to load inbox");
-    } finally {
-      setLoading(false);
-    }
-  }, [status]);
-
-  useEffect(() => {
-    loadInbox();
-  }, [loadInbox]);
+  const list = usePagedList({
+    fetchList: fetchLaptopLoanPageAPI, select: body => body.requests || [],
+    filters: { status }, append: true, perPage: 10,
+  });
+  const { rows, loading, reload: loadInbox } = list;
 
   return (
     <div className="da-page">
@@ -106,7 +94,7 @@ export default function ITDailyCheckoutPage() {
               "Loading…"
             ) : (
               <>
-                <strong>{rows.length}</strong> request{rows.length === 1 ? "" : "s"}
+                <strong>{list.total}</strong> request{list.total === 1 ? "" : "s"}
               </>
             )}
           </p>
@@ -357,6 +345,13 @@ export default function ITDailyCheckoutPage() {
               </tbody>
             </table>
               </div>
+        )}
+        {list.error && <p role="alert">{list.error.message}</p>}
+        {(list.page < list.pages || list.error) && (
+          <button type="button" className="da-btn da-btn--ghost" disabled={loading}
+            onClick={() => list.error ? list.retry() : list.setPage(list.page + 1)}>
+            {loading ? "Loading…" : list.error ? "Retry" : "Load 10 more"}
+          </button>
         )}
       </div>
     </div>

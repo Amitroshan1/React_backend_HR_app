@@ -32,6 +32,7 @@ export function usePagedList({
   skip = false,
   matchesSearch = null,
   searchDelayMs = 300,
+  append = false,
 }) {
   const [searchInput, setSearchInput] = useState("");
   const search = useDebounced(searchInput.trim(), searchDelayMs);
@@ -84,7 +85,12 @@ export function usePagedList({
             setPage(pg.pages);
             return;
           }
-          setResult({ key: requestKey, fullKey, mode: "server", rows, meta, pagination: pg });
+          setResult(previous => ({
+            key: requestKey, fullKey, scope: pageScope, mode: "server", meta, pagination: pg,
+            rows: append && page > 1 && previous?.scope === pageScope && previous.fullKey === fullKey
+              ? [...previous.rows, ...rows]
+              : rows,
+          }));
         } else {
           setResult({ key: requestKey, fullKey, mode: "full", rows, meta });
         }
@@ -96,12 +102,15 @@ export function usePagedList({
     return () => {
       cancelled = true;
     };
-  }, [pending, requestKey, fullKey, filterKey, enabled, page, perPage, search, setPage]);
+  }, [pending, requestKey, fullKey, filterKey, enabled, page, perPage, search, setPage, append, pageScope]);
 
-  const reload = useCallback(() => setReloadToken((t) => t + 1), []);
+  const reload = useCallback(() => {
+    if (append) setPageState({ scope: pageScope, page: 1 });
+    setReloadToken((t) => t + 1);
+  }, [append, pageScope]);
 
   const view = useMemo(() => {
-    if (skip || !result) return EMPTY;
+    if (skip || !result || (append && result.scope !== pageScope)) return EMPTY;
     if (result.mode === "server") {
       const pg = result.pagination;
       return { rows: result.rows, total: pg.total, pages: pg.pages, page: pg.page };
@@ -120,7 +129,7 @@ export function usePagedList({
       pages,
       page: current,
     };
-  }, [skip, result, enabled, search, matchesSearch, page, perPage]);
+  }, [skip, result, enabled, search, matchesSearch, page, perPage, append, pageScope]);
 
   return {
     ...view,
@@ -133,5 +142,6 @@ export function usePagedList({
     setSearchInput,
     setPage,
     reload,
+    retry: () => setResult(previous => previous ? { ...previous, key: null, error: null } : null),
   };
 }

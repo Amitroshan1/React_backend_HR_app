@@ -3,7 +3,7 @@
 import React, { useState, useMemo, useCallback, useRef, useEffect } from "react";
 import { useNavigate } from "react-router-dom";
 import { toast } from "react-toastify";
-import { useRefreshOnNavigate } from "../../../hooks/useRefreshOnNavigate";
+import { usePagedList } from "../../../hooks/usePagedList";
 import {
   getEmployees,
   saveEmployees,
@@ -20,6 +20,8 @@ import {
   toastITApiFailure,
   lookupEmployeeByEmpIdOrEmailAPI,
   syncITDataFromAPI,
+  fetchLaptopUnitsPageAPI,
+  toLocalUnit,
   SEED_EMPLOYEES
 } from "../Data";
 import { useTransitionRemark } from "../itam/TransitionRemarkModal";
@@ -28,8 +30,6 @@ import {
   getHardwareFields,
   getMobileTabletHardwareFields,
   isMobileTabletHwType,
-  getHwTypesForCategory,
-  subscribeHwTypesChange,
 } from "../inventoryCategories";
 import "./AddEmployee.css";
 import { UserAvatar } from "../../../components/UserAvatar";
@@ -44,7 +44,7 @@ const generateAssetId = () =>
 
 // ─── Constants ────────────────────────────────────────────────────────────────
 
-const ASSIGN_CATS   = ["Hardware", "Accessories", "Consumables"];
+const ASSIGN_CATS = ["Hardware"];
 const TAB_ICONS     = { Hardware: "🖥️", Software: "💿", Accessories: "🖱️", Consumables: "📦" };
 const HW_TYPE_ICONS = { Laptop: "💻", Mobile: "📱", Desktop: "🖥️", Tablet: "📲", Other: "🔧" };
 
@@ -375,14 +375,7 @@ const AddEmployee = () => {
   const [profile,              setProfile]              = useState(EMPTY_PROFILE);
   const [activeTab,            setActiveTab]            = useState("Hardware");
   const [hwType,               setHwType]               = useState("Laptop");
-  const [hwTypes, setHwTypes] = useState(() =>
-    getHwTypesForCategory("IT Assets"),
-  );
-  useEffect(() => {
-    const refresh = () => setHwTypes(getHwTypesForCategory("IT Assets"));
-    refresh();
-    return subscribeHwTypesChange(refresh);
-  }, []);
+  const hwTypes = ["Laptop"];
   const hwTableFields = useMemo(() => {
     const base = getHardwareFields("IT Assets", "Hardware", hwType);
     return isMobileTabletHwType(hwType) ? getMobileTabletHardwareFields(base) : base;
@@ -392,38 +385,15 @@ const AddEmployee = () => {
   const [selectedNonHw,        setSelectedNonHw]        = useState([]);
   const qtyHoldTimeoutRef = useRef(null);
   const qtyHoldIntervalRef = useRef(null);
-  const [unitsRefreshKey, setUnitsRefreshKey] = useState(0);
-
-  const refreshAssignableUnits = useCallback(() => {
-    syncITDataFromAPI()
-      .then(() => setUnitsRefreshKey((k) => k + 1))
-      .catch((err) => {
-        console.error("[AddEmployee] API sync failed, using cached units:", err);
-        toastITApiFailure(
-            err,
-            "Could not refresh assignable assets from the server. Showing cached inventory.",
-          );
-        setUnitsRefreshKey((k) => k + 1);
-      });
-  }, []);
-
-  useRefreshOnNavigate(refreshAssignableUnits);
-
-  // Stable reference to asset units — re-read when sync completes or storage changes.
-  const allUnits = useMemo(() => getAssetUnitsFromStorage(), [unitsRefreshKey]); // eslint-disable-line
-
-  // ── Derived data ──────────────────────────────────────────────────────────
-
-  const availableHwUnits = useMemo(
-    () =>
-      allUnits.filter(
-        (u) =>
-          u.category === "Hardware" &&
-          u.status   === "available" &&
-          (u.hwType  || "").toLowerCase() === hwType.toLowerCase(),
-      ),
-    [hwType, allUnits], // eslint-disable-line react-hooks/exhaustive-deps
-  );
+  const laptopList = usePagedList({
+    fetchList: fetchLaptopUnitsPageAPI,
+    select: (body) => (body.units || []).map(toLocalUnit),
+    perPage: 10,
+    skip: step !== 1,
+    append: true,
+  });
+  const availableHwUnits = laptopList.rows;
+  const allUnits = availableHwUnits;
 
   const nonHwGroups = useMemo(
     () =>
@@ -994,6 +964,17 @@ const AddEmployee = () => {
                     ))}
                   </div>
                 </div>
+
+                <input type="search" aria-label="Search available laptops" placeholder="Search laptops…"
+                  value={laptopList.searchInput} onChange={(event) => laptopList.setSearchInput(event.target.value)} />
+                {laptopList.loading && <p role="status">Loading laptops…</p>}
+                {laptopList.error && <p role="alert">{laptopList.error.message}</p>}
+                {(laptopList.page < laptopList.pages || laptopList.error) && (
+                  <button type="button" disabled={laptopList.loading}
+                    onClick={() => laptopList.error ? laptopList.retry() : laptopList.setPage(laptopList.page + 1)}>
+                    {laptopList.error ? "Retry" : "Load 10 more"}
+                  </button>
+                )}
 
                 {availableHwUnits.length === 0 ? (
                   <div className="ane-hw-empty">

@@ -30,7 +30,7 @@ function money(value) {
   }).format(Number(value));
 }
 
-const IT_CATEGORIES = ['Laptop', 'Desktop', 'Mobile', 'Tablet', 'Software', 'Accessories', 'Network', 'Other'];
+const IT_CATEGORIES = ['Laptop'];
 
 const EMPTY = {
   title: '',
@@ -56,7 +56,7 @@ export default function InventoryPurchase({ source = 'inventory' }) {
   const [filter, setFilter] = useState('open');
 
   const load = async () => {
-    const data = await readJson(await fetch(API, { headers: authHeaders() }));
+    const data = await readJson(await fetch(source === "it" ? `${API}?laptops=1` : API, { headers: authHeaders() }));
     setRows(data.requests || []);
   };
 

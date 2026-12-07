@@ -1,7 +1,6 @@
-import { useState, useMemo, useCallback, useEffect, useRef } from "react";
+import { useState, useMemo, useCallback, useRef } from "react";
 import { createPortal } from "react-dom";
 import { useNavigate } from "react-router-dom";
-import { useRefreshOnNavigate } from "../../../hooks/useRefreshOnNavigate";
 import ClickableImage from "../../../components/ClickableImage";
 import { UserAvatar } from "../../../components/UserAvatar";
 import { getUserPhotoUrl } from "../../../utils/userPhoto";
@@ -28,11 +27,11 @@ import {
   syncITDataFromAPI,
   syncRemovedITFromAPI,
   fetchAssetScreenPageAPI,
+  fetchInventoryItemAPI,
+  toLocalInventory,
+  toLocalUnit,
 } from "../Data";
 import { useDebounced, usePagedList } from "../../../hooks/usePagedList";
-import Pager from "../../../components/Pager";
-import { isPagedScreenEnabled } from "../../../utils/pagedScreens";
-import { useITCacheGate } from "../useITCacheGate";
 import { useTransitionRemark } from "../itam/TransitionRemarkModal";
 import { remarkPayload } from "../itam/transitionUi";
 import AssetHistoryTimeline from "../itam/AssetHistoryTimeline";
@@ -40,14 +39,10 @@ import { isItamFlagEnabled } from "../../../utils/itamFlags";
 import { unitCustodyLabel, unitStatusLabel } from "../itam/lifecycleUi";
 import {
   getAssetCodeField,
-  getHwTypesForCategory,
-  getAccessoryTypesForCategory,
-  getConsumableTypesForCategory,
   getHardwareFields,
   getMobileTabletHardwareFields,
   isLaptopHardwareRow,
   isMobileTabletHwType,
-  subscribeHwTypesChange,
 } from "../inventoryCategories";
 import "./AssetsDashboard.css";
 
@@ -220,8 +215,6 @@ function syncEmployee(empId, action, payload) {
 
 // ─── Constants ────────────────────────────────────────────────────────────────
 
-const CATEGORIES = ["ALL", "Hardware", "Accessories", "Consumable"];
-const CATALOG_CATEGORIES = new Set([...CATEGORIES.slice(1), "Software"]);
 
 const CAT_COLOR = {
   Hardware: { bg: "#eff6ff", color: "#3b82f6", border: "#bfdbfe" },
@@ -297,24 +290,6 @@ function formatAssignedToLabel(assignedTo) {
 }
 
 /** Lowercased concatenation of fields used by main table search (Available + Assigned). */
-function assetSearchBlob(a) {
-  const parts = [
-    a.name,
-    a.hwType,
-    a.category,
-    a.id,
-    a.unitId,
-    a.empId,
-    a.empName,
-    a.vendor,
-    a.version,
-    a.licenseKey,
-    a.laptopCode,
-    a.imei,
-  ];
-  return parts.map((p) => String(p ?? "").toLowerCase()).join(" ");
-}
-
 /** Laptop Code lives on unit.model (form label); fall back to unit_code / assetId. */
 function resolveLaptopCode(unit) {
   const fromModel = String(unit?.model || "").trim();
@@ -578,165 +553,7 @@ function HardwareUnitDetailCard({ unit, itemHwType }) {
   );
 }
 
-function compareAssetRows(a, b, sortMode) {
-  const nameKey = (x) => String(x.name ?? "").toLowerCase();
-  const idNum = (x) => {
-    const n = Number(x.id);
-    return Number.isFinite(n) ? n : 0;
-  };
-  if (sortMode === "name-asc") return nameKey(a).localeCompare(nameKey(b));
-  if (sortMode === "name-desc") return nameKey(b).localeCompare(nameKey(a));
-  if (sortMode === "recent") return idNum(b) - idNum(a);
-  if (sortMode === "oldest") return idNum(a) - idNum(b);
-  return 0;
-}
-
 // ─── Data builders ────────────────────────────────────────────────────────────
-
-function buildAvailableData() {
-  const inv = getInventoryFromStorage() || [];
-  const seen = new Set();
-
-  return inv
-    .filter((a) => {
-      if (seen.has(String(a.id))) return false;
-      seen.add(String(a.id));
-      if ((a.inventoryCategory || "IT Assets") !== "IT Assets") return false;
-      const cat = normCat(a.category);
-      if (cat === "Software") return false;
-      return Number(a.availableQuantity) > 0;
-    })
-    .map((a) => {
-      const { laptopCode, imei } = resolveAvailableIdentityFields(a);
-      return {
-        id: a.id,
-        name: a.name || "",
-        hwType: a.hwType || null,
-        category: normCat(a.category),
-        photos: Array.isArray(a.photos) ? a.photos : [],
-        availableQty: Number(a.availableQuantity) || 0,
-        assignedQty: Number(a.assignedQuantity) || 0,
-        totalQty: Number(a.totalQuantity) || 0,
-        licenseKey: a.licenseKey || a.license_key || null,
-        version: a.version || null,
-        vendor: a.vendor || null,
-        expiryDate: a.expiryDate || a.expiry_date || a.subscriptionEnd || null,
-        seats: a.seats || a.totalSeats || Number(a.totalQuantity) || null,
-        laptopCode,
-        imei,
-      };
-    });
-}
-
-function assignedCategory(category) {
-  return String(category || "").trim().toLowerCase() === "accessory" ? "Accessories" : normCat(category);
-}
-
-function buildAssignedData() {
-  const employees = getEmployees() || [];
-  const inventoryById = new Map(
-    (getInventoryFromStorage() || []).map((item) => [String(item.id), item]),
-  );
-
-  const resolveEmployee = (assignedTo) => {
-    if (!assignedTo) return { empId: "—", empName: "—", empPhoto: "" };
-
-    let empId = "—";
-    let empName = "—";
-    let empPhoto = "";
-    let adminId = null;
-
-    if (isAssignedToObject(assignedTo)) {
-      adminId = assignedTo.adminId || assignedTo.id || null;
-      empId = assignedTo.empId || "—";
-      empName = assignedTo.name || "—";
-      empPhoto = getUserPhotoUrl(assignedTo);
-    } else {
-      empId = String(assignedTo);
-      if (/^\d+$/.test(empId)) adminId = empId;
-    }
-
-    const match = employees.find((x) => {
-      const xEmpId = (x.id || x.empId || "").toUpperCase();
-      const xAdminId = String(x.adminId || x.id || "");
-      if (empId !== "—" && xEmpId === empId.toUpperCase()) return true;
-      if (adminId != null && xAdminId === String(adminId)) return true;
-      return false;
-    });
-    if (match) {
-      empId = match.empId || match.id || empId;
-      empName = match.name || empName;
-      empPhoto = getUserPhotoUrl(match) || empPhoto;
-    }
-
-    return { empId, empName, empPhoto };
-  };
-
-  const result = [];
-  const seen = new Set();
-
-  // Hardware units
-  for (const u of (getAssetUnitsFromStorage() || []).filter(
-    (u) => u.status === "assigned" && u.assignedTo,
-  )) {
-    const uid = u.id || u.assetId;
-    if (seen.has(uid)) continue;
-    seen.add(uid);
-
-    const { empId, empName, empPhoto } = resolveEmployee(u.assignedTo);
-    const inventoryCategory = inventoryById.get(String(u.inventoryId))?.category?.trim();
-    const catalogCategory = inventoryCategory ? assignedCategory(inventoryCategory) : null;
-    const category = CATALOG_CATEGORIES.has(catalogCategory)
-      ? catalogCategory
-      : assignedCategory(u.category);
-    result.push({
-      id: u.assetId || u.inventoryId || u.id,
-      unitId: u.id,
-      name: u.brand
-        ? `${u.brand}${u.model ? " " + u.model : ""}`
-        : u.assetName || u.name || "—",
-      category,
-      hwType: u.hwType || null,
-      empId,
-      empName,
-      empPhoto,
-      _unit: u,
-    });
-  }
-
-  // Accessories / Consumables tracked on employee assignedAssets
-  // (count-only inventory assignments don't create unit/license rows).
-  for (const emp of employees) {
-    const empId = emp.empId || emp.id || "—";
-    const empName = emp.name || "—";
-    const empPhoto = getUserPhotoUrl(emp);
-    for (const a of emp.assignedAssets || []) {
-      if (a.inventoryAssignmentId == null && !String(a.id).startsWith("invq-")) continue;
-      const item = inventoryById.get(String(a.inventoryId));
-      const category = assignedCategory(item ? item.category : a.category);
-      if (category !== "Accessories" && category !== "Consumable") continue;
-      const qty = Math.max(1, Number(a.quantity) || 1);
-      const baseName = a.name || "—";
-      const displayName = qty > 1 ? `${baseName} (x${qty})` : baseName;
-      const uid = `inv-${empId}-${category}-${a.inventoryId || a.id || baseName}-${qty}`;
-      if (seen.has(uid)) continue;
-      seen.add(uid);
-      result.push({
-        id: uid,
-        unitId: uid,
-        name: displayName,
-        category,
-        hwType: a.hwType || null,
-        empId: String(empId),
-        empName: String(empName),
-        empPhoto,
-        _unit: a,
-      });
-    }
-  }
-
-  return result;
-}
 
 // ══════════════════════════════════════════════════════════════════════════════
 //  AVAILABLE DETAIL PANEL
@@ -772,18 +589,8 @@ function AvailableDetailPanel({ item, onClose }) {
   const isQtyCategory = item.category === "Accessories" || item.category === "Consumable";
   const isBulkItem = isSoftware || isQtyCategory;
   const itemPhotos = Array.isArray(item.photos) ? item.photos : [];
-  const allUnits = getAssetUnitsFromStorage() || [];
-  const invRow = (getInventoryFromStorage() || []).find(
-    (i) => String(i.id) === String(item.id),
-  );
-
-  const units = isSoftware
-    ? []
-    : allUnits.filter(
-        (u) =>
-          String(u.inventoryId) === String(item.id) ||
-          String(u.assetId) === String(item.id),
-      );
+  const invRow = item.inventory;
+  const units = item.units || [];
 
   const hwAvail = units.filter((u) => u.status === "available");
   const hwAssigned = units.filter(
@@ -855,7 +662,7 @@ function AvailableDetailPanel({ item, onClose }) {
   ) {
     inventorySummaryRows.push({
       label: "Laptop Code",
-      value: item.laptopCode || resolveAvailableIdentityFields(item).laptopCode,
+      value: item.laptopCode || resolveLaptopCode(units[0]),
       mono: true,
     });
   }
@@ -2233,7 +2040,7 @@ function EditAssignedPanel({ assignedRow, onClose, onUpdated }) {
 
 // ─── Server-paged rows ───────────────────────────────────────────────────────
 
-const SCREEN_PER_PAGE = 25;
+const SCREEN_PER_PAGE = 10;
 
 const selectScreenRows = (body) =>
   (body?.rows || []).map((row) => ({ ...row, empPhoto: getUserPhotoUrl({ photo: row.empPhoto }) }));
@@ -2244,169 +2051,42 @@ const selectScreenMeta = (body) => ({
   totalAssets: Number(body?.totalAssets) || 0,
 });
 
-const findAvailableRow = (row) =>
-  buildAvailableData().find((a) => String(a.id) === String(row.id));
-
-export default function AssetsDashboard({ embedded = false }) {
+export default function AssetsDashboard({ embedded = false, initialView = "Available" }) {
   const navigate = useNavigate();
 
-  const [mainFilter, setMainFilter] = useState("Available");
-  const [catFilter, setCatFilter] = useState("ALL");
-  const [typeFilter, setTypeFilter] = useState("All");
-  const [typeOptions, setTypeOptions] = useState([]);
+  const [mainFilter, setMainFilter] = useState(initialView);
   const [search, setSearch] = useState("");
   const [sortMode, setSortMode] = useState("name-asc");
   const [detailItem, setDetailItem] = useState(null);
-  const [refreshKey, setRefreshKey] = useState(0);
 
-  const paged = useMemo(() => isPagedScreenEnabled("itAssetManagement"), []);
   const debouncedSearch = useDebounced(search.trim(), 300);
-  const listFilters = useMemo(() => {
-    const filters = { view: mainFilter.toLowerCase(), order: sortMode };
-    if (catFilter !== "ALL") {
-      filters.category = catFilter;
-      if (typeFilter !== "All") filters.type = typeFilter;
-    }
-    if (debouncedSearch) filters.q = debouncedSearch;
-    return filters;
-  }, [mainFilter, sortMode, catFilter, typeFilter, debouncedSearch]);
   const list = usePagedList({
     fetchList: fetchAssetScreenPageAPI,
     select: selectScreenRows,
     selectMeta: selectScreenMeta,
-    filters: listFilters,
+    filters: { laptops: 1, view: mainFilter.toLowerCase(), order: sortMode, q: debouncedSearch },
     perPage: SCREEN_PER_PAGE,
-    skip: !paged,
+    append: true,
   });
-  const { error: listError } = list;
-  const { withCache, preparing } = useITCacheGate(paged);
-
-  useEffect(() => {
-    if (listError) toastITApiFailure(listError, "Could not load assets from the server.");
-  }, [listError]);
-
-  const bumpRefreshKey = useCallback(() => setRefreshKey((k) => k + 1), []);
-
-  const syncAssetsFromServer = useCallback(() => {
-    // The paged list refetches by itself when the view, a filter or the sort changes.
-    if (paged) return;
-    syncITDataFromAPI().then(bumpRefreshKey).catch((err) => {
-      console.error("[AssetsDashboard] API sync failed, using cached data:", err);
-      toastITApiFailure(
-          err,
-          "Could not sync IT data from the server. Showing cached assets.",
-        );
-      bumpRefreshKey();
-    });
-  }, [bumpRefreshKey, paged]);
-
-  useRefreshOnNavigate(syncAssetsFromServer);
-
-  useEffect(() => {
-    if (paged) return undefined;
-    window.addEventListener("inventory-updated", bumpRefreshKey);
-    window.addEventListener("storage", bumpRefreshKey);
-    return () => {
-      window.removeEventListener("inventory-updated", bumpRefreshKey);
-      window.removeEventListener("storage", bumpRefreshKey);
-    };
-  }, [bumpRefreshKey, paged]);
-
-  /* Type chips match Inventory → IT Assets (Hardware / Accessories / Consumables). */
-  useEffect(() => {
-    const refreshTypes = () => {
-      if (catFilter === "Hardware") {
-        setTypeOptions(["All", ...getHwTypesForCategory("IT Assets")]);
-      } else if (catFilter === "Accessories") {
-        setTypeOptions(["All", ...getAccessoryTypesForCategory("IT Assets")]);
-      } else if (catFilter === "Consumable") {
-        setTypeOptions(["All", ...getConsumableTypesForCategory("IT Assets")]);
-      } else {
-        setTypeOptions([]);
+  const [preparing, setPreparing] = useState(false);
+  const detailRequest = useRef(0);
+  const showAvailableDetails = async (row) => {
+    const requestId = ++detailRequest.current;
+    setPreparing(true);
+    try {
+      const body = await fetchInventoryItemAPI(row.id);
+      if (detailRequest.current === requestId) {
+        const inventory = toLocalInventory(body.item);
+        setDetailItem({ ...row, inventory, photos: inventory.photos, units: (body.units || []).map(toLocalUnit) });
       }
-    };
-    setTypeFilter("All");
-    refreshTypes();
-    return subscribeHwTypesChange(refreshTypes);
-  }, [catFilter]);
-
-  /* eslint-disable react-hooks/exhaustive-deps */
-  const availableData = useMemo(() => (paged ? [] : buildAvailableData()), [refreshKey, paged]);
-  const assignedData = useMemo(() => (paged ? [] : buildAssignedData()), [refreshKey, paged]);
-  /* eslint-enable react-hooks/exhaustive-deps */
-
-  const data = mainFilter === "Available" ? availableData : assignedData;
-
-  const localFiltered = useMemo(() => {
-    let result = data;
-
-    if (catFilter !== "ALL") {
-      result = result.filter((a) => a.category === catFilter);
+    } catch (error) {
+      if (detailRequest.current === requestId) toastITApiFailure(error, "Could not load laptop details.");
+    } finally {
+      if (detailRequest.current === requestId) setPreparing(false);
     }
-
-    if (catFilter !== "ALL" && typeFilter !== "All") {
-      const want = String(typeFilter).trim().toLowerCase();
-      result = result.filter(
-        (a) => String(a.hwType || "").trim().toLowerCase() === want,
-      );
-    }
-
-    const tokens = search
-      .trim()
-      .toLowerCase()
-      .split(/\s+/)
-      .filter(Boolean);
-    if (tokens.length > 0) {
-      result = result.filter((a) => {
-        const blob = assetSearchBlob(a);
-        return tokens.every((tok) => blob.includes(tok));
-      });
-    }
-
-    const sorted = [...result];
-    sorted.sort((a, b) => {
-      let cmp = compareAssetRows(a, b, sortMode);
-      if (cmp === 0) cmp = String(a.id ?? "").localeCompare(String(b.id ?? ""));
-      return cmp;
-    });
-    return sorted;
-  }, [data, catFilter, typeFilter, search, sortMode]);
-
-  const screenLoading = paged && list.loading;
-  const serverListReady = paged && !list.loading && !listError;
-  const filtered = paged
-    ? serverListReady
-      ? list.rows.filter((row) => catFilter === "ALL" || row.category === catFilter)
-      : []
-    : localFiltered;
-  const serverMeta = serverListReady ? list.meta : null;
-  const tablePlaceholder = screenLoading ? "Loading assets…" : listError ? "Could not load assets" : "No assets found";
-
-  const categoryScopedData = useMemo(() => {
-    if (catFilter === "ALL") return data;
-    return data.filter((a) => a.category === catFilter);
-  }, [data, catFilter]);
-
-  const getTypeCount = useCallback(
-    (type) => {
-      if (paged) {
-        const counts = serverMeta?.typeCounts || {};
-        if (type === "All") return counts.All || 0;
-        return counts[String(type).trim().toLowerCase()] || 0;
-      }
-      if (type === "All") return categoryScopedData.length;
-      const want = String(type).trim().toLowerCase();
-      return categoryScopedData.filter(
-        (a) => String(a.hwType || "").trim().toLowerCase() === want,
-      ).length;
-    },
-    [categoryScopedData, paged, serverMeta],
-  );
-
-  const getCategoryCount = (cat) => {
-    if (paged) return serverMeta?.categoryCounts?.[cat] || 0;
-    return cat === "ALL" ? data.length : data.filter((a) => a.category === cat).length;
   };
+  const filtered = list.rows;
+  const tablePlaceholder = list.loading ? "Loading laptops…" : list.error ? "Could not load laptops" : "No laptops found";
 
   // Extra identity columns on Available table only (Hardware Laptop / Mobile / Tablet).
   const showLaptopCodeCol =
@@ -2422,32 +2102,13 @@ export default function AssetsDashboard({ embedded = false }) {
   const availableColSpan =
     5 + (showLaptopCodeCol ? 1 : 0) + (showImeiCol ? 1 : 0);
 
-  const localTotalAssetCount = useMemo(() => {
-    if (paged) return 0;
-    if (mainFilter === "Available") {
-      const allUnits = getAssetUnitsFromStorage() || [];
-      return localFiltered.reduce((sum, a) => {
-        if (a.category === "Software") {
-          return sum + (a.totalQty || a.seats || a.availableQty || 0);
-        }
-        const unitCount = allUnits.filter(
-          (u) =>
-            String(u.inventoryId) === String(a.id) ||
-            String(u.assetId) === String(a.id),
-        ).length;
-        return sum + (unitCount || a.availableQty || 0);
-      }, 0);
-    } else {
-      return localFiltered.length;
-    }
-  }, [localFiltered, mainFilter, paged]);
-  const totalAssetCount = paged ? serverMeta?.totalAssets ?? 0 : localTotalAssetCount;
-  const recordCount = serverListReady ? list.total : filtered.length;
+  const totalAssetCount = list.meta?.totalAssets ?? 0;
+  const recordCount = list.total;
 
   const handleMainFilter = useCallback((filter) => {
+    detailRequest.current += 1;
+    setPreparing(false);
     setMainFilter(filter);
-    setCatFilter("ALL");
-    setTypeFilter("All");
     setSearch("");
     setSortMode("name-asc");
     setDetailItem(null);
@@ -2484,7 +2145,7 @@ export default function AssetsDashboard({ embedded = false }) {
               ← Back
             </button>
           )}
-          <h1 className="am-title">{embedded ? "Available assets" : "Asset Management"}</h1>
+          <h1 className="am-title">{mainFilter === "Assigned" ? "Assigned laptops" : "Available laptops"}</h1>
           <div className="am-topbar-right">
             <div className="am-action-btns">
               <button
@@ -2502,7 +2163,7 @@ export default function AssetsDashboard({ embedded = false }) {
               </button>
             </div>
             <span className="am-total-text">
-              Total Assets: <strong>{totalAssetCount}</strong>
+              Total laptops: <strong>{totalAssetCount}</strong>
             </span>
           </div>
         </div>
@@ -2527,10 +2188,10 @@ export default function AssetsDashboard({ embedded = false }) {
               <span className="am-search-icon">⌕</span>
               <input
                 className="am-search-input"
-                placeholder="Search assets…"
+                placeholder="Search laptops…"
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
-                aria-label="Search assets"
+                aria-label="Search laptops"
               />
               {search && (
                 <button
@@ -2562,47 +2223,6 @@ export default function AssetsDashboard({ embedded = false }) {
           </div>
         </div>
 
-        {/* Category filter bar */}
-        <div className="am-cat-bar">
-          {CATEGORIES.map((cat) => (
-            <button
-              key={cat}
-              type="button"
-              className={`am-cat-btn${catFilter === cat ? " active" : ""}`}
-              onClick={() => setCatFilter(cat)}
-            >
-              {cat}
-              <span className="am-cat-count">{getCategoryCount(cat)}</span>
-            </button>
-          ))}
-        </div>
-
-        {/* Type chips — same lists as Inventory → IT Assets */}
-        {catFilter !== "ALL" && typeOptions.length > 0 && (
-          <div className="am-type-bar" role="group" aria-label={`${catFilter} type`}>
-            <span className="am-type-bar-label">
-              {catFilter === "Hardware"
-                ? "Hardware type"
-                : catFilter === "Accessories"
-                  ? "Accessory type"
-                  : "Consumable type"}
-            </span>
-            <div className="am-type-chips">
-              {typeOptions.map((type) => (
-                <button
-                  key={type}
-                  type="button"
-                  className={`am-type-btn${typeFilter === type ? " active" : ""}`}
-                  onClick={() => setTypeFilter(type)}
-                >
-                  {type}
-                  <span className="am-cat-count">{getTypeCount(type)}</span>
-                </button>
-              ))}
-            </div>
-          </div>
-        )}
-
         {/* Table card */}
         <div className="am-table-card">
           <div className="am-table-head-bar">
@@ -2614,15 +2234,10 @@ export default function AssetsDashboard({ embedded = false }) {
                   ? "● Available Assets"
                   : "● Assigned Assets"}
               </span>
-              {catFilter !== "ALL" && (
-                <span className="am-cat-indicator">
-                  {catFilter}
-                  {typeFilter !== "All" ? ` · ${typeFilter}` : ""}
-                </span>
-              )}
+
             </div>
             <span className="am-table-count">
-              {screenLoading ? "Loading…" : `${recordCount} record${recordCount !== 1 ? "s" : ""}`}
+              {list.loading && !filtered.length ? "Loading…" : `${recordCount} record${recordCount !== 1 ? "s" : ""}`}
             </span>
           </div>
 
@@ -2721,7 +2336,7 @@ export default function AssetsDashboard({ embedded = false }) {
                           <td data-label="Details">
                             <button
                               className="am-view-btn"
-                              onClick={() => withCache(setDetailItem, findAvailableRow)(a)}
+                              onClick={() => showAvailableDetails(a)}
                             >
                               View
                             </button>
@@ -2804,17 +2419,12 @@ export default function AssetsDashboard({ embedded = false }) {
               </table>
             )}
           </div>
-          {serverListReady ? (
-            <Pager
-              page={list.page}
-              pages={list.pages}
-              total={list.total}
-              perPage={list.perPage}
-              onPage={list.setPage}
-              loading={list.loading}
-              noun="assets"
-            />
-          ) : null}
+          {(list.page < list.pages || list.error) && (
+            <button className="am-load-more" type="button" disabled={list.loading}
+              onClick={() => list.error ? list.retry() : list.setPage(list.page + 1)}>
+              {list.loading ? "Loading laptops…" : list.error ? "Retry" : "Load 10 more"}
+            </button>
+          )}
         </div>
       </div>
 
@@ -4352,7 +3962,7 @@ export default function AssetsDashboard({ embedded = false }) {
 // export default function AssetsDashboard() {
 //   const navigate = useNavigate();
 
-//   const [mainFilter, setMainFilter] = useState("Available");
+//   const [mainFilter, setMainFilter] = useState(initialView);
 //   const [catFilter, setCatFilter] = useState("ALL");
 //   const [search, setSearch] = useState("");
 //   const [searchQuery, setSearchQuery] = useState("");
@@ -4750,4 +4360,3 @@ export default function AssetsDashboard({ embedded = false }) {
 //     </div>
 //   );
 // }
-

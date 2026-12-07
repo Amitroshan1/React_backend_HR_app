@@ -7,6 +7,7 @@ import os
 from datetime import datetime
 
 from flask import current_app, request
+from .manager_paging import manager_page, scan_manager_rows
 from .datetime_utils import isoformat_api
 from sqlalchemy.orm import joinedload
 from werkzeug.utils import secure_filename
@@ -107,16 +108,6 @@ def serialize_noc_row(row):
     emp = row.employee
     res = row.resignation
     dk = (row.department_key or "").strip().upper()
-    module = {"hr": "hr", "accounts": "account", "it": "it", "inventory": "inventory"}.get(scope)
-    if module:
-        from .module_access import operation_allowed, override_mode
-        from .plan_features import can_access_accounts_panel, can_access_hr_operations, can_access_inventory_panel, can_access_it_panel
-
-        mode = override_mode(module)
-        if mode is not None:
-            checks = {"hr": can_access_hr_operations, "account": can_access_accounts_panel,
-                      "it": can_access_it_panel, "inventory": can_access_inventory_panel}
-            return dk == scope.upper() and checks[module]() and operation_allowed(module, protected=not listing and request.method == "GET")
     fn = None
     if row.file_path:
         fn = os.path.basename(row.file_path)
@@ -151,6 +142,16 @@ def _can_access_row(scope, approver, row, *, listing=False):
     if tenant_id_for_admin(emp) != tenant_id_for_admin(approver):
         return False
     dk = (row.department_key or "").strip().upper()
+    module = {"hr": "hr", "accounts": "account", "it": "it", "inventory": "inventory"}.get(scope)
+    if module:
+        from .module_access import operation_allowed, override_mode
+        from .plan_features import can_access_accounts_panel, can_access_hr_operations, can_access_inventory_panel, can_access_it_panel
+
+        mode = override_mode(module)
+        if mode is not None:
+            checks = {"hr": can_access_hr_operations, "account": can_access_accounts_panel,
+                      "it": can_access_it_panel, "inventory": can_access_inventory_panel}
+            return dk == scope.upper() and checks[module]() and operation_allowed(module, protected=not listing and request.method == "GET")
     if scope == "manager":
         if dk != "MANAGER":
             return False
@@ -210,11 +211,8 @@ def _status_matches_filter(row, sl):
     return True
 
 
-def _visible_noc_rows(scope, approver, status_raw):
-    if not approver or scope.upper() not in NOC_DEPT_LABELS:
-        return []
-    status_filter = _norm(status_raw) or "all"
-    rows = (
+def _noc_query(scope, approver):
+    return (
         NocDepartmentRequest.query.options(
             joinedload(NocDepartmentRequest.employee),
             joinedload(NocDepartmentRequest.resignation),
@@ -223,28 +221,43 @@ def _visible_noc_rows(scope, approver, status_raw):
             NocDepartmentRequest.admin_id.in_(tenant_admin_ids(tenant_id_for_admin(approver))),
             db.func.upper(db.func.trim(NocDepartmentRequest.department_key)) == scope.upper(),
         )
-        .order_by(NocDepartmentRequest.requested_at.desc(), NocDepartmentRequest.id.desc())
-        .all()
     )
-    return [
-        row for row in rows
-        if _can_access_row(scope, approver, row, listing=True)
+
+
+def _noc_visible(scope, approver, status_raw):
+    status_filter = _norm(status_raw) or "all"
+    return lambda row: (
+        _can_access_row(scope, approver, row, listing=True)
         and _status_matches_filter(row, status_filter)
-    ]
+    )
 
 
 def count_noc_requests(scope, approver, status_raw):
-    return len(_visible_noc_rows(scope, approver, status_raw))
+    if not approver or scope.upper() not in NOC_DEPT_LABELS:
+        return 0
+    visible = _noc_visible(scope, approver, status_raw)
+    return sum(1 for row in scan_manager_rows(_noc_query(scope, approver), NocDepartmentRequest.id) if visible(row))
 
 
-def list_noc_requests(scope, approver, status_raw):
+def list_noc_requests(scope, approver, status_raw, *, paginated=False):
+    if not approver or scope.upper() not in NOC_DEPT_LABELS:
+        return ([], {}) if paginated else []
+    query = _noc_query(scope, approver)
+    visible = _noc_visible(scope, approver, status_raw)
+    order = (NocDepartmentRequest.requested_at.desc(), NocDepartmentRequest.id.desc())
+    if paginated:
+        rows, page = manager_page(
+            query, NocDepartmentRequest.id, visible, order, sort_date=NocDepartmentRequest.requested_at,
+        )
+    else:
+        rows = (row for row in query.order_by(*order).all() if visible(row))
     items = []
-    for row in _visible_noc_rows(scope, approver, status_raw):
+    for row in rows:
         item = serialize_noc_row(row)
         if scope == "it":
             item["can_manage_document"] = _can_access_row(scope, approver, row)
         items.append(item)
-    return items
+    return (items, page) if paginated else items
 
 
 def _get_row_for_mutation(req_id):

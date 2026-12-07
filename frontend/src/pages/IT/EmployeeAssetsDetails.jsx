@@ -536,6 +536,7 @@ const EmployeeDetails = () => {
   const [returnSubmitting, setReturnSubmitting] = useState(false);
   const returnHistoryRef = useRef(null);
 
+  const laptopView = canAccessItPanel(user) && !location.state?.selfAssets;
   const loadReturnHistory = useCallback(async (employeeRecord) => {
     const id = String(
       employeeRecord?.empId || employeeRecord?.id || empId || "",
@@ -545,7 +546,7 @@ const EmployeeDetails = () => {
       return [];
     }
     try {
-      const historyRows = await listEmployeeReturnRequestsAPI(id);
+      const historyRows = await listEmployeeReturnRequestsAPI(id, { laptops: laptopView });
       const rows = Array.isArray(historyRows) ? historyRows : [];
       setReturnHistory(rows);
       return rows;
@@ -553,7 +554,7 @@ const EmployeeDetails = () => {
       setReturnHistory([]);
       return [];
     }
-  }, [empId]);
+  }, [empId, laptopView]);
 
   const isSelfAssetsView =
     Boolean(location.state?.selfAssets)
@@ -571,15 +572,7 @@ const EmployeeDetails = () => {
     }
     setLoading(true);
     try {
-      // Self-assets view should not depend on full IT sync access.
-      if (!isSelfAssetsView) {
-        try {
-          await syncITDataFromAPI();
-        } catch (syncErr) {
-          console.warn("[EmployeeAssetsDetails] IT sync skipped:", syncErr);
-        }
-      }
-      const apiEmployee = await fetchEmployeeAssetsAPI(id);
+      const apiEmployee = await fetchEmployeeAssetsAPI(id, { laptops: laptopView });
       setEmployee(apiEmployee || null);
       if (apiEmployee) await loadReturnHistory(apiEmployee);
     } catch (err) {
@@ -604,11 +597,13 @@ const EmployeeDetails = () => {
     } finally {
       setLoading(false);
     }
-  }, [empId, isSelfAssetsView, location.state, loadReturnHistory, user]);
+  }, [empId, laptopView, location.state, loadReturnHistory]);
 
   useRefreshOnNavigate(loadEmployee, [empId]);
 
-  const allAssets = (employee?.assignedAssets || []).filter(
+  const allAssets = (employee?.assignedAssets || []).filter(asset =>
+    !laptopView || ["laptop", "laptops"].includes(String(asset.hwType || "").trim().toLowerCase()),
+  ).filter(
     (a) => String(a.category || "").toLowerCase() !== "software",
   );
 

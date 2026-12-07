@@ -13,6 +13,7 @@ from __future__ import annotations
 from typing import Optional
 
 from sqlalchemy import select
+from flask import request
 
 from ..models.it_models import (
     ITAssetAssignment,
@@ -82,7 +83,14 @@ def it_tenant_clause(model, tenant_id: Optional[int] = None):
 
 def it_query(model, tenant_id: Optional[int] = None):
     """``model.query`` limited to one tenant."""
-    return model.query.filter(it_tenant_clause(model, tenant_id))
+    query = model.query.filter(it_tenant_clause(model, tenant_id))
+    from ..it_laptops import laptop_scope, laptop_workspace
+
+    if laptop_workspace() and request.method == "GET":
+        scope = laptop_scope(model)
+        if scope is not None:
+            query = query.filter(scope)
+    return query
 
 
 def it_get(model, pk, tenant_id: Optional[int] = None):
@@ -91,4 +99,11 @@ def it_get(model, pk, tenant_id: Optional[int] = None):
         pk = int(pk)
     except (TypeError, ValueError):
         return None
-    return it_query(model, tenant_id).filter(model.id == pk).first()
+    query = it_query(model, tenant_id).filter(model.id == pk)
+    from ..it_laptops import laptop_scope, laptop_workspace
+
+    if laptop_workspace() and request.method != "GET":
+        scope = laptop_scope(model)
+        if scope is not None:
+            query = query.filter(scope)
+    return query.first()

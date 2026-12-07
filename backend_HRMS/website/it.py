@@ -9,6 +9,7 @@ from flask_jwt_extended import get_jwt_identity, jwt_required, get_jwt
 
 from . import db
 from .models.Admin_models import Admin
+from .it_laptops import laptop_list_params, laptop_workspace
 from .query_utils import (
     FULL_LIST,
     apply_search,
@@ -1288,6 +1289,15 @@ def _emp_assets_by_admin(admin_ids):
     {admin_id: assigned assets} for many employees: units, then licenses, then stock,
     each in id order. ``admin_ids`` is a list of ids or a SELECT of ids.
     """
+    if laptop_workspace():
+        units = it_query(ITAssetUnit).filter(ITAssetUnit.assigned_to_admin_id.in_(admin_ids))
+        out = {}
+        for unit in units.order_by(ITAssetUnit.id.asc()):
+            payload = _emp_unit_asset(unit)
+            payload.update(hwType="Laptop", category="Hardware")
+            out.setdefault(unit.assigned_to_admin_id, []).append(payload)
+        return out
+
     units = rows_sorted_by_id(
         ITAssetUnit.query.filter(ITAssetUnit.assigned_to_admin_id.in_(admin_ids)),
         ITAssetUnit,
@@ -1477,10 +1487,16 @@ def it_summary():
         from .tenant_context import get_current_tenant_id
 
         ensure_purchase_table()
-        pending_purchase = InventoryPurchaseRequest.query.filter(
+        purchase_query = InventoryPurchaseRequest.query.filter(
             InventoryPurchaseRequest.tenant_id == get_current_tenant_id(),
             InventoryPurchaseRequest.status.in_(("pending_manager", "pending_finance", "finance_approved")),
-        ).count()
+        )
+        if laptop_workspace():
+            purchase_query = purchase_query.filter(
+                InventoryPurchaseRequest.source == "it",
+                func.lower(func.trim(InventoryPurchaseRequest.category)) == "laptop",
+            )
+        pending_purchase = purchase_query.count()
     except Exception:
         pending_purchase = 0
 
@@ -1547,7 +1563,7 @@ def employee_return_requests(emp_id):
             return _err("You can only view your own return requests", 403)
 
     status = (request.args.get("status") or "").strip().lower()
-    q = ITAssetReturnRequest.query.filter(
+    q = it_query(ITAssetReturnRequest).filter(
         ITAssetReturnRequest.requester_admin_id == emp.id
     )
     if status:
@@ -2057,7 +2073,7 @@ def inventory_quantity_status(item_id):
 @it_bp.route("/units", methods=["GET"])
 @jwt_required()
 def list_units():
-    params = list_params()
+    params = laptop_list_params(list_params())
     order, err = _sort_or_err(params, _UNIT_SORTS, ITAssetUnit, (ITAssetUnit.id.desc(),))
     if err:
         return err
@@ -2071,6 +2087,9 @@ def serialize_listed_units(rows, summary=False):
     from .itam.timeline_service import latest_by_unit_ids, timeline_enabled
 
     payload = [_serialize_asset_unit(r, summary) for r in rows]
+    if laptop_workspace():
+        for entry in payload:
+            entry.update(category="Hardware", hwType="Laptop")
     if timeline_enabled(current_app.config) and payload:
         latest_map = latest_by_unit_ids([r.id for r in rows])
         for item in payload:
@@ -3120,7 +3139,7 @@ def list_return_requests():
     only_mine = str(request.args.get("mine") or "").strip().lower() in {"1", "true", "yes"}
     emp_id = (request.args.get("emp_id") or "").strip()
     actor = _current_admin()
-    params = list_params()
+    params = laptop_list_params(list_params())
     order, err = _sort_or_err(params, _RETURN_REQUEST_SORTS, ITAssetReturnRequest, _RETURN_REQUESTS_NEWEST)
     if err:
         return err
@@ -4934,7 +4953,7 @@ def _activity_log_result(*, for_export=False):
         asset_unit_id=args.get("unit_id", type=int) or args.get("asset_unit_id", type=int),
         inventory_item_id=args.get("inventory_item_id", type=int) or args.get("item_id", type=int),
         page=args.get("page", 1, type=int),
-        limit=args.get("limit", 50, type=int),
+        limit=10 if laptop_workspace() and not for_export else args.get("limit", 50, type=int),
         for_export=for_export,
     )
 
@@ -5202,8 +5221,17 @@ def _ensure_repair_bills_table():
         ITRepairBill.__table__.create(bind=conn, checkfirst=True)
 
 
+def _laptop_repair_codes():
+    from .it_laptops import unit_laptop
+
+    units = it_query(ITAssetUnit).filter(unit_laptop())
+    return units.with_entities(func.lower(ITAssetUnit.unit_code)).statement
+
+
 def _repair_bills_filtered(month=None, q=None):
     query = it_query(ITRepairBill)
+    if laptop_workspace():
+        query = query.filter(func.lower(ITRepairBill.laptop_code).in_(_laptop_repair_codes()))
     month = str(month or "").strip()
     if month and len(month) >= 7:
         try:
@@ -5304,7 +5332,7 @@ def list_repair_bills():
 def repair_bill_laptop_codes():
     q = str(request.args.get("q") or "").strip()
     codes = set()
-    bill_q = it_query(ITRepairBill).filter(ITRepairBill.laptop_code.isnot(None))
+    bill_q = _repair_bills_filtered().order_by(None).filter(ITRepairBill.laptop_code.isnot(None))
     if q:
         bill_q = bill_q.filter(ITRepairBill.laptop_code.ilike(f"%{q}%"))
     for (code,) in bill_q.with_entities(ITRepairBill.laptop_code).distinct().limit(40):
@@ -5332,6 +5360,10 @@ def create_repair_bill():
     _ensure_repair_bills_table()
     data = request.get_json(silent=True) or {}
     laptop_code = _opt_text(data.get("laptop_code"), 80)
+    if laptop_workspace() and (not laptop_code or not db.session.query(_laptop_repair_codes().where(
+        func.lower(ITAssetUnit.unit_code) == laptop_code.lower()
+    ).exists()).scalar()):
+        return _err("Select a laptop code from IT inventory.")
     repair_count = _opt_int(data.get("repair_count"))
     if repair_count is None and laptop_code:
         repair_count = _prior_repair_count(laptop_code) + 1

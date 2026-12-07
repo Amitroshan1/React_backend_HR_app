@@ -2402,3 +2402,19 @@
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.2);
   z-index: 9998;
 }
+
+.am-load-more {
+  display: block;
+  margin: 12px auto;
+  padding: 8px 16px;
+  border: 1px solid #137f80;
+  border-radius: 8px;
+  color: #12686a;
+  background: #fff;
+  cursor: pointer;
+}
+
+.am-load-more:disabled {
+  opacity: .65;
+  cursor: wait;
+}

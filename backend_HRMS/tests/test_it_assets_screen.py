@@ -395,6 +395,61 @@ def test_pages_add_up(on, view):
     assert collected == full and page > 1
 
 
+def test_laptop_workspace_pages_and_searches_only_tenant_laptops():
+    app, client, headers = _client(False)
+    with app.app_context():
+        for idx in range(22):
+            item = ITInventoryItem(
+                id=200 + idx, tenant_id=1, inventory_code=f"LAP-{idx}",
+                name=f"Office laptop {idx:02}", category="Hardware", hw_type=" laptop ",
+                inventory_category="IT Assets", total_quantity=2, available_quantity=1, assigned_quantity=1,
+            )
+            db.session.add(item)
+            db.session.add_all([
+                ITAssetUnit(inventory_item=item, unit_code=f"FREE-{idx:02}", asset_name=item.name,
+                            status="available", serial_number=f"FreeSerial-{idx:02}"),
+                ITAssetUnit(inventory_item=item, unit_code=f"OUT-{idx:02}", asset_name=item.name,
+                            status="assigned", serial_number=f"OutSerial-{idx:02}", assigned_to_admin_id=2),
+            ])
+        db.session.add(ITInventoryItem(
+            id=500, tenant_id=2, inventory_code="OTHER-LAP", name="Foreign office laptop",
+            category="Hardware", hw_type="Laptop", available_quantity=1,
+        ))
+        db.session.commit()
+        try:
+            for view in ("available", "assigned"):
+                pages = [_get((client, headers), "/api/it/assets/screen",
+                              laptops=1, view=view, page=page) for page in (1, 2, 3)]
+                assert [len(page["rows"]) for page in pages][:2] == [10, 10]
+                assert pages[2]["pagination"]["has_next"] is False
+                rows = [r for page in pages for r in page["rows"]]
+                assert len({r.get("unitId", r["id"]) for r in rows}) == len(rows)
+                assert all(r["hwType"] == "Laptop" and "Foreign" not in r["name"] for r in rows)
+
+            for view, serial in (("available", "FreeSerial-21"), ("assigned", "OutSerial-21")):
+                found = _get((client, headers), "/api/it/assets/screen", laptops=1, view=view, q=serial)
+                assert [row["name"] for row in found["rows"]] == ["Office laptop 21"]
+
+            excluded = _get((client, headers), "/api/it/assets/screen", laptops=1, q="Galaxy")
+            assert excluded["rows"] == []
+            shared = client.get("/api/it/inventory/items/61", headers=headers)
+            assert shared.status_code == 200
+            scoped = {**headers, "X-IT-Laptops": "1"}
+            assert client.get("/api/it/inventory/items/61", headers=scoped).status_code == 404
+            picker = _get((client, scoped), "/api/it/units", status="available", page=1, per_page=50)
+            assert len(picker["units"]) == 10
+            assert all(unit["hwType"] == "Laptop" for unit in picker["units"])
+            assert client.patch("/api/it/units/6104/status", headers=scoped, json={
+                "status": "dead",
+            }).status_code == 404
+            summary = client.get("/api/it/summary?laptops=1", headers=headers).get_json()["summary"]
+            assert summary["available_assets"] >= 22
+            assert summary["day_use_assets"] == 0
+        finally:
+            db.session.remove()
+            db.drop_all()
+
+
 def test_switch_off_ignores_page_but_filters(off):
     full = _get(off, "/api/it/assets/screen", view="available")
     assert "pagination" not in full

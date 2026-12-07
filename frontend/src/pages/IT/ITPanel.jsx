@@ -55,7 +55,7 @@ export const ITPanel = () => {
   const load = useCallback(({ quiet = false } = {}) => {
     const requestId = ++latestRequest.current;
     if (!quiet) setLoading(true);
-    fetch(`${IT_API}/summary`, { headers: authHeaders() })
+    fetch(`${IT_API}/summary?laptops=1`, { headers: authHeaders() })
       .then((res) => res.json().catch(() => ({})).then((data) => ({ ok: res.ok, data })))
       .then(({ ok, data }) => {
         if (requestId === latestRequest.current && ok && data.success) setSummary(data.summary || {});

@@ -2220,9 +2220,8 @@ export const Dashboard = () => {
                                     </div>
                                 </div>
 
-                                <NavLink to="/attendance">Request a punch correction</NavLink>
-                                {dynamicData.punch.work_override_kind === "leave" && (
-                                    <NavLink to="/leaves">View leave change requests</NavLink>
+                                {!isCheckedIn && (
+                                    <NavLink to="/attendance">Request a punch correction</NavLink>
                                 )}
                                 <PunchSessionsList
                                     sessions={dynamicData.punch.sessions}
@@ -2231,6 +2230,9 @@ export const Dashboard = () => {
                                     formatWorkingHours={formatWorkingHours}
                                     formatTimeDifference={formatTimeDifference}
                                 />
+                                {dynamicData.punch.work_override_kind === "leave" && (
+                                    <NavLink to="/leaves">View leave change requests</NavLink>
+                                )}
                             </div>
                             </div>
                             <div 

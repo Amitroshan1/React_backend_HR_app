@@ -1,6 +1,7 @@
-import { useCallback, useState } from "react";
+import { useState } from "react";
 import { fetchManagerProbationReviews, submitProbationReview } from "./api";
-import { useRefreshOnNavigate } from "../../hooks/useRefreshOnNavigate";
+import { useManagerPage } from "./useManagerPage";
+import { LoadMore } from "./ManagerLoadMore";
 import "./ManagerProbationReviews.css";
 import { formatDate, formatDateTimeDDMMYYYY } from "../../utils/dateFormat";
 
@@ -38,11 +39,7 @@ function isPendingReview(review) {
 }
 
 export const ManagerProbationReviews = () => {
-  const [reviews, setReviews] = useState([]);
-  const [summary, setSummary] = useState({});
   const [statusFilter, setStatusFilter] = useState("all");
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState("");
   const [success, setSuccess] = useState("");
   const [activeId, setActiveId] = useState(null);
   const [rating, setRating] = useState("Good");
@@ -50,32 +47,14 @@ export const ManagerProbationReviews = () => {
   const [feedback, setFeedback] = useState("");
   const [submitting, setSubmitting] = useState(false);
 
-  const load = useCallback(async (filter = statusFilter) => {
-    setLoading(true);
-    setError("");
-    try {
-      const { reviews: list, summary: stats } = await fetchManagerProbationReviews({ status: filter });
-      setReviews(list);
-      setSummary(stats);
-    } catch (err) {
-      setError(err.message || "Failed to load probation reviews");
-      setReviews([]);
-      setSummary({});
-    } finally {
-      setLoading(false);
-    }
-  }, [statusFilter]);
+  const page = useManagerPage(statusFilter, options =>
+    fetchManagerProbationReviews({ status: statusFilter }, options));
+  const { requests: reviews, summary, loading, error, setError } = page;
 
-  useRefreshOnNavigate(() => {
-    load("all");
-    setStatusFilter("all");
-  });
-
-  const handleFilterChange = async (nextFilter) => {
+  const handleFilterChange = (nextFilter) => {
     setStatusFilter(nextFilter);
     setActiveId(null);
     setSuccess("");
-    await load(nextFilter);
   };
 
   const openForm = (r) => {
@@ -115,7 +94,7 @@ export const ManagerProbationReviews = () => {
       });
       setSuccess("Review submitted. HR has been notified.");
       closeForm();
-      await load(statusFilter);
+      await page.reload();
     } catch (err) {
       setError(err.message || "Failed to submit review");
     } finally {
@@ -140,8 +119,8 @@ export const ManagerProbationReviews = () => {
           </p>
         </div>
         <div className="manager-probation-meta-counts">
-          <span>Pending: {summary.pending ?? 0}</span>
-          <span>Submitted: {summary.submitted ?? 0}</span>
+          <span>Pending: {summary?.pending ?? 0}</span>
+          <span>Submitted: {summary?.submitted ?? 0}</span>
         </div>
       </div>
 
@@ -289,6 +268,7 @@ export const ManagerProbationReviews = () => {
           })}
         </div>
       )}
+      <LoadMore page={page} showError={false} />
     </div>
   );
 };

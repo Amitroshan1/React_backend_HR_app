@@ -12,7 +12,7 @@ import { ManagerProbationReviews } from "./ManagerProbationReviews";
 import { AttendanceChanges } from "../Attendance/AttendanceChanges";
 import { ManagerTeamAttendance } from "./ManagerTeamAttendance";
 import { ManagerProfileCard } from "./comps/ManagerProfileCard/ManagerProfileCard";
-import { fetchPendingCounts, fetchManagerProfile, fetchPendingPerformanceReviewsCount, fetchProbationReviewsDue } from "./api";
+import { fetchPendingCounts, fetchManagerProfile, fetchPendingPerformanceReviewsCount, fetchPendingProbationReviewsCount } from "./api";
 import { managerCanViewNhqEngineeringTeamAttendance } from "./managerTeamAttendanceEligibility";
 import "./Manager.css";
 import { usePersistedView } from "../../hooks/usePersistedView";
@@ -78,7 +78,7 @@ export const Manager = () => {
 
   useRefreshOnNavigate(() => {
     reloadCounts();
-  }, [activeTab]);
+  }, []);
 
   useRefreshOnNavigate(() => {
     (async () => {
@@ -135,8 +135,8 @@ export const Manager = () => {
     let isMounted = true;
     const loadProbation = async () => {
       try {
-        const list = await fetchProbationReviewsDue();
-        if (isMounted) setProbationCount(Array.isArray(list) ? list.length : 0);
+        const count = await fetchPendingProbationReviewsCount();
+        if (isMounted) setProbationCount(count);
       } catch (error) {
         console.error("Probation count error:", error);
       } finally {
@@ -309,7 +309,7 @@ export const Manager = () => {
               </div>
             )}
           </header>}
-          <div className="manager-tab-content">
+          <div className="manager-tab-content" key={`${currentTab.key}:${statusFilter}`}>
             {renderTabContent()}
           </div>
         </section>

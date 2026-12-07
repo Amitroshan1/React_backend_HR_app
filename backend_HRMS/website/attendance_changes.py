@@ -6,6 +6,7 @@ from flask import Blueprint, jsonify, request
 from flask_jwt_extended import jwt_required
 from sqlalchemy.exc import IntegrityError
 
+from .manager_paging import manager_page
 from . import db
 from .datetime_utils import IST, utc_now
 from .leave_proxy_service import LeaveProxyError, create_proxy_leave_application
@@ -524,18 +525,24 @@ def withdraw(change_id):
 @jwt_required()
 def manager_queue():
     actor = _actor()
-    items = AttendanceChangeRequest.query.filter(
+    query = AttendanceChangeRequest.query.filter(
         AttendanceChangeRequest.admin_id.in_(tenant_admin_ids(tenant_id_for_admin(actor))),
         AttendanceChangeRequest.status.in_(OPEN),
-    ).order_by(AttendanceChangeRequest.id.desc()).all()
-    results = []
-    for item in items:
+    )
+    views = {}
+
+    def visible(item):
         employee = db.session.get(Admin, item.admin_id)
-        if approver_levels(actor, employee):
-            view = _serialize(item, employee, actor)
-            if view["can_act"]:
-                results.append(view)
-    return jsonify(success=True, requests=results)
+        if not approver_levels(actor, employee):
+            return False
+        view = _serialize(item, employee, actor)
+        if not view["can_act"]:
+            return False
+        views[item.id] = view
+        return True
+
+    rows, page = manager_page(query, AttendanceChangeRequest.id, visible)
+    return jsonify(success=True, requests=[views[row.id] for row in rows], **page)
 
 
 @attendance_changes.post("/manager/<int:change_id>")

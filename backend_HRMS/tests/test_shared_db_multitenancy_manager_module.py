@@ -2,12 +2,12 @@
 import importlib
 import logging
 import pkgutil
-from datetime import date, timedelta
+from datetime import date, datetime, time, timedelta
 
 import pytest
 from flask import Flask
 from flask_jwt_extended import JWTManager, create_access_token
-from sqlalchemy import create_engine, text
+from sqlalchemy import create_engine, event, text
 
 import website.models as models_pkg
 from website import db
@@ -18,7 +18,8 @@ for _mod in pkgutil.iter_modules(models_pkg.__path__):
         importlib.import_module(f"website.models.{_mod.name}")
 
 from website.models.Admin_models import Admin  # noqa: E402
-from website.models.attendance import LeaveApplication  # noqa: E402
+from website.models.Performance import EmployeePerformance  # noqa: E402
+from website.models.attendance import LeaveApplication, WorkFromHomeApplication  # noqa: E402
 from website.models.manager_model import ManagerContact  # noqa: E402
 from website.models.tenant import Tenant  # noqa: E402
 from website.tenant_context import register_tenant_guards  # noqa: E402
@@ -29,6 +30,7 @@ TODAY = date.today()
 @pytest.fixture()
 def app():
     from website.manager import manager
+    from website.performance_api import performance_api
     from website.query import query
 
     app = Flask("tenancy_manager_module")
@@ -42,6 +44,7 @@ def app():
     register_tenant_guards(app, JWTManager(app))
     app.register_blueprint(query, url_prefix="/api/query")
     app.register_blueprint(manager, url_prefix="/api/manager")
+    app.register_blueprint(performance_api, url_prefix="/api/performance")
 
     with app.app_context():
         db.create_all()
@@ -125,6 +128,79 @@ def test_manager_lists_only_own_tenant_requests(app):
     assert [m["id"] for m in members] == [4]
     counts = c.get("/api/manager/pending-counts", headers=_mgr(app, 1)).get_json()["counts"]
     assert counts["leave"] == 1
+
+
+@pytest.mark.parametrize(("endpoint", "model", "fields"), [
+    ("leave-requests", LeaveApplication, {"leave_type": "Casual Leave"}),
+    ("wfh-requests", WorkFromHomeApplication, {}),
+])
+def test_manager_pages_visible_requests_in_bounded_queries(app, endpoint, model, fields):
+    def add(row_id, employee_id=2, status="Approved"):
+        db.session.add(model(
+            id=row_id, admin_id=employee_id, status=status, reason="Test request",
+            start_date=TODAY, end_date=TODAY, **fields,
+        ))
+
+    for row_id in range(101, 113):
+        add(row_id)
+    add(114, employee_id=4)  # Another tenant
+    add(115, employee_id=1)  # The manager cannot self-approve
+    add(116, status="Rejected")
+    db.session.commit()
+    headers = _mgr(app, 1)
+    client = app.test_client()
+    url = f"/api/manager/{endpoint}?status=Approved"
+    list_queries = []
+
+    def capture_query(conn, cursor, statement, params, context, executemany):
+        if f"FROM {model.__tablename__} " in statement and "ORDER BY" in statement:
+            list_queries.append((statement, params))
+
+    engine = db.engine
+    event.listen(engine, "before_cursor_execute", capture_query)
+    try:
+        first = client.get(f"{url}&limit=4", headers=headers).get_json()
+        assert [row["id"] for row in first["requests"]] == [112, 111, 110, 109]
+        assert first["next_cursor"] == 109
+
+        add(117)
+        db.session.commit()
+        second = client.get(f"{url}&limit=5&before=109", headers=headers).get_json()
+        assert [row["id"] for row in second["requests"]] == [108, 107, 106, 105, 104]
+        assert second["next_cursor"] == 104
+
+        last = client.get(f"{url}&limit=5&before=104", headers=headers).get_json()
+        assert [row["id"] for row in last["requests"]] == [103, 102, 101]
+        assert last["next_cursor"] is None
+    finally:
+        event.remove(engine, "before_cursor_execute", capture_query)
+
+    assert list_queries
+    assert all("LIMIT" in statement and params[-2] <= 6 for statement, params in list_queries)
+
+
+def test_performance_pages_keep_submission_order_and_badge_count(app):
+    for row_id, day in [(1, 5), (2, 4), (3, 3), (4, 3), (5, 3), (6, 2), (7, 7)]:
+        db.session.add(EmployeePerformance(
+            id=row_id, admin_id=4 if row_id == 7 else 2,
+            employee_name="Employee", month=f"2026-{row_id:02d}", achievements="Test",
+            submitted_at=datetime.combine(TODAY - timedelta(days=day), time.min),
+            status="Submitted",
+        ))
+    db.session.commit()
+    client = app.test_client()
+    headers = _mgr(app, 1)
+    url = "/api/performance/manager/queue"
+
+    count = client.get(f"{url}?status=Submitted&count_only=1", headers=headers).get_json()
+    assert count == {"success": True, "count": 6}
+    first = client.get(f"{url}?status=Submitted&limit=4", headers=headers).get_json()
+    assert [item["id"] for item in first["items"]] == [6, 5, 4, 3]
+    last = client.get(
+        url, query_string={"status": "Submitted", "limit": 5, "before": first["next_cursor"]}, headers=headers,
+    ).get_json()
+    assert [item["id"] for item in last["items"]] == [2, 1]
+    assert last["next_cursor"] is None
 
 
 def test_manager_cannot_act_on_other_tenant_leave(app):

@@ -170,8 +170,25 @@ def list_mine():
 @daily_checkout_bp.route("/inbox", methods=["GET"])
 @jwt_required()
 def inbox():
-    rows = svc.list_inbox(request.args.get("status"))
-    return _ok({"requests": [serialize_request(r) for r in rows]})
+    from .. import db
+    from ..it_laptops import laptop_list_params, laptop_workspace
+    from ..query_utils import FULL_LIST, pagination_for
+
+    status = request.args.get("status")
+    if not laptop_workspace():
+        rows = svc.list_inbox(status)
+        return _ok({"requests": [serialize_request(r) for r in rows]})
+    params = laptop_list_params(FULL_LIST)
+    query = it_query(DailyCheckoutRequest)
+    if status:
+        query = query.filter(db.func.lower(DailyCheckoutRequest.status) == status.strip().lower())
+    page = params.page or 1
+    total = query.count()
+    rows = query.order_by(DailyCheckoutRequest.id.desc()).offset((page - 1) * 10).limit(10).all()
+    return _ok({
+        "requests": [serialize_request(r) for r in rows],
+        "pagination": pagination_for(params, total) if params.page else None,
+    })
 
 
 @daily_checkout_bp.route("/requests/<int:request_id>", methods=["GET"])
@@ -236,7 +253,9 @@ def available_units():
     from ..query_utils import list_params
 
     # Search keeps using q / search as before; list_params only adds paging and fields.
-    params = list_params(search_arg=None)
+    from ..it_laptops import laptop_list_params
+
+    params = laptop_list_params(list_params(search_arg=None))
     q = svc.available_daily_units_query(
         request.args.get("hw_type"),
         search=request.args.get("q") or request.args.get("search"),

@@ -1,5 +1,7 @@
 import { useState } from "react";
-import { useRefreshOnNavigate } from "../../../../hooks/useRefreshOnNavigate";
+import { useManagerPage } from "../../useManagerPage";
+import { LoadMore } from "../../ManagerLoadMore";
+import { addManagerPageParams, managerPageResult } from "../../api";
 import { getAccessToken } from "../../../../utils/authSession";
 import "../Requests/RequestCard.css";
 
@@ -19,29 +21,16 @@ async function readJson(response) {
 }
 
 export const PurchaseRequests = ({ statusFilter = "Pending", onRequestUpdated }) => {
-  const [requests, setRequests] = useState([]);
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState("");
   const [actingId, setActingId] = useState(null);
   const [remarks, setRemarks] = useState({});
 
-  const load = async () => {
-    const data = await readJson(await fetch(`${API}?inbox=manager`, { headers: authHeaders() }));
-    let rows = data.requests || [];
-    const filter = (statusFilter || "Pending").toLowerCase();
-    if (filter === "pending") rows = rows.filter((row) => row.status === "pending_manager");
-    setRequests(rows);
-  };
-
-  useRefreshOnNavigate(() => {
-    setLoading(true);
-    load()
-      .catch((err) => {
-        setError(err.message || "Unable to load purchase requests");
-        setRequests([]);
-      })
-      .finally(() => setLoading(false));
-  }, [statusFilter]);
+  const page = useManagerPage(statusFilter, async (options) => {
+    const params = new URLSearchParams({ inbox: "manager" });
+    addManagerPageParams(params, options);
+    const data = await readJson(await fetch(`${API}?${params}`, { headers: authHeaders() }));
+    return managerPageResult(data, "requests", options);
+  });
+  const { requests, loading, error, setError, setRequests } = page;
 
   const act = async (id, action) => {
     try {
@@ -52,7 +41,7 @@ export const PurchaseRequests = ({ statusFilter = "Pending", onRequestUpdated })
         body: JSON.stringify({ action, remarks: remarks[id] || "" }),
       }));
       if (onRequestUpdated) await onRequestUpdated();
-      await load();
+      setRequests(previous => previous.filter(row => row.id !== id));
     } catch (err) {
       setError(err.message || "Unable to update this request");
     } finally {
@@ -61,8 +50,8 @@ export const PurchaseRequests = ({ statusFilter = "Pending", onRequestUpdated })
   };
 
   if (loading) return <p role="status">Loading purchase requests…</p>;
-  if (error) return <p role="alert">{error}</p>;
-  if (!requests.length) return <p>No purchase requests waiting on you.</p>;
+  if (error && !requests.length && page.cursor === null) return <p role="alert">{error}</p>;
+  if (!requests.length && page.cursor === null) return <p>No purchase requests waiting on you.</p>;
 
   return (
     <>
@@ -103,6 +92,7 @@ export const PurchaseRequests = ({ statusFilter = "Pending", onRequestUpdated })
           </div>
         </article>
       ))}
+      <LoadMore page={page} />
     </>
   );
 };

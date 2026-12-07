@@ -14,7 +14,7 @@ export const RequestCard = ({ request, onAction, isActing, onViewDetails, select
   const statusClass = (request.status || "pending").toLowerCase().replace(/\s+/g, "-");
 
   return (
-    <div className="request-card">
+    <div className="request-card manager-request-row">
       <div className="card-top-row">
         <div className="type-container">
           <span className={`request-id-badge ${getBadgeClass(request.type)}`}>

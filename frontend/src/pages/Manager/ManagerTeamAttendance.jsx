@@ -1,4 +1,6 @@
-import { useEffect, useMemo, useState, useCallback } from "react";
+import { useManagerPage } from "./useManagerPage";
+import { LoadMore } from "./ManagerLoadMore";
+import { useMemo, useState } from "react";
 import { fetchManagerTeamAttendance } from "./api";
 import { useAttendanceUpdatedListener } from "../../hooks/useAttendanceEvents";
 import "./ManagerTeamAttendance.css";
@@ -43,9 +45,6 @@ export function ManagerTeamAttendance({ scope }) {
   const now = useMemo(() => new Date(), []);
   const [month, setMonth] = useState(now.getMonth() + 1);
   const [year, setYear] = useState(now.getFullYear());
-  const [rows, setRows] = useState([]);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState("");
   const [expandedKey, setExpandedKey] = useState(null);
 
   const yearOptions = useMemo(() => {
@@ -55,45 +54,14 @@ export function ManagerTeamAttendance({ scope }) {
     return list;
   }, [now]);
 
-  useEffect(() => {
-    let cancelled = false;
-    (async () => {
-      setLoading(true);
-      setError("");
-      try {
-        const data = await fetchManagerTeamAttendance(month, year);
-        if (!cancelled) {
-          setRows(Array.isArray(data) ? data : []);
-          setExpandedKey(null);
-        }
-      } catch (e) {
-        if (!cancelled) {
-          setRows([]);
-          setError(e.message || "Could not load attendance");
-        }
-      } finally {
-        if (!cancelled) setLoading(false);
-      }
-    })();
-    return () => {
-      cancelled = true;
-    };
-  }, [month, year]);
-
-  const reloadQuiet = useCallback(async () => {
-    try {
-      const data = await fetchManagerTeamAttendance(month, year);
-      setRows(Array.isArray(data) ? data : []);
-    } catch {
-      /* keep existing rows; polling/SSE retry later */
-    }
-  }, [month, year]);
+  const page = useManagerPage(`${month}:${year}`, options => fetchManagerTeamAttendance(month, year, options));
+  const { requests: rows, loading, error } = page;
 
   useAttendanceUpdatedListener(() => {
     if (typeof document !== "undefined" && document.visibilityState !== "visible") {
       return;
     }
-    reloadQuiet();
+    page.reload();
   });
 
   const circleLabel = (scope?.circle || "—").trim() || "—";
@@ -146,7 +114,7 @@ export function ManagerTeamAttendance({ scope }) {
       {loading && <p className="manager-team-attendance__status">Loading…</p>}
       {error && !loading && <p className="manager-team-attendance__error">{error}</p>}
 
-      {!loading && !error && (
+      {!loading && (!error || rows.length > 0) && (
         <div className="manager-team-attendance__table-wrap">
           <table className="manager-team-attendance__table">
             <thead>
@@ -170,7 +138,7 @@ export function ManagerTeamAttendance({ scope }) {
                 </tr>
               ) : (
                 rows.flatMap((row, i) => {
-                  const rowKey = `${row.date}-${row.name}-${i}`;
+                  const rowKey = row.id ?? `${row.date}-${row.name}-${i}`;
                   const sessions = Array.isArray(row.sessions) ? row.sessions : [];
                   const count = typeof row.session_count === "number" ? row.session_count : sessions.length;
                   const expanded = expandedKey === rowKey;
@@ -264,6 +232,7 @@ export function ManagerTeamAttendance({ scope }) {
           </table>
         </div>
       )}
+      <LoadMore page={page} showError={false} />
     </div>
   );
 }

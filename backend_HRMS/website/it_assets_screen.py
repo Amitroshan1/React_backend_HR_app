@@ -18,8 +18,9 @@ from .it_inventory_screens import item_tab
 from .itam.tenancy import it_query
 from .models.Admin_models import Admin
 from .models.it_models import ITAssetUnit, ITInventoryItem, ITInventoryQuantityAssignment
-from .query_utils import collation_key, list_params, page_slice
-from .tenant_context import tenant_admin_query
+from .query_utils import ListParams, apply_search, collation_key, list_params, page_slice, pagination_for
+from .tenant_context import tenant_admin_query, tenant_admin_ids
+from .it_laptops import catalog_laptop, unit_laptop
 
 _VIEWS = ("available", "assigned")
 _ORDERS = ("name-asc", "name-desc", "recent", "oldest")
@@ -321,6 +322,75 @@ def _type_counts(rows):
     return counts
 
 
+def _laptop_screen(view, order, tokens):
+    params = ListParams(page=max(1, min(request.args.get("page", 1, type=int), 1000000)), per_page=10)
+    item = ITInventoryItem
+    unit = ITAssetUnit
+    if view == "available":
+        unit_scope = it_query(unit).filter(unit.inventory_item_id == item.id, unit_laptop())
+        query = it_query(item).filter(catalog_laptop(), item.available_quantity > 0)
+        for token in tokens:
+            matches = apply_search(it_query(item), (item.name, item.vendor, item.hw_type), token)
+            matching_unit = apply_search(
+                unit_scope.filter(db.func.lower(unit.status) == "available"),
+                (unit.unit_code, unit.brand, unit.model, unit.serial_number), token,
+            )
+            catalog_ids = matches.with_entities(item.id).statement
+            query = query.filter(db.or_(item.id.in_(catalog_ids), matching_unit.exists()))
+        id_col, name = item.id, item.name
+    else:
+        query = (
+            it_query(unit)
+            .outerjoin(Admin, db.and_(Admin.id == unit.assigned_to_admin_id, Admin.id.in_(tenant_admin_ids())))
+            .filter(unit_laptop(), unit.status == "assigned", unit.assigned_to_admin_id.in_(tenant_admin_ids()))
+        )
+        for token in tokens:
+            query = apply_search(query, (
+                unit.asset_name, unit.unit_code, unit.brand, unit.model, unit.serial_number,
+                Admin.first_name, Admin.emp_id,
+            ), token)
+        id_col, name = unit.id, db.func.coalesce(db.func.nullif(unit.brand, ""), unit.asset_name)
+
+    total = query.count()
+    ordering = {
+        "name-asc": (db.func.lower(name).asc(), id_col.asc()),
+        "name-desc": (db.func.lower(name).desc(), id_col.asc()),
+        "recent": (id_col.desc(),),
+        "oldest": (id_col.asc(),),
+    }[order]
+    if view == "available":
+        total_assets = query.with_entities(db.func.coalesce(db.func.sum(item.available_quantity), 0)).scalar()
+        laptop_code = unit_scope.filter(db.func.lower(unit.status) == "available").with_entities(
+            db.func.coalesce(db.func.nullif(db.func.nullif(unit.model, ""), "—"), unit.unit_code)
+        ).order_by(unit.id.desc()).limit(1).scalar_subquery()
+        records = (
+            query.options(*_INVENTORY_MEDIA).add_columns(laptop_code).order_by(*ordering)
+            .offset((params.page - 1) * 10).limit(10).all()
+        )
+        rows = [{
+            "id": row.id, "name": row.name, "category": "Hardware", "hwType": "Laptop",
+            "availableQty": row.available_quantity, "assignedQty": row.assigned_quantity,
+            "totalQty": row.total_quantity, "vendor": row.vendor, "laptopCode": code or "",
+        } for row, code in records]
+    else:
+        total_assets = total
+        records = query.add_entity(Admin).order_by(*ordering).offset((params.page - 1) * 10).limit(10).all()
+        prime_photo_urls(admin.id for _, admin in records if admin is not None)
+        rows = []
+        for row, admin in records:
+            emp_id, emp_name, emp_photo = _employee_view(admin) if admin else ("", "—", "")
+            rows.append({
+                "id": row.unit_code or row.id, "unitId": row.id, "name": _unit_name(row.brand, row.model, row.asset_name),
+                "category": "Hardware", "hwType": "Laptop", "serialNumber": row.serial_number,
+                "empId": emp_id, "empName": emp_name, "empPhoto": emp_photo,
+            })
+    return _ok({
+        "rows": rows, "totalAssets": total_assets,
+        "counts": {"category": {"ALL": total, "Hardware": total}, "type": {"All": total, "laptop": total}},
+        "pagination": pagination_for(params, total),
+    })
+
+
 @it_bp.route("/assets/screen", methods=["GET"])
 @jwt_required()
 def asset_management_rows():
@@ -341,6 +411,9 @@ def asset_management_rows():
     category = (request.args.get("category") or "").strip() or "ALL"
     hw_type = (request.args.get("type") or "").strip() or "All"
     tokens = (request.args.get("q") or "").strip().lower().split()
+
+    if request.args.get("laptops") == "1":
+        return _laptop_screen(view, order, tokens)
 
     data = _available_rows() if view == "available" else _assigned_rows()
     by_category = {"ALL": len(data)}
