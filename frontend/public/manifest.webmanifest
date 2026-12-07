@@ -1,7 +1,7 @@
 {
-  "name": "Solviotec HRMS",
-  "short_name": "HRMS",
-  "description": "Solviotec HR and employee self-service",
+  "name": "Saffopeople",
+  "short_name": "SP",
+  "description": "Saffopeople employee self-service",
   "start_url": "/",
   "display": "standalone",
   "background_color": "#ffffff",

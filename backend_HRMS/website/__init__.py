@@ -84,7 +84,7 @@ def create_app():
 
     app.config["BASE_URL"] = os.getenv(
         "BASE_URL",
-        "https://solviotec.com"
+        "https://www.saffopeople.com"
     )
     app.config["KYB_PUBLIC_BASE_URL"] = (
         os.getenv("KYB_PUBLIC_BASE_URL") or os.getenv("PUBLIC_APP_URL") or ""
@@ -161,6 +161,8 @@ def create_app():
         "CORS_ORIGINS",
         ",".join(
             [
+                "https://www.saffopeople.com",
+                "https://saffopeople.com",
                 "https://solviotec.com",
                 "https://www.solviotec.com",
                 "https://test.solviotec.com",
@@ -174,7 +176,10 @@ def create_app():
     _cors_origins = [o.strip() for o in raw_cors_origins.split(",") if o.strip()]
     if not _cors_origins:
         _cors_origins = [
+            "https://www.saffopeople.com",
+            "https://saffopeople.com",
             "https://solviotec.com",
+            "https://www.solviotec.com",
             "https://test.solviotec.com",
         ]
 

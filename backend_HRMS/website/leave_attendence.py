@@ -2,7 +2,8 @@
 # attendance_summary,submit_wfh,get_wfh_applications,
 
 
-#https://solviotec.com/api/leave
+# https://www.saffopeople.com/api/leave
+# https://solviotec.com/api/leave
 
 from flask import Blueprint, request, current_app, jsonify, json, send_file
 from .models.attendance import Punch, WorkFromHomeApplication, LeaveApplication, LeaveBalance, LEAVE_REASON_MAX_LEN

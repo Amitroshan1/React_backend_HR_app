@@ -22,7 +22,7 @@ Env (master, legacy only):
       (optional; when missing → dry-run: artifacts only, no CREATE DATABASE)
   PROVISION_UPLOADS_ROOT=/var/hrms/uploads   (optional)
   PROVISION_ARTIFACTS_DIR=/var/hrms/artifacts (optional; write .env file)
-  PROVISION_BASE_DOMAIN=solviotec.com        (optional; suggest https://{slug}.domain)
+  PROVISION_BASE_DOMAIN=saffopeople.com      (optional; suggest https://{slug}.domain; solviotec.com still works if set)
 """
 from __future__ import annotations
 

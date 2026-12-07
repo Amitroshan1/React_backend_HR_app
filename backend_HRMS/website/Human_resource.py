@@ -6,7 +6,8 @@
 # Employee_exit,list_employee_archive
 
 
-#https://solviotec.com/api/HumanResource
+# https://www.saffopeople.com/api/HumanResource
+# https://solviotec.com/api/HumanResource
 
 import secrets
 import hashlib

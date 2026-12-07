@@ -2,7 +2,8 @@
 # search_managers_api,get_manager_contact_api,upsert_manager_contact_api
 
 
-#https://solviotec.com/api/query
+# https://www.saffopeople.com/api/query
+# https://solviotec.com/api/query
 
 
 
