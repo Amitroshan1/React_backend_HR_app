@@ -22,7 +22,7 @@ import {
   syncDeletedLogsFromAPI,
   syncITDataFromAPI,
   syncInventoryCount,
-  updateInventoryItemAPI
+  updateInventoryQuantityStatusAPI
 } from "../Data";
 import {
   getHardwareFields,
@@ -333,23 +333,11 @@ export default function NotWorking({ inventoryCategory = "IT Assets" }) {
         return;
       }
       try {
-        await updateInventoryItemAPI(unit.inventoryId, {
-          not_working_quantity: Math.max(0, Number(unit.notWorkingQuantity || 0) - qty),
-          repair_quantity: Number(unit.repairQuantity || 0) + qty,
-          available_quantity: Number(unit.availableQuantity || 0),
-          assigned_quantity: Number(unit.assignedQuantity || 0),
-          total_quantity: Number(unit.totalQuantity || 0),
-          ...(remarkText
-            ? {
-                notes: [
-                  String(unit.notes || "").trim(),
-                  `[Repair x${qty}] ${remarkText}`,
-                ]
-                  .filter(Boolean)
-                  .join("\n")
-                  .slice(0, 500),
-              }
-            : {}),
+        await updateInventoryQuantityStatusAPI(unit.inventoryId, {
+          action: "notWorkingToRepair",
+          quantity: qty,
+          remark: remarkText,
+          ...fields,
         });
         await syncITDataFromAPI();
       } catch (err) {
@@ -421,21 +409,13 @@ export default function NotWorking({ inventoryCategory = "IT Assets" }) {
         return;
       }
       try {
-        await updateInventoryItemAPI(removeTarget.inventoryId, {
-          not_working_quantity: Math.max(0, Number(removeTarget.notWorkingQuantity || 0) - qty),
-          total_quantity: Math.max(0, Number(removeTarget.totalQuantity || 0) - qty),
-          available_quantity: Number(removeTarget.availableQuantity || 0),
-          assigned_quantity: Number(removeTarget.assignedQuantity || 0),
-          repair_quantity: Number(removeTarget.repairQuantity || 0),
-        });
-        await createDeletedLogAPI({
-          delete_code: `del-qty-${Date.now()}-${Math.random().toString(36).slice(2)}`,
-          inventory_item_id: Number(removeTarget.inventoryId) || null,
-          deleted_by_name: deletedBy,
-          asset_name: removeTarget.assetName || removeTarget.brand || "",
-          category: removeTarget.category || "Accessories",
-          serial_number: "",
-          reason: `Dead quantity marked: ${qty}. ${reason || ""}`.trim(),
+        await updateInventoryQuantityStatusAPI(removeTarget.inventoryId, {
+          action: "retireNotWorking",
+          quantity: qty,
+          remark: reason || retireFields.remark || "",
+          reasonCode: retireFields.reasonCode || "PERMANENT_DELETE",
+          conditionGrade: retireFields.conditionGrade || "Fail",
+          deletedBy,
         });
         await syncDeletedLogsFromAPI();
         await syncITDataFromAPI();

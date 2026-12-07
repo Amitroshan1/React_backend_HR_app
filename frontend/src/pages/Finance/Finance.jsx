@@ -714,7 +714,7 @@ function PurchaseView() {
           <li key={row.id}>
             <div>
               <strong>{row.request_no} · {row.title}</strong>
-              <span>{row.source_label || "Inventory"} · {row.requested_by_name} · {row.item_name || row.category} · Qty {row.quantity}</span>
+              <span>{row.source_label || "Inventory"} · {row.requested_by_name} · {row.item_name || row.category} · Qty {[row.quantity, row.unit].filter((part) => part != null && part !== "").join(" ")}</span>
               <span>{row.estimated_amount != null ? inr(row.estimated_amount) : "No estimate"} · {row.status_label}</span>
               <span>{row.justification}</span>
               {row.attachments?.length ? (

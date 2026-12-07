@@ -1856,6 +1856,55 @@ def update_inventory_item(item_id):
     return _ok({"item": _serialize_inventory_item(item)}, "Inventory item updated")
 
 
+def _normalize_qty_status_action(raw):
+    """Map inventory quantity buttons onto one stock move."""
+    key = str(raw or "").strip().lower().replace("-", "").replace("_", "")
+    return {
+        "repair": "repair",
+        "inrepair": "repair",
+        "notworking": "notWorking",
+        "removed": "removed",
+        "dead": "removed",
+        "delete": "removed",
+        "completerepair": "completeRepair",
+        "repaired": "completeRepair",
+        "repairdone": "completeRepair",
+        "notworkingtorepair": "notWorkingToRepair",
+        "retirenotworking": "retireNotWorking",
+        "retirerepair": "retireRepair",
+    }.get(key)
+
+
+def _qty_activity_fields(action_code, remark, *, quantity, item_name, reason_code, condition_grade):
+    """Remark / reason / grade that satisfy the activity-log policy for a qty move."""
+    name = str(item_name or "stock").strip() or "stock"
+    fallbacks = {
+        "SEND_REPAIR": f"Sent {quantity} x {name} for repair",
+        "MARK_QUARANTINE": f"Marked {quantity} x {name} not working",
+        "COMPLETE_REPAIR": f"Repair completed for {quantity} x {name}",
+        "RETIRE": f"Retired {quantity} x {name} from inventory stock",
+    }
+    text = (remark or "").strip()
+    fallback = fallbacks.get(action_code, f"{action_code} quantity {quantity} {name}")
+    reason = str(reason_code or "").strip() or None
+    grade = str(condition_grade or "").strip() or None
+    if action_code == "RETIRE":
+        if len(text) < 20:
+            text = fallback if len(fallback) >= 20 else f"{fallback}. Quantity {quantity}."
+        reason = reason or "PERMANENT_DELETE"
+        grade = grade or "Fail"
+    elif action_code == "COMPLETE_REPAIR":
+        if len(text) < 10:
+            text = fallback
+        grade = grade or "B"
+    elif action_code == "MARK_QUARANTINE":
+        if len(text) < 15:
+            text = fallback if len(fallback) >= 15 else f"Marked not working: {quantity} x {name}"
+    elif len(text) < 10:
+        text = fallback if len(fallback) >= 10 else f"{fallback} recorded"
+    return text[:500], reason, grade
+
+
 @it_bp.route("/inventory/items/<int:item_id>/quantity-status", methods=["POST"])
 @jwt_required()
 def inventory_quantity_status(item_id):
@@ -1869,46 +1918,90 @@ def inventory_quantity_status(item_id):
         )
     _apply_qty_managed_counts(item)
     data = request.get_json(silent=True) or {}
-    raw_action = str(data.get("action") or data.get("status") or "").strip().lower()
-    if raw_action in ("repair", "in-repair", "in_repair"):
-        action = "repair"
-    elif raw_action in ("notworking", "not_working", "not-working"):
-        action = "notWorking"
-    elif raw_action in ("removed", "dead", "delete"):
-        action = "removed"
-    else:
-        return _err("action must be repair, notWorking, or removed")
+    action = _normalize_qty_status_action(data.get("action") or data.get("status"))
+    if not action:
+        return _err(
+            "action must be repair, notWorking, removed, completeRepair, "
+            "notWorkingToRepair, retireNotWorking, or retireRepair"
+        )
     try:
         qty = int(data.get("quantity") or 1)
     except (TypeError, ValueError):
         return _err("quantity must be an integer")
+    if qty < 1:
+        return _err("quantity must be >= 1")
+
     available = int(item.available_quantity or 0)
-    if available < 1:
-        return _err("No available quantity left for this action.")
-    qty = max(1, min(qty, available))
+    repair_qty = int(item.repair_quantity or 0)
+    not_working_qty = int(item.not_working_quantity or 0)
+    source = {
+        "repair": available,
+        "notWorking": available,
+        "removed": available,
+        "completeRepair": repair_qty,
+        "notWorkingToRepair": not_working_qty,
+        "retireNotWorking": not_working_qty,
+        "retireRepair": repair_qty,
+    }[action]
+    if source < 1:
+        return _err("No quantity left for this action.")
+    qty = min(qty, source)
     remark = (data.get("remark") or data.get("notes") or data.get("reason") or "").strip()
+    actor = _current_admin()
+    deleted_by = (
+        data.get("deleted_by") or data.get("deletedBy") or data.get("removed_by") or data.get("removedBy") or ""
+    )
+    deleted_by = str(deleted_by).strip() or None
+
     if action == "repair":
-        item.repair_quantity = int(item.repair_quantity or 0) + qty
+        item.repair_quantity = repair_qty + qty
         item.available_quantity = available - qty
         message = "Sent to Repair."
+        log_action, from_status, to_status = "SEND_REPAIR", "InStock", "InRepair"
     elif action == "notWorking":
-        item.not_working_quantity = int(item.not_working_quantity or 0) + qty
+        item.not_working_quantity = not_working_qty + qty
         item.available_quantity = available - qty
         message = "Marked Not Working."
+        log_action, from_status, to_status = "MARK_QUARANTINE", "InStock", "Quarantine"
+    elif action == "completeRepair":
+        item.repair_quantity = repair_qty - qty
+        item.available_quantity = available + qty
+        message = "Repair completed."
+        log_action, from_status, to_status = "COMPLETE_REPAIR", "InRepair", "InStock"
+    elif action == "notWorkingToRepair":
+        item.not_working_quantity = not_working_qty - qty
+        item.repair_quantity = repair_qty + qty
+        message = "Sent to Repair."
+        log_action, from_status, to_status = "SEND_REPAIR", "Quarantine", "InRepair"
+    elif action == "retireNotWorking":
+        item.not_working_quantity = not_working_qty - qty
+        item.total_quantity = max(0, int(item.total_quantity or 0) - qty)
+        message = "Moved to Dead Assets."
+        log_action, from_status, to_status = "RETIRE", "Quarantine", "Retired"
+    elif action == "retireRepair":
+        item.repair_quantity = repair_qty - qty
+        item.total_quantity = max(0, int(item.total_quantity or 0) - qty)
+        message = "Moved to Dead Assets."
+        log_action, from_status, to_status = "RETIRE", "InRepair", "Retired"
     else:
         item.total_quantity = max(0, int(item.total_quantity or 0) - qty)
         item.available_quantity = available - qty
         message = "Moved to Dead Assets."
-        actor = _current_admin()
+        log_action, from_status, to_status = "RETIRE", "InStock", "Retired"
+
+    if action in ("removed", "retireNotWorking", "retireRepair"):
+        dead_reason = remark or f"Dead quantity marked: {qty}"
         _record_dead_asset_log(
             inventory_item_id=item.id,
             inventory_item=item,
             actor=actor,
+            deleted_by_name=deleted_by,
             asset_name=item.name,
             category=item.category,
             serial_number=f"qty x{qty}",
-            reason=remark or f"Dead quantity marked: {qty}",
+            reason=dead_reason,
         )
+    if action == "removed":
         _record_removed_from_it(
             inventory_item_id=item.id,
             inventory_item=item,
@@ -1917,8 +2010,43 @@ def inventory_quantity_status(item_id):
             category=item.category,
             reason=remark or f"Removed by IT (qty x{qty})",
         )
+
+    log_remark, reason_code, condition_grade = _qty_activity_fields(
+        log_action,
+        remark,
+        quantity=qty,
+        item_name=item.name,
+        reason_code=data.get("reason_code") or data.get("reasonCode"),
+        condition_grade=data.get("condition_grade") or data.get("conditionGrade"),
+    )
+    err = _record_transition_or_err(
+        action_code=log_action,
+        remark=log_remark,
+        reason_code=reason_code,
+        condition_grade=condition_grade,
+        actor_admin_id=actor.id if actor else None,
+        inventory_item_id=item.id,
+        from_status=from_status,
+        to_status=to_status,
+        related={
+            "kind": "quantity_status",
+            "quantity": qty,
+            "inventory_category": (item.inventory_category or "").strip() or None,
+        },
+    )
+    if err:
+        db.session.rollback()
+        return err
+
     if remark:
-        label = "Repair" if action == "repair" else ("Not Working" if action == "notWorking" else "Removed")
+        label = {
+            "repair": "Repair",
+            "notWorking": "Not Working",
+            "completeRepair": "Repair completed",
+            "notWorkingToRepair": "Repair",
+            "retireNotWorking": "Removed",
+            "retireRepair": "Removed",
+        }.get(action, "Removed")
         note_line = f"[{label} x{qty}] {remark}"
         existing = (item.notes or "").strip()
         item.notes = "\n".join([p for p in (existing, note_line) if p])[:500]

@@ -1191,3 +1191,67 @@ def test_remove_available_unit_appears_in_dead_assets():
     with app.app_context():
         db.session.remove()
         db.drop_all()
+
+
+def test_quantity_moves_show_under_each_activity_action():
+    """Each inventory Action filter must see the stock move it names."""
+    app = make_app()
+    with app.app_context():
+        db.create_all()
+        seed(n=1)
+        db.session.add(
+            ITInventoryItem(
+                id=88301,
+                tenant_id=1,
+                inventory_code="INV-88301",
+                name="Markers",
+                category="Consumables",
+                inventory_category="IT Assets",
+                created_by_admin_id=1,
+                total_quantity=10,
+                available_quantity=10,
+            )
+        )
+        db.session.commit()
+    client, headers = app.test_client(), it_headers(app)
+
+    def move(action, **extra):
+        res = client.post(
+            "/api/it/inventory/items/88301/quantity-status",
+            json={"action": action, "quantity": 1, **extra},
+            headers=headers,
+        )
+        assert res.status_code == 200, res.get_json()
+
+    move("repair", remark="Hinge cracked on the marker pack")
+    move("notWorking", remark="Ink dried out on this marker pack")
+    move("notWorkingToRepair", remark="Sending the dried marker pack for repair")
+    move("completeRepair", remark="Marker pack repair is finished")
+    move(
+        "retireRepair",
+        remark="Marker pack cannot be repaired and is retired",
+        reason_code="PERMANENT_DELETE",
+        condition_grade="Fail",
+    )
+
+    def codes_for(action):
+        res = client.get(
+            f"/api/it/activity-log?scope=inventory&action={action}&q=marker",
+            headers=headers,
+        )
+        assert res.status_code == 200, res.get_json()
+        body = res.get_json()
+        rows = body.get("transitions") or []
+        assert body["pagination"]["total"] == len(rows)
+        return [row["actionCode"] for row in rows]
+
+    assert codes_for("SEND_REPAIR") == ["SEND_REPAIR", "SEND_REPAIR"]
+    assert codes_for("MARK_QUARANTINE") == ["MARK_QUARANTINE"]
+    assert codes_for("COMPLETE_REPAIR") == ["COMPLETE_REPAIR"]
+    assert codes_for("RETIRE") == ["RETIRE"]
+    assert codes_for("DEPLOY") == []
+    assert codes_for("UNDEPLOY") == []
+    assert codes_for("RECEIVE") == []
+    with app.app_context():
+        db.session.remove()
+        db.drop_all()

@@ -79,7 +79,7 @@ export const PurchaseRequests = ({ statusFilter = "Pending", onRequestUpdated })
             <div><dt>Requested by</dt><dd>{row.requested_by_name || "—"}</dd></div>
             <div><dt>Source</dt><dd>{row.source_label || "Inventory"}</dd></div>
             <div><dt>Item</dt><dd>{row.item_name || row.category || "—"}</dd></div>
-            <div><dt>Quantity</dt><dd>{row.quantity ?? "—"}</dd></div>
+            <div><dt>Quantity</dt><dd>{[row.quantity, row.unit].filter((part) => part != null && part !== "").join(" ") || "—"}</dd></div>
           </dl>
           {row.justification && <p className="purchase-request-justification">{row.justification}</p>}
           {row.attachments?.length ? (

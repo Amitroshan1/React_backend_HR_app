@@ -1438,10 +1438,19 @@ export const updateInventoryItemAPI = async (itemId, payload = {}) =>
     body: payload,
   });
 
-/** Move available qty to Repair / Not Working / Dead Assets (accessories & consumables). */
+/** Move qty stock and write the matching activity-log action. */
 export const updateInventoryQuantityStatusAPI = async (
   itemId,
-  { action, quantity = 1, remark = null, notes = null, reason = null } = {},
+  {
+    action,
+    quantity = 1,
+    remark = null,
+    notes = null,
+    reason = null,
+    reasonCode = null,
+    conditionGrade = null,
+    deletedBy = null,
+  } = {},
 ) =>
   _itFetch(`/inventory/items/${itemId}/quantity-status`, {
     method: "POST",
@@ -1451,6 +1460,9 @@ export const updateInventoryQuantityStatusAPI = async (
       remark: remark || notes || reason || null,
       notes: notes || remark || null,
       reason: reason || remark || null,
+      reason_code: reasonCode || null,
+      condition_grade: conditionGrade || null,
+      deleted_by: deletedBy || null,
     },
   });
 

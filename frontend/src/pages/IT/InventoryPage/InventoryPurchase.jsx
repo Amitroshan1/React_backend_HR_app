@@ -37,7 +37,6 @@ const EMPTY = {
   category: 'IT Assets',
   item_name: '',
   quantity: '1',
-  unit: 'pcs',
   estimated_amount: '',
   vendor_hint: '',
   needed_by: '',
@@ -149,10 +148,6 @@ export default function InventoryPurchase({ source = 'inventory' }) {
         <label>
           Quantity
           <input type="number" min="1" value={form.quantity} onChange={(e) => setField('quantity', e.target.value)} />
-        </label>
-        <label>
-          Unit
-          <input value={form.unit} onChange={(e) => setField('unit', e.target.value)} />
         </label>
         <label>
           Estimated amount

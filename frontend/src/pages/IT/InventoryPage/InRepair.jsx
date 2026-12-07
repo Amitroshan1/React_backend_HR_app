@@ -22,7 +22,7 @@ import {
   syncInventoryCount,
   syncITDataFromAPI,
   setUnitStatusAPI,
-  updateInventoryItemAPI
+  updateInventoryQuantityStatusAPI
 } from "../Data";
 import { useTransitionRemark } from "../itam/TransitionRemarkModal";
 import { remarkPayload } from "../itam/transitionUi";
@@ -431,12 +431,10 @@ export default function InRepair({ inventoryCategory = "IT Assets" }) {
         }
       }
       try {
-        await updateInventoryItemAPI(unit.inventoryId, {
-          repair_quantity: Math.max(0, Number(unit.repairQuantity || 0) - qty),
-          available_quantity: Number(unit.availableQuantity || 0) + qty,
-          not_working_quantity: Number(unit.notWorkingQuantity || 0),
-          assigned_quantity: Number(unit.assignedQuantity || 0),
-          total_quantity: Number(unit.totalQuantity || 0),
+        await updateInventoryQuantityStatusAPI(unit.inventoryId, {
+          action: "completeRepair",
+          quantity: qty,
+          conditionGrade: "B",
         });
         await syncITDataFromAPI();
       } catch (err) {
@@ -527,21 +525,13 @@ export default function InRepair({ inventoryCategory = "IT Assets" }) {
         }
       }
       try {
-        await updateInventoryItemAPI(removeTarget.inventoryId, {
-          repair_quantity: Math.max(0, Number(removeTarget.repairQuantity || 0) - qty),
-          total_quantity: Math.max(0, Number(removeTarget.totalQuantity || 0) - qty),
-          available_quantity: Number(removeTarget.availableQuantity || 0),
-          assigned_quantity: Number(removeTarget.assignedQuantity || 0),
-          not_working_quantity: Number(removeTarget.notWorkingQuantity || 0),
-        });
-        await createDeletedLogAPI({
-          delete_code: `del-qty-${Date.now()}-${Math.random().toString(36).slice(2)}`,
-          inventory_item_id: Number(removeTarget.inventoryId) || null,
-          deleted_by_name: deletedBy,
-          asset_name: removeTarget.assetName || removeTarget.brand || "",
-          category: removeTarget.category || "Accessories",
-          serial_number: "",
-          reason: `Dead quantity marked: ${qty}. ${reason || ""}`.trim(),
+        await updateInventoryQuantityStatusAPI(removeTarget.inventoryId, {
+          action: "retireRepair",
+          quantity: qty,
+          remark: reason || retireFields.remark || "",
+          reasonCode: retireFields.reasonCode || "PERMANENT_DELETE",
+          conditionGrade: retireFields.conditionGrade || "Fail",
+          deletedBy,
         });
         await syncDeletedLogsFromAPI();
         await syncITDataFromAPI();

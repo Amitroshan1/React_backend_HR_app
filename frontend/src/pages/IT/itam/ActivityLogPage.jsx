@@ -1,21 +1,10 @@
 import { useEffect, useMemo, useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { formatDateTimeDDMMYYYY, IST_TIMEZONE } from "../../../utils/dateFormat";
+import { formatDateTimeDDMMYYYY } from "../../../utils/dateFormat";
 import { downloadActivityLogExcelAPI, fetchActivityLogAPI } from "../Data";
 import { ACTION_LABELS, activityActionsForScope } from "./contracts";
 import { INV_CATEGORIES } from "../inventoryCategories";
 import "./ActivityLogPage.css";
-
-function currentMonthValue() {
-  const parts = new Intl.DateTimeFormat("en-GB", {
-    timeZone: IST_TIMEZONE,
-    year: "numeric",
-    month: "2-digit",
-  }).formatToParts(new Date());
-  const year = parts.find(({ type }) => type === "year").value;
-  const month = parts.find(({ type }) => type === "month").value;
-  return `${year}-${month}`;
-}
 
 function monthRange(ym) {
   if (!ym || !/^\d{4}-\d{2}$/.test(ym)) return { from: "", to: "" };
@@ -85,7 +74,7 @@ export default function ActivityLogPage({ defaultScope = "inventory", embedded =
 
   const [scope, setScope] = useState(defaultScope);
   const [month, setMonth] = useState(() =>
-    /^\d{4}-\d{2}$/.test(initialMonth || "") ? initialMonth : currentMonthValue(),
+    /^\d{4}-\d{2}$/.test(initialMonth || "") ? initialMonth : "",
   );
   const [action, setAction] = useState("");
   const [category, setCategory] = useState("");
@@ -179,8 +168,12 @@ export default function ActivityLogPage({ defaultScope = "inventory", embedded =
   const emptyHint = isParcel
     ? "No import/export events in this range."
     : isInventory
-      ? "No inventory movements in this range. Import/export events are listed under Import/Export → Import/Export Log."
-      : "No movements in this range. New inventory and IT actions are logged automatically.";
+      ? (month
+        ? "No inventory movements in this month. Clear the month to see every month."
+        : "No inventory movements match this action. Import/export events are listed under Import/Export → Import/Export Log.")
+      : (month
+        ? "No movements in this month. Clear the month to see every month."
+        : "No movements match this action. New inventory and IT actions are logged automatically.");
 
   return (
     <div className={`alog-page${embedded ? " alog-page--embedded" : ""}`}>
@@ -244,6 +237,7 @@ export default function ActivityLogPage({ defaultScope = "inventory", embedded =
             <input
               type="month"
               value={month}
+              aria-label={month ? "Month" : "All months"}
               onChange={(e) => {
                 setPage(1);
                 setMonth(e.target.value);
