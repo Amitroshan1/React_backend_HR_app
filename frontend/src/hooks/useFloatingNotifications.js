@@ -14,7 +14,6 @@ export function useFloatingNotifications(enabled) {
     useEffect(() => {
         if (!enabled || fetchedRef.current) return;
         const token = getAccessToken();
-        if (!token) return;
         if (sessionStorage.getItem(LOGIN_NOTIF_KEY) === "1") return;
 
         let cancelled = false;
@@ -25,7 +24,8 @@ export function useFloatingNotifications(enabled) {
                 // Trailing slash required: Flask redirects /api/notifications → /api/notifications/
                 // and the redirect to :5000 drops Authorization (401).
                 const res = await fetch("/api/notifications/?limit=15", {
-                    headers: { Authorization: `Bearer ${token}` },
+                    credentials: "include",
+                    headers: token ? { Authorization: `Bearer ${token}` } : {},
                 });
                 if (!res.ok || cancelled) return;
                 const data = await res.json();

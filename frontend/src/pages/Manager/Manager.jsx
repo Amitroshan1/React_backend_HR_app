@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef } from "react";
+import { useState, useEffect, useRef, useCallback } from "react";
 import { useLocation } from "react-router-dom";
 import { CalendarCheck, CalendarDays, ClipboardCheck, FileBadge, GraduationCap, House, Inbox, LogOut, Package, Receipt, TimerReset } from "lucide-react";
 import { LeaveRequests } from "./comps/LeaveRequests/LeaveRequests";
@@ -31,7 +31,7 @@ const APPROVAL_TABS = [
 const TEAM_TABS = [
   { key: "performance", label: "Performance", countKey: "performance", icon: ClipboardCheck },
   { key: "probation", label: "Probation", countKey: "probation", icon: GraduationCap },
-  { key: "attendance-changes", label: "Attendance Changes", icon: TimerReset },
+  { key: "attendance-changes", label: "Attendance Changes", title: "Attendance change approvals", countKey: "attendance_changes", icon: TimerReset, filters: DECISION_FILTERS },
   { key: "attendance", label: "Attendance", title: "Team attendance", icon: CalendarCheck },
 ];
 const MANAGER_TABS = [...APPROVAL_TABS, ...TEAM_TABS].map((tab) => tab.key);
@@ -55,17 +55,19 @@ export const Manager = () => {
   const [performanceCountLoaded, setPerformanceCountLoaded] = useState(false);
   const [probationCountLoaded, setProbationCountLoaded] = useState(false);
   const defaultTabApplied = useRef(false);
+  const countsRequest = useRef(0);
 
-  const reloadCounts = async () => {
+  const reloadCounts = useCallback(async () => {
+    const requestId = ++countsRequest.current;
     try {
       const pending = await fetchPendingCounts();
-      setCounts(pending);
-      setCountsLoaded(true);
+      if (requestId === countsRequest.current) setCounts(pending);
     } catch (error) {
       console.error("Manager counts load error:", error);
-      setCountsLoaded(true);
+    } finally {
+      if (requestId === countsRequest.current) setCountsLoaded(true);
     }
-  };
+  }, []);
 
   useEffect(() => {
     if (location.state?.updatedId && location.state?.newStatus) {
@@ -79,6 +81,19 @@ export const Manager = () => {
   useRefreshOnNavigate(() => {
     reloadCounts();
   }, []);
+
+  useEffect(() => {
+    const refreshVisibleCounts = () => {
+      if (document.visibilityState === "visible") void reloadCounts();
+    };
+    const timer = window.setInterval(refreshVisibleCounts, 30000);
+    document.addEventListener("visibilitychange", refreshVisibleCounts);
+    return () => {
+      countsRequest.current += 1;
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", refreshVisibleCounts);
+    };
+  }, [reloadCounts]);
 
   useRefreshOnNavigate(() => {
     (async () => {
@@ -173,7 +188,7 @@ export const Manager = () => {
     { label: "Reviews and attendance", tabs: TEAM_TABS.filter(({ key }) => key !== "attendance" || showTeamAttendance) },
   ];
   const currentTab = tabGroups.flatMap(({ tabs }) => tabs).find(({ key }) => key === activeTab) || APPROVAL_TABS[0];
-  const approvalCounts = APPROVAL_TABS.map(({ countKey }) => getCount(countKey));
+  const approvalCounts = [...APPROVAL_TABS.map(({ countKey }) => getCount(countKey)), getCount("attendance_changes")];
   const pendingApprovals = approvalCounts.every(Number.isFinite)
     ? approvalCounts.reduce((total, count) => total + count, 0)
     : null;
@@ -225,7 +240,7 @@ export const Manager = () => {
       case "probation":
         return <ManagerProbationReviews />;
       case "attendance-changes":
-        return <AttendanceChanges manager updateSignal={updateSignal} onUpdated={reloadCounts} />;
+        return <AttendanceChanges manager statusFilter={statusFilter} updateSignal={updateSignal} onUpdated={reloadCounts} />;
       case "attendance":
         return <ManagerTeamAttendance scope={managerProfile?.scope} />;
       case "leave":

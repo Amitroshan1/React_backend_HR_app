@@ -228,6 +228,36 @@ export function PunchSessionSummary({ punch }) {
   </>;
 }
 
+function PunchCorrectionSummary({ item }) {
+  const requested = item.proposed_times;
+  const formatTime = (value) => {
+    if (!value) return "Missing";
+    const formatted = formatPunch(value);
+    return value.slice(0, 10) === item.day ? formatted.slice(11) : formatted;
+  };
+  const showSessions = requested.sessions?.length > 1 || item.sessions?.length > 1;
+
+  return (
+    <div className="attendance-change-punch-summary">
+      <p className="attendance-change-meta">
+        <span><strong>Recorded</strong> {formatTime(item.punch_in)} to {formatTime(item.punch_out)}
+          {item.work_hours && <small> ({item.work_hours})</small>}</span>
+        <span><strong>Requested</strong> {formatTime(requested.punch_in)} to {formatTime(requested.punch_out)}
+          {requested.work_hours && <small> ({requested.work_hours})</small>} IST</span>
+      </p>
+      {showSessions && (
+        <details>
+          <summary>Session details</summary>
+          <div className="attendance-change-punch-details">
+            <div><strong>Recorded sessions (IST)</strong><PunchSessionSummary punch={item} /></div>
+            <div><strong>Requested sessions (IST)</strong><PunchSessionSummary punch={requested} /></div>
+          </div>
+        </details>
+      )}
+    </div>
+  );
+}
+
 export function PunchCorrectionForm({ onSubmitted, onClose, workspace = false }) {
   const [day, setDay] = useState("");
   const [preview, setPreview] = useState(null);
@@ -316,7 +346,7 @@ function Decision({ item, decide, busy }) {
   ];
 
   return (
-    <form className="attendance-change-form" onSubmit={(event) => {
+    <form className={`attendance-change-form attendance-change-decision${action === "approve" ? " attendance-change-decision--compact" : ""}`} onSubmit={(event) => {
       event.preventDefault();
       const correctionAmendment = action === "amend" && item.kind === "correction";
       if (busy || (correctionAmendment && sessionProblem(sessions))) return;
@@ -354,7 +384,7 @@ function Decision({ item, decide, busy }) {
   );
 }
 
-export function AttendanceChanges({ manager = false, kind, source, onClose, onUpdated, updateSignal }) {
+export function AttendanceChanges({ manager = false, statusFilter = "Pending", kind, source, onClose, onUpdated, updateSignal }) {
   const [employeeItems, setItems] = useState([]);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
@@ -364,13 +394,14 @@ export function AttendanceChanges({ manager = false, kind, source, onClose, onUp
   const [correcting, setCorrecting] = useState(false);
 
   const page = useManagerPage(updateSignal, async options => {
-    const params = new URLSearchParams();
+    const params = new URLSearchParams({ status: statusFilter });
     addManagerPageParams(params, options);
     const result = await changeRequest(`/manager?${params}`);
     return managerPageResult(result, "requests", options);
   }, manager);
   const items = manager ? page.requests : employeeItems;
   const loading = manager ? page.loading : employeeLoading;
+  const displayError = error || (manager ? page.error : "");
 
   const loadEmployee = useCallback(async () => {
     try {
@@ -431,7 +462,6 @@ export function AttendanceChanges({ manager = false, kind, source, onClose, onUp
 
   return (
     <section className="attendance-change-panel" aria-label="Attendance changes">
-      {manager && <h2>Attendance change approvals</h2>}
       {kind === "correction" && !correcting && (
         <button className="attendance-change-btn attendance-change-btn--primary" type="button" onClick={() => setCorrecting(true)}>
           Request punch correction
@@ -439,31 +469,35 @@ export function AttendanceChanges({ manager = false, kind, source, onClose, onUp
       )}
       {correcting && <PunchCorrectionForm onClose={() => setCorrecting(false)} onSubmitted={submitted} />}
       {notice && <p className="attendance-change-alert attendance-change-alert--ok" role="status">{notice}</p>}
-      {error && (
+      {displayError && (
         <p className="attendance-change-alert attendance-change-alert--error" role="alert">
-          {error}{" "}
+          {displayError}{" "}
           <button className="attendance-change-btn attendance-change-btn--ghost" type="button" onClick={() => load()}>Refresh</button>
         </p>
       )}
       {(source || editing) && <ChangeRequestForm key={(source || editing).id} source={source || editing}
         onClose={() => { setEditing(null); onClose?.(); }} onSubmitted={submitted} />}
-      {loading ? <p className="attendance-change-empty">Loading requests…</p> : !visible.length && !error && !formOpen && (
-        <p className="attendance-change-empty">No requests to review.</p>
+      {loading ? <p className="attendance-change-empty">Loading requests…</p> : !visible.length && !displayError && !formOpen && (
+        <p className="attendance-change-empty">{manager ? "No requests match this filter." : "No requests to review."}</p>
       )}
       {visible.map((item) => (
-        <article className="attendance-change-card" key={item.id}>
+        <article className={`attendance-change-card${manager ? " attendance-change-card--review" : ""}`} key={item.id}>
           <header className="attendance-change-card__head">
             <h3>{manager ? item.employee + " · " : ""}{item.end_day && item.end_day !== item.day ? item.day + " to " + item.end_day : item.day} · {{ wfh: "Convert WFH to leave", leave: "Leave change", correction: "Punch correction" }[item.kind]}</h3>
             <span className={`attendance-change-status attendance-change-status--${statusTone(item.status)}`}>{item.status}</span>
           </header>
-          <p className="attendance-change-meta">{item.leave_type}
-            {item.approver && " · Assigned to " + item.approver}</p>
+          {manager && item.kind === "correction" ? (
+            item.approver && <p className="attendance-change-meta">Assigned to {item.approver}</p>
+          ) : (
+            <p className="attendance-change-meta">{item.leave_type}{item.approver && " · Assigned to " + item.approver}</p>
+          )}
           <p>{item.reason}</p>
           {item.support_query_id && <p className="attendance-change-meta">HR query #{item.support_query_id}{item.support_status && " · " + item.support_status}</p>}
-          {item.proposed_times && <div><strong>Requested sessions (IST)</strong>
+          {manager && item.kind === "correction" && item.proposed_times && <PunchCorrectionSummary item={item} />}
+          {!manager && item.proposed_times && <div><strong>Requested sessions (IST)</strong>
             <PunchSessionSummary punch={item.proposed_times} />
           </div>}
-          {manager && <p className="attendance-change-meta">
+          {manager && (item.kind !== "correction" || !item.proposed_times) && <p className="attendance-change-meta">
             {item.kind !== "correction" && (
               <>Original {item.original.leave_type || "WFH"} ({item.original.status}), {item.original.start_date} to {item.original.end_date}.{" "}</>
             )}

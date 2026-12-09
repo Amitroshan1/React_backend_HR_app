@@ -505,8 +505,10 @@ def _apply_punch_correction(item, employee, *, closed_by="manager"):
 
 
 def _serialize(item, employee, actor, *, managers=None):
-    if managers is None:
-        managers = _assigned_managers(employee) if item.status in OPEN else []
+    if item.status not in OPEN:
+        managers = []
+    elif managers is None:
+        managers = _assigned_managers(employee)
     can_act = any(manager.id == actor.id for manager in managers)
     punch = _punch(employee.id, item.day)
     ticket = db.session.get(Query, item.support_query_id) if item.support_query_id else None
@@ -894,26 +896,51 @@ def withdraw(change_id):
     return jsonify(success=True)
 
 
+def _manager_change_query(actor):
+    return AttendanceChangeRequest.query.filter(
+        AttendanceChangeRequest.admin_id.in_(tenant_admin_ids(tenant_id_for_admin(actor))),
+    )
+
+
+def count_pending_attendance_changes(actor):
+    employee_id = AttendanceChangeRequest.admin_id
+    pending_by_employee = _manager_change_query(actor).filter(
+        AttendanceChangeRequest.status.in_(OPEN),
+    ).with_entities(employee_id, db.func.count()).group_by(employee_id)
+    return sum(
+        count for admin_id, count in pending_by_employee
+        if any(manager.id == actor.id for manager in _assigned_managers(db.session.get(Admin, admin_id)))
+    )
+
+
 @attendance_changes.get("/manager")
 @jwt_required()
 def manager_queue():
     actor = _actor()
-    query = AttendanceChangeRequest.query.filter(
-        AttendanceChangeRequest.admin_id.in_(tenant_admin_ids(tenant_id_for_admin(actor))),
-        AttendanceChangeRequest.status.in_(OPEN),
-    )
-    views = {}
+    status = request.args.get("status", "pending").strip().lower()
+    query = _manager_change_query(actor)
+    if status == "pending":
+        query = query.filter(AttendanceChangeRequest.status.in_(OPEN))
+    else:
+        query = _status_filter(query, status)
+    assignments = {}
+
+    def employee_and_managers(admin_id):
+        if admin_id not in assignments:
+            employee = db.session.get(Admin, admin_id)
+            assignments[admin_id] = (employee, _assigned_managers(employee))
+        return assignments[admin_id]
 
     def visible(item):
-        employee = db.session.get(Admin, item.admin_id)
-        managers = _assigned_managers(employee)
-        if not any(manager.id == actor.id for manager in managers):
-            return False
-        views[item.id] = _serialize(item, employee, actor, managers=managers)
-        return True
+        _, managers = employee_and_managers(item.admin_id)
+        return any(manager.id == actor.id for manager in managers)
 
     rows, page = manager_page(query, AttendanceChangeRequest.id, visible)
-    return jsonify(success=True, requests=[views[row.id] for row in rows], **page)
+    requests = []
+    for row in rows:
+        employee, managers = employee_and_managers(row.admin_id)
+        requests.append(_serialize(row, employee, actor, managers=managers))
+    return jsonify(success=True, requests=requests, **page)
 
 
 @attendance_changes.post("/manager/<int:change_id>")

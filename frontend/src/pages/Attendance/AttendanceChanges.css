@@ -251,6 +251,68 @@
   content: none;
 }
 
+.attendance-change-card--review {
+  gap: 8px;
+  padding: 14px 16px;
+  overflow-wrap: anywhere;
+}
+
+.attendance-change-card--review .attendance-change-meta {
+  color: #4b5563;
+}
+
+.attendance-change-punch-summary > p {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 3px 16px;
+}
+
+.attendance-change-punch-summary small {
+  font-size: inherit;
+}
+
+.attendance-change-punch-summary details {
+  margin-top: 4px;
+  font-size: 0.875rem;
+}
+
+.attendance-change-punch-summary summary {
+  width: fit-content;
+  color: #4338ca;
+  cursor: pointer;
+}
+
+.attendance-change-punch-details {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 20px;
+  margin-top: 6px;
+}
+
+.attendance-change-punch-details ol {
+  margin: 2px 0;
+  padding-inline-start: 1.3em;
+}
+
+.attendance-change-card .attendance-change-decision {
+  gap: 8px 12px;
+  align-items: end;
+  overflow: visible;
+}
+
+.attendance-change-decision > .attendance-change-btn {
+  justify-self: start;
+}
+
+.attendance-change-panel .attendance-change-decision--compact {
+  grid-template-columns: minmax(0, 17rem) max-content;
+}
+
+.attendance-change-decision .acr-session-editor {
+  grid-column: 1 / -1;
+  min-width: 0;
+}
+
 @media (max-width: 720px) {
   .attendance-change-panel .attendance-change-form,
   .attendance-change-modal .attendance-change-form {
@@ -259,5 +321,11 @@
 
   .attendance-change-card__head {
     flex-direction: column;
+  }
+}
+
+@media (max-width: 480px) {
+  .attendance-change-panel .attendance-change-decision--compact {
+    grid-template-columns: minmax(0, 1fr);
   }
 }

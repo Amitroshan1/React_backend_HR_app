@@ -16,9 +16,11 @@ from website.models.query import Query
 @pytest.fixture
 def case(app):
     from website.auth import auth
+    from website.notifications import notifications
 
     app.register_blueprint(attendance_changes, url_prefix="/changes")
     app.register_blueprint(auth, url_prefix="/api/auth")
+    app.register_blueprint(notifications, url_prefix="/api/notifications")
     today = date.today()
     monday = today + timedelta(days=(-today.weekday()) % 7)
     first, day, last = monday, monday + timedelta(days=1), monday + timedelta(days=2)
@@ -409,6 +411,11 @@ def test_change_notifies_all_managers_and_first_approval_is_final(case, monkeypa
         queued, = client.get("/changes/manager", headers=headers(manager)).json["requests"]
         assert queued["id"] == item["id"]
         assert queued["can_act"] and queued["can_amend"]
+        counts = client.get("/api/manager/pending-counts", headers=headers(manager)).json["counts"]
+        assert counts["attendance_changes"] == 1
+        alert, = client.get("/api/notifications/?type=attendance_change", headers=headers(manager)).json["notifications"]
+        assert alert["entity_id"] == item["id"]
+        assert not alert["is_read"]
 
     approved = decide(client, item, actor=reviewer)
     assert approved.status_code == 200, approved.json
@@ -420,7 +427,49 @@ def test_change_notifies_all_managers_and_first_approval_is_final(case, monkeypa
     for manager in (1, 5, 6):
         assert client.get("/changes/manager", headers=headers(manager)).json["requests"] == []
         assert decide(client, item, actor=manager).status_code == 409
+        counts = client.get("/api/manager/pending-counts", headers=headers(manager)).json["counts"]
+        assert counts["attendance_changes"] == 0
     assert len(sent) == 2
+
+
+def test_manager_status_filters_paginate_and_keep_history_read_only(case):
+    client, _, _ = case
+    today = date.today()
+
+    def correction(days_ago):
+        day = (today - timedelta(days=days_ago)).isoformat()
+        response = client.post("/changes/mine/punch-correction", headers=headers(2), json={
+            "day": day, "punch_in": f"{day}T09:00", "punch_out": f"{day}T17:00",
+            "reason": "The original punches are missing for this date.",
+        })
+        assert response.status_code == 201, response.json
+        return response.json["request"]
+
+    approved = correction(9)
+    rejected = correction(8)
+    pending = [correction(offset) for offset in range(7, 2, -1)]
+    assert decide(client, approved).json["request"]["status"] == "Approved"
+    assert decide(client, rejected, action="reject", note="The recorded day needs clarification.").json["request"]["status"] == "Rejected"
+
+    def queue(status, **params):
+        response = client.get("/changes/manager", headers=headers(1), query_string={"status": status, **params})
+        assert response.status_code == 200, response.json
+        return response.json
+
+    page = queue("All", limit=4)
+    assert [item["id"] for item in page["requests"]] == [item["id"] for item in reversed(pending[1:])]
+    remaining = queue("All", limit=5, before=page["next_cursor"])
+    assert [item["id"] for item in remaining["requests"]] == [pending[0]["id"], rejected["id"], approved["id"]]
+    assert remaining["next_cursor"] is None
+    assert all(item["can_act"] for item in queue("Pending")["requests"])
+    for status, record in (("Approved", approved), ("Rejected", rejected)):
+        item, = queue(status)["requests"]
+        assert item["id"] == record["id"]
+        assert not item["can_act"] and not item["can_amend"]
+    other_headers = headers(3, 2)
+    assert client.get("/changes/manager?status=All", headers=other_headers).json["requests"] == []
+    assert client.get("/api/manager/pending-counts", headers=other_headers).json["counts"]["attendance_changes"] == 0
+    assert client.get("/api/notifications/?type=attendance_change", headers=other_headers).json["notifications"] == []
 
 
 def test_legacy_l1_approved_request_can_be_finalized_with_only_l3_assigned(case):

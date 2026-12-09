@@ -986,7 +986,9 @@ def act_on_resignation_request(resignation_id):
 @manager.route("/pending-counts", methods=["GET"])
 @jwt_required()
 def pending_request_counts():
-    """Lightweight badge counts — avoids loading 5 full request lists."""
+    """Count actionable requests without loading the full request lists."""
+    from .attendance_changes import count_pending_attendance_changes
+
     admin, err = _ensure_manager_user()
     if err:
         return err
@@ -1065,6 +1067,7 @@ def pending_request_counts():
             "resignation": resignation_count,
             "noc": noc_count,
             "purchase": purchase_count,
+            "attendance_changes": count_pending_attendance_changes(admin),
         },
     }), 200
 

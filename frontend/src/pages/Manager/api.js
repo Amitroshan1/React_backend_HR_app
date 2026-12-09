@@ -203,6 +203,7 @@ export async function fetchPendingCounts() {
     resignation: Number(result.counts.resignation || 0),
     noc: Number(result.counts.noc || 0),
     purchase: Number(result.counts.purchase || 0),
+    attendance_changes: Number(result.counts.attendance_changes || 0),
   };
 }
 
