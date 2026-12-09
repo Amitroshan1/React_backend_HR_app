@@ -65,26 +65,32 @@ export const UserProvider = ({ children }) => {
 
         const run = (async () => {
             try {
-                const response = await fetchWithTimeout(`${API_BASE_URL}/employee/homepage`, {
+                const fetchHomepage = (accessToken) => fetchWithTimeout(`${API_BASE_URL}/employee/homepage`, {
                     method: 'GET',
                     credentials: 'include',
-                    headers: token
-                      ? { Authorization: `Bearer ${token}` }
+                    headers: accessToken
+                      ? { Authorization: `Bearer ${accessToken}` }
                       : {},
                 }, 12000);
-                let body = {};
-                try {
-                    body = await response.json();
-                } catch {
-                    body = {};
-                }
-                if (response.status === 401) {
-                    setProfileStatus(classifyHomepageFailure(401, body));
-                    if (shouldEndSessionFor401(body)) {
-                        const reason = await noteSessionEnded(response);
-                        endSession(reason === TENANT_SUSPENDED_CODE ? TENANT_SUSPENDED_CODE : reason);
+                let response = await fetchHomepage(token);
+                let body = await response.json().catch(() => ({}));
+                if (response.status === 401 && !shouldEndSessionFor401(body)) {
+                    // The homepage is authenticated. Confirm missing credentials with the
+                    // session endpoint before treating its 401 as a signed-out session.
+                    const refreshed = await refreshAccessSession();
+                    if (refreshed.endSession || ["auth_required", "invalid_session"].includes(refreshed.data?.code)) {
+                        endSession(refreshed.code === TENANT_SUSPENDED_CODE ? TENANT_SUSPENDED_CODE : "1");
+                        return;
                     }
-                    throw new Error("Unauthorized (token invalid or expired).");
+                    if (refreshed.ok) {
+                        response = await fetchHomepage(getAccessToken());
+                        body = await response.json().catch(() => ({}));
+                    }
+                }
+                if (response.status === 401 && shouldEndSessionFor401(body)) {
+                    const reason = await noteSessionEnded(response);
+                    endSession(reason);
+                    return;
                 }
                 if (!response.ok || !body.success) {
                     setShellStatus(lastFetchedAtRef.current > 0 ? "stale" : "unavailable");

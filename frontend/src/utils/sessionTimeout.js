@@ -77,7 +77,8 @@ export function isSessionEndingUnauthorized(body) {
 /** Server said the login is over. Ignore client JWT clock and generic invalid_session. */
 export function shouldEndSessionFor401(body) {
   const code = String(body?.code || "");
-  return code === TENANT_SUSPENDED_CODE || code === SESSION_EXPIRED_CODE;
+  return code === TENANT_SUSPENDED_CODE || code === SESSION_EXPIRED_CODE
+    || body?.error_code === "SESSION_EXPIRED";
 }
 
 let sessionEnding = false;
@@ -121,7 +122,7 @@ export function endSession(reason = "1") {
   void clearAccessCookie();
   const path = window.location.pathname || "/";
   if (path !== "/" && path !== "") {
-    window.location.assign("/");
+    window.location.replace("/");
   } else {
     sessionEnding = false;
   }

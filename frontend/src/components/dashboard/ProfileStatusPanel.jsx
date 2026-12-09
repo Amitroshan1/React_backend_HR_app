@@ -17,9 +17,7 @@ export function classifyHomepageFailure(status, body = {}) {
         };
     }
     const code = body.error_code || (
-        status === 401 ? "SESSION_EXPIRED"
-            : status === 404 ? "USER_NOT_FOUND"
-                : "HOMEPAGE_UNAVAILABLE"
+        status === 404 ? "USER_NOT_FOUND" : "HOMEPAGE_UNAVAILABLE"
     );
     if (code === "SESSION_EXPIRED") {
         return {
