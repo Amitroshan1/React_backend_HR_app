@@ -131,6 +131,4 @@
 
 .acr-session-editor { display: grid; gap: 10px; min-width: 0; }
 .acr-session { display: grid; gap: 8px; margin: 0; min-width: 0; padding: 10px 12px; border: 1px solid #d4e5e7; border-radius: 10px; }
-.acr-session .acr-next-day { display: flex; align-items: center; gap: 8px; }
-.acr-session .acr-next-day input { width: auto; min-height: 0; }
 .acr-session-summary { padding-inline-start: 1.4rem; }

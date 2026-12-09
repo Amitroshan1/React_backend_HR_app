@@ -261,6 +261,50 @@
   color: var(--dash-muted);
 }
 
+.admin-dash__workspace-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 280px), 1fr));
+  gap: 16px;
+  max-width: 1120px;
+}
+
+.admin-dash__workspace-card {
+  min-height: 112px;
+  text-decoration: none;
+}
+
+.admin-dash__workspace-card::before {
+  background: var(--dash-primary);
+}
+
+.admin-dash__workspace-card:hover {
+  color: inherit;
+  border-color: #b7ddd8;
+  text-decoration: none;
+}
+
+.admin-dash__workspace-card:focus-visible {
+  outline: 2px solid var(--dash-primary-dark);
+  outline-offset: 3px;
+}
+
+.admin-dash__workspace-card .admin-dash__shortcut-icon {
+  color: var(--dash-primary-dark);
+  background: var(--dash-primary-light);
+}
+
+.admin-dash__workspace-arrow {
+  flex: none;
+  margin-left: auto;
+  color: var(--dash-primary-dark);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .admin-dash__workspace-card:hover {
+    transform: none;
+  }
+}
+
 .admin-dash__notify {
   position: absolute;
   top: 12px;

@@ -5,32 +5,24 @@ import {
   CalendarDays,
   ChartColumn,
   ChevronDown,
-  CircleDollarSign,
-  Landmark,
   CircleUserRound,
   Handshake,
   ClipboardCheck,
-  ClipboardList,
   FileText,
   Inbox,
   LayoutDashboard,
-  Monitor,
-  Package,
   Settings,
-  UserCheck,
   UserMinus,
   UserPlus,
   Users,
   Wallet,
 } from 'lucide-react';
 import { markAdminDepartmentVisit } from './adminVisit';
+import { getAdminWorkspaces } from './adminWorkspaces';
 import {
   ADMIN_VIEW_PATHS,
-  canAccessAccountPanel,
-  canAccessFinancePanel,
-  canAccessItPanel,
-  canAccessInventoryPanel,
   isAdminViewOnly,
+  isCompanyAdmin,
   isPlatformSuperAdmin,
 } from '../../utils/planFeatures';
 import './AdminSidebar.css';
@@ -41,6 +33,7 @@ const groups = [
     label: 'Overview',
     items: [
       { id: 'dashboard', to: '/admin', label: 'Dashboard', icon: LayoutDashboard, end: true },
+      { id: 'requests', to: '/admin/requests', label: 'Request & Approval', icon: ClipboardCheck },
       { id: 'analytics', to: '/admin/analytics', label: 'Platform Analytics', icon: ChartColumn },
       { id: 'crm', to: '/admin/crm', label: 'Customer Relationship Management', icon: Handshake },
     ],
@@ -58,21 +51,13 @@ const groups = [
   {
     id: 'workspaces',
     label: 'Workspaces',
-    items: [
-      { id: 'hr', to: '/hr', label: 'HR Management', icon: ClipboardList, external: true },
-      { id: 'accounts', to: '/account', label: 'Accounts Management', icon: CircleDollarSign, external: true },
-      { id: 'finance', to: '/finance', label: 'Finance', icon: Landmark, external: true },
-      { id: 'it', to: '/it', label: 'IT Management', icon: Monitor, external: true },
-      { id: 'inventory', to: '/it/inventory', label: 'Inventory Management', icon: Package, external: true },
-      { id: 'manager', to: '/manager', label: 'Manager Panel', icon: UserCheck, external: true },
-    ],
+    items: [],
   },
   {
     id: 'operations',
     label: 'Operations',
     items: [
       { id: 'employees', to: '/employees', label: 'Employees', icon: Users },
-      { id: 'requests', to: '/admin/requests', label: 'Request & Approval', icon: ClipboardCheck },
       { id: 'leaves', to: '/admin/leaves', label: 'All Leaves', icon: CalendarDays },
       { id: 'queries', to: '/admin/queries', label: 'All Queries', icon: Inbox },
       { id: 'claims', to: '/admin/claims', label: 'Claims', icon: Wallet },
@@ -111,11 +96,12 @@ function linkIsActive(item, pathname, isActive) {
   return isActive;
 }
 
-export default function AdminSidebar({ onNavigate, platform = false, user }) {
+export default function AdminSidebar({ onNavigate, user }) {
   const [collapsed, setCollapsed] = useState({});
   const { pathname } = useLocation();
-  const owner = platform || isPlatformSuperAdmin(user);
+  const owner = isPlatformSuperAdmin(user);
   const viewOnly = isAdminViewOnly(user);
+  const adminLabel = owner ? 'Platform Admin' : isCompanyAdmin(user) ? 'Company Admin' : 'Admin';
   const visibleGroups = groups
     .map((group) => {
       if (viewOnly) {
@@ -134,19 +120,9 @@ export default function AdminSidebar({ onNavigate, platform = false, user }) {
         };
       }
       if (group.id === 'workspaces') {
-        return {
-          ...group,
-          items: group.items.filter((item) => {
-            if (item.id === 'accounts') return canAccessAccountPanel(user);
-            if (item.id === 'finance') return canAccessFinancePanel(user);
-            if (item.id === 'it') return canAccessItPanel(user);
-            if (item.id === 'inventory') return canAccessInventoryPanel(user);
-            if (item.id === 'manager') return user?.has_manager_access === true;
-            return true;
-          }),
-        };
+        return { ...group, items: owner ? getAdminWorkspaces(user) : [] };
       }
-      if (group.id === 'account' && isPlatformSuperAdmin(user)) {
+      if (group.id === 'account' && owner) {
         return { ...group, items: [] };
       }
       return group;
@@ -165,7 +141,7 @@ export default function AdminSidebar({ onNavigate, platform = false, user }) {
         </span>
         <div>
           <strong>SaffoPeople</strong>
-          <span>{viewOnly ? 'Admin' : 'Platform Admin'}</span>
+          <span>{adminLabel}</span>
         </div>
       </div>
       <div className="admin-side__scroll">
@@ -193,7 +169,7 @@ export default function AdminSidebar({ onNavigate, platform = false, user }) {
                       `admin-side__link${linkIsActive(item, pathname, isActive) ? ' admin-side__link--active' : ''}`
                     )}
                     onClick={() => {
-                      if (item.external) markAdminDepartmentVisit();
+                      if (item.external || group.id === 'workspaces') markAdminDepartmentVisit();
                       onNavigate?.();
                     }}
                   >

@@ -3,6 +3,7 @@ import { LoadMore } from "../Manager/ManagerLoadMore";
 import { addManagerPageParams, managerPageResult } from "../Manager/api";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
+import { formatDateDDMMYYYY } from "../../utils/dateFormat";
 import { changeRequest, formatPunch, SESSION_API_UPDATE_REQUIRED } from "./attendanceChangeApi";
 import "./AttendanceChanges.css";
 
@@ -151,16 +152,19 @@ export function ChangeRequestDialog({ source, onClose, onSubmitted }) {
 function correctionRows(punch, proposed) {
   const recorded = punch?.sessions || [];
   const rows = proposed?.sessions || (recorded.length ? recorded : [{ id: null, ...punch }]);
-  return rows.map((row, index) => ({
-    ...row,
-    punch_in: index === 0 ? proposed?.punch_in || row.punch_in : row.punch_in,
-    punch_out: index === rows.length - 1 ? proposed?.punch_out || row.punch_out : row.punch_out,
-  }));
+  return rows.map((row, index) => {
+    const punchOut = index === rows.length - 1 ? proposed?.punch_out || row.punch_out : row.punch_out;
+    return {
+      ...row,
+      punch_in: index === 0 ? proposed?.punch_in || row.punch_in : row.punch_in,
+      punch_out: punchOut,
+      punchOutDate: punchOut?.slice(0, 10),
+    };
+  });
 }
 
 const timePart = value => value?.split("T")[1]?.slice(0, 12) || "";
 const epoch = value => Date.parse(value + "+05:30");
-const followingDate = day => new Date(Date.parse(day + "T00:00:00Z") + 86400000).toISOString().slice(0, 10);
 
 function sessionProblem(sessions) {
   for (const [index, row] of sessions.entries()) {
@@ -178,15 +182,15 @@ function sessionProblem(sessions) {
   return "";
 }
 
-function PunchTimes({ sessions, setSessions, day, allowOvernight }) {
+function PunchTimes({ sessions, setSessions, day }) {
   const update = (index, fields) => setSessions(sessions.map((row, i) => i === index ? { ...row, ...fields } : row));
   const duration = (row) => Math.max(0, Math.floor((epoch(row.punch_out) - epoch(row.punch_in)) / 1000)) || 0;
   const hours = seconds => `${Math.floor(seconds / 3600)}h ${String(Math.floor(seconds % 3600 / 60)).padStart(2, "0")}m`;
   return (
     <div className="acr-session-editor">
       {sessions.map((row, index) => {
-        const overnight = row.overnight ?? Boolean(row.punch_out && row.punch_out.slice(0, 10) !== day);
-        const outDate = overnight ? followingDate(day) : day;
+        const outDate = row.punchOutDate || day;
+        const overnight = outDate !== day;
         return (
           <fieldset className="acr-session" key={row.id ?? "missing"}>
             <legend>Session {index + 1}</legend>
@@ -196,21 +200,12 @@ function PunchTimes({ sessions, setSessions, day, allowOvernight }) {
                   min={index ? timePart(sessions[index - 1].punch_out) || undefined : undefined}
                   onChange={event => update(index, { punch_in: event.target.value ? `${day}T${event.target.value}` : "" })} />
               </label>
-              <label>Punch out (IST)
+              <label>Punch out (IST){overnight && ` · ${formatDateDDMMYYYY(outDate)}`}
                 <input type="time" step="any" required value={timePart(row.punch_out)}
                   min={overnight ? undefined : timePart(row.punch_in) || undefined}
                   onChange={event => update(index, { punch_out: event.target.value ? `${outDate}T${event.target.value}` : "" })} />
               </label>
             </div>
-            {allowOvernight && index === sessions.length - 1 && (
-              <label className="acr-next-day">
-                <input type="checkbox" checked={overnight} onChange={event => update(index, {
-                  overnight: event.target.checked,
-                  punch_out: row.punch_out ? `${event.target.checked ? followingDate(day) : day}T${timePart(row.punch_out)}` : "",
-                })} />
-                Punch out the following day
-              </label>
-            )}
             <small>Working time {hours(duration(row))}</small>
           </fieldset>
         );
@@ -294,7 +289,7 @@ export function PunchCorrectionForm({ onSubmitted, onClose, workspace = false })
           </dl>}
       </div>}
       {sessions.length > 0 && <div className="acr-session-fields">
-        <PunchTimes sessions={sessions} setSessions={setSessions} day={day} allowOvernight={Boolean(preview?.punch?.punch_in)} />
+        <PunchTimes sessions={sessions} setSessions={setSessions} day={day} />
       </div>}
       <label className="acr-reason">Reason
         <textarea placeholder="Explain what happened" required minLength={20} maxLength={255} value={reason}
@@ -337,7 +332,7 @@ function Decision({ item, decide, busy }) {
           <option value="reject">Reject</option>
         </select>
       </label>
-      {action === "amend" && item.kind === "correction" && <PunchTimes sessions={sessions} setSessions={setSessions} day={item.day} allowOvernight={Boolean(item.punch_in)} />}
+      {action === "amend" && item.kind === "correction" && <PunchTimes sessions={sessions} setSessions={setSessions} day={item.day} />}
       {action === "amend" && item.kind !== "correction" && <>
         <label>Date
           <input type="date" value={day} min={item.original.start_date} max={item.original.end_date}

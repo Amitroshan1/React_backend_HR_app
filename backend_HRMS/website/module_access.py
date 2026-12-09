@@ -4,6 +4,9 @@ from __future__ import annotations
 from datetime import date, datetime
 
 from flask import has_request_context, jsonify, request
+from sqlalchemy import event, inspect, select
+from sqlalchemy.orm import Session
+from werkzeug.exceptions import Forbidden
 
 from . import db
 from .datetime_utils import IST, isoformat_api, utc_now
@@ -27,9 +30,9 @@ class AccessVersionConflict(ValueError):
 
 
 def is_protected_admin(admin):
-    from .plan_features import is_org_admin
+    from .plan_features import is_native_org_admin, is_platform_operator
 
-    return is_org_admin({"tenant_id": tenant_id_for_admin(admin), "emp_type": admin.emp_type})
+    return is_platform_operator(admin) or is_native_org_admin({"emp_type": admin.emp_type})
 
 
 def _policy(admin):
@@ -59,8 +62,56 @@ def current_overrides():
     return request.environ[cache_key]
 
 
+def has_delegated_company_admin(admin):
+    if admin is None or is_protected_admin(admin):
+        return False
+    row = _policy(admin)
+    return bool(row and _active_mode(row.overrides.get("admin")) == "manage")
+
+
+def has_company_admin_access(admin):
+    return bool(admin and (is_protected_admin(admin) or has_delegated_company_admin(admin)))
+
+
 def override_mode(module):
-    return _active_mode(current_overrides().get(module))
+    overrides = current_overrides()
+    if module != "admin" and _active_mode(overrides.get("admin")) == "manage":
+        return None
+    return _active_mode(overrides.get(module))
+
+
+@event.listens_for(Session, "before_flush")
+def _protect_native_admin_identities(session, _flush_context, _instances):
+    """Keep native roles outside delegated access, including through employee editing."""
+    if not has_request_context():
+        return
+    from flask_jwt_extended import get_jwt, get_jwt_identity
+    from .plan_features import is_native_org_admin, is_platform_super_admin
+
+    try:
+        claims = get_jwt()
+        actor_id = int(get_jwt_identity())
+    except (RuntimeError, TypeError, ValueError):
+        return
+    if is_platform_super_admin(claims):
+        return
+
+    for target in session.new | session.dirty | session.deleted:
+        if not isinstance(target, Admin):
+            continue
+        if target in session.dirty and not session.is_modified(target, include_collections=False):
+            continue
+        previous_roles = inspect(target).attrs.emp_type.history.deleted
+        if not is_protected_admin(target) and not any(
+            is_native_org_admin({"emp_type": role, "tenant_id": tenant_id_for_admin(target)})
+            for role in previous_roles
+        ):
+            continue
+        policy = session.get(EmployeeModuleAccess, (tenant_id_for_admin(target), actor_id))
+        if policy and _active_mode(policy.overrides.get("admin")) == "manage":
+            role = session.connection().scalar(select(Admin.emp_type).where(Admin.id == actor_id))
+            if not is_native_org_admin({"emp_type": role}):
+                raise Forbidden("Native administrator accounts must be managed by a native administrator.")
 
 
 def module_denied(module):
@@ -133,6 +184,7 @@ def describe_access(admin, *, history=False, access_row=None):
     protected = is_protected_admin(admin)
     row = None if protected else (access_row if access_row is not None else _policy(admin))
     overrides = row.overrides if row else {}
+    delegated_admin = _active_mode(overrides.get("admin")) == "manage"
     plan = get_plan(tenant_id=tenant_id)
     modules = {}
     for key, (label, feature) in MODULES.items():
@@ -140,7 +192,7 @@ def describe_access(admin, *, history=False, access_row=None):
         mode = _active_mode(saved) or "default"
         available = feature is None or key == "hr" or has_feature(feature, plan=plan)
         inherited = role_default(admin, key)
-        effective = "unavailable" if not available else mode
+        effective = "unavailable" if not available else ("manage" if delegated_admin else mode)
         if effective == "default":
             effective = "role" if inherited else "blocked"
         modules[key] = {
@@ -158,15 +210,17 @@ def describe_access(admin, *, history=False, access_row=None):
     return result
 
 
-def effective_panels(admin):
-    if is_protected_admin(admin):
-        from .plan_features import is_platform_super_admin
+def session_module_access(admin):
+    from .plan_features import is_platform_operator
 
-        if is_platform_super_admin({"emp_type": admin.emp_type, "tenant_id": tenant_id_for_admin(admin)}):
-            return {module: True for module in MODULES}
+    platform = is_platform_operator(admin)
+    modules = None if platform else describe_access(admin)["modules"]
+    admin_access = modules["admin"]["effective"] if modules else "role"
     return {
-        key: value["effective"] in {"role", "manage", "view"}
-        for key, value in describe_access(admin)["modules"].items()
+        "module_access": {key: platform or modules[key]["effective"] in {"role", "manage", "view"} for key in MODULES},
+        "admin_view_only": admin_access == "view",
+        "company_admin_manage": admin_access == "manage",
+        "is_platform_super_admin": platform,
     }
 
 
@@ -185,6 +239,8 @@ def save_access(actor, target, data):
         raise AccessVersionConflict("The employee is no longer available in this company.")
     if is_protected_admin(target):
         raise ValueError("Company administrator access is managed separately.")
+    if target.id == actor.id and has_delegated_company_admin(actor):
+        raise ValueError("Another company administrator must change your delegated access.")
     row = EmployeeModuleAccess.query.filter_by(tenant_id=tenant_id, admin_id=target.id).populate_existing().with_for_update().first()
     current = dict(row.overrides) if row else {}
     version = row.version if row else 0
@@ -196,8 +252,6 @@ def save_access(actor, target, data):
         if not isinstance(selection, dict) or not isinstance(selection.get("mode"), str) or selection["mode"] not in MODES:
             raise ValueError(f"Choose a valid access setting for {MODULES[module][0]}.")
         mode = selection["mode"]
-        if module == "admin" and mode == "manage":
-            raise ValueError("Choose view access to delegate the Admin panel.")
         expires = selection.get("expires_on") or None
         if expires:
             try:

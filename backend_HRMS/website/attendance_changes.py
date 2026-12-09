@@ -77,8 +77,9 @@ def _snapshot(row):
     return {**result, "start_date": row.start_date.isoformat(), "end_date": row.end_date.isoformat()}
 
 
-def _punch(admin_id, day):
-    return Punch.query.filter_by(admin_id=admin_id, punch_date=day).first()
+def _punch(admin_id, day, *, lock=False):
+    query = Punch.query.filter_by(admin_id=admin_id, punch_date=day)
+    return (query.with_for_update() if lock else query).first()
 
 
 def _notify(admin_id, item, title, body):
@@ -417,7 +418,7 @@ def _correction_sessions(punch, *, lock=False):
     return (query.with_for_update() if lock else query).all()
 
 
-def _validate_session_boundaries(employee_id, day, sessions, start, end):
+def _validate_session_boundaries(sessions, start, end):
     intervals = [(start, end)]
     if len(sessions) > 1:
         first, last = sessions[0], sessions[-1]
@@ -429,22 +430,36 @@ def _validate_session_boundaries(employee_id, day, sessions, start, end):
         ):
             _fail("The new times conflict with other recorded sessions. Ask HR to correct the individual sessions.")
         intervals = [(start, first.clock_out), (last.clock_in, end)]
-    _validate_other_attendance_dates(employee_id, day, intervals)
+    return intervals
 
 
-def _validate_other_attendance_dates(employee_id, day, intervals):
+def _validate_other_attendance_dates(employee_id, day, intervals, recorded_in):
+    other_days = Punch.query.filter(Punch.admin_id == employee_id, Punch.punch_date != day)
     for clock_in, clock_out in intervals:
-        other_days = Punch.query.filter(Punch.admin_id == employee_id, Punch.punch_date != day)
-        overlap = other_days.filter(Punch.sessions.any(
-            (PunchSession.clock_in < clock_out)
-            & (PunchSession.clock_out.is_(None) | (PunchSession.clock_out > clock_in))
-        )).first()
-        legacy_overlap = other_days.filter(
-            ~Punch.sessions.any(), Punch.punch_in < clock_out,
-            Punch.punch_out.is_(None) | (Punch.punch_out > clock_in),
+        session_open = PunchSession.clock_out.is_(None)
+        legacy_open = Punch.punch_out.is_(None)
+        if recorded_in:
+            # A later recorded session supersedes an earlier open record for overlap
+            # checks. Keep checking closed intervals and opens that start later.
+            cutoff = min(recorded_in, clock_in)
+            session_open &= (Punch.punch_date > day) | (PunchSession.clock_in >= cutoff)
+            legacy_open &= (Punch.punch_date > day) | (Punch.punch_in >= cutoff)
+        overlap = other_days.join(Punch.sessions).with_entities(
+            Punch.punch_date, PunchSession.clock_in, PunchSession.clock_out,
+        ).filter(
+            PunchSession.clock_in < clock_out,
+            session_open | (PunchSession.clock_out > clock_in),
         ).first()
-        if overlap or legacy_overlap:
-            _fail("The corrected times overlap a session on another attendance date.")
+        if overlap is None:
+            overlap = other_days.with_entities(Punch.punch_date, Punch.punch_in, Punch.punch_out).filter(
+                ~Punch.sessions.any(), Punch.punch_in < clock_out,
+                legacy_open | (Punch.punch_out > clock_in),
+            ).first()
+        if overlap:
+            conflict_day, conflict_in, conflict_out = overlap
+            out = f"{conflict_out:%d %b %Y %H:%M}" if conflict_out else "missing punch-out"
+            _fail(f"The corrected times overlap the attendance record for {conflict_day:%d %b %Y} "
+                  f"({conflict_in:%d %b %Y %H:%M} to {out}, IST).")
 
 
 def _apply_punch_correction(item, employee, *, closed_by="manager"):
@@ -751,11 +766,13 @@ def _correction_times(data, day, *, infer_overnight=True):
 
 
 def _correction_proposal(data, day, employee_id, punch, sessions):
+    recorded_in = sessions[0].clock_in if sessions else punch.punch_in if punch else None
     if "sessions" not in data:
         proposal = _correction_times(data, day)
-        _validate_session_boundaries(employee_id, day, sessions, *(
+        intervals = _validate_session_boundaries(sessions, *(
             datetime.fromisoformat(proposal[key]) for key in ("punch_in", "punch_out")
         ))
+        _validate_other_attendance_dates(employee_id, day, intervals, recorded_in)
         return proposal
 
     proposed = data["sessions"]
@@ -778,7 +795,7 @@ def _correction_proposal(data, day, employee_id, punch, sessions):
             _fail(f"Session {index + 1} must start after session {index} ends.")
         edits.append({"id": row["id"], **times})
         intervals.append((start, end))
-    _validate_other_attendance_dates(employee_id, day, intervals)
+    _validate_other_attendance_dates(employee_id, day, intervals, recorded_in)
     from .punch_aggregate import seconds_to_hms_str
 
     return {
@@ -795,7 +812,7 @@ def request_punch_correction():
     data = _body()
     day = _day(data)
     reason = _text(data, "reason", 20)
-    punch = _punch(actor.id, day)
+    punch = _punch(actor.id, day, lock=True)
     sessions = _correction_sessions(punch, lock=True)
     proposed = _correction_proposal(data, day, actor.id, punch, sessions)
     original = _punch_snapshot(punch, sessions if "sessions" in proposed else None)
@@ -953,7 +970,7 @@ def _decide(change_id, actor, *, company_role=None, company_action=None):
     correction = item.kind == "correction"
     source = None if correction else _source(item.kind, item.source_id, employee.id, lock=True)
     if correction:
-        punch = _punch(employee.id, item.day)
+        punch = _punch(employee.id, item.day, lock=True)
         sessions = _correction_sessions(punch, lock=True)
         current = _punch_snapshot(punch, sessions if "sessions" in item.original else None)
     else:

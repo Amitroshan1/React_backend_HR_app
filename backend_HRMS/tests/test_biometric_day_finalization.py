@@ -900,6 +900,31 @@ def test_option_a_sync_closes_open_before_8pm(client, stack):
         assert stack.BiometricDayState.query.first().status == "finalized"
 
 
+@pytest.mark.parametrize("reviewer", ["manager", "hr"])
+def test_biometric_sync_preserves_reviewed_punch_out(client, stack, reviewer):
+    with stack.app.app_context():
+        _post(client, _att("2026-08-19 09:00:00"))
+        _post(client, _att("2026-08-19 17:00:00"))
+        stack.finalization.sync_nhq_biometric_last_scan_day(42, DAY)
+        sess = stack.PunchSession.query.one()
+        corrected_out = datetime(2026, 8, 19, 19)
+        sess.clock_out = corrected_out
+        sess.closed_by = reviewer
+        stack.db.session.commit()
+
+        later_scan = datetime(2026, 8, 19, 21, 30)
+        _post(client, _att("2026-08-19 21:30:00"))
+        log = stack.BiometricLog.query.filter_by(punch_time=later_scan).one()
+        assert log.status == "processed"
+        assert log.punch_session_id == sess.id
+        assert sess.clock_out == corrected_out
+        assert stack.finalization.sync_nhq_biometric_last_scan_day(42, DAY)["skipped"] == "reviewed_punch_out"
+        assert stack.finalization.extend_nhq_biometric_day(42, DAY)["skipped"] == "reviewed_punch_out"
+        stack.db.session.refresh(sess)
+        assert sess.clock_out == corrected_out
+        assert sess.closed_by == reviewer
+
+
 def test_option_a_sync_bumps_closed_out_on_later_scan(client, stack):
     with stack.app.app_context():
         _post(client, _att("2026-08-19 09:00:00"))

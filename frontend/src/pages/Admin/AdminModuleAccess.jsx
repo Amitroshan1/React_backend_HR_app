@@ -303,8 +303,11 @@ export default function AdminModuleAccess() {
                           <label>
                             <span>Access setting</span>
                             <select aria-label={`${module.label} access setting`} value={selection.mode} disabled={disabled} onChange={(event) => change(key, { mode: event.target.value, expires_on: null })}>
-                              {Object.entries(MODES).filter(([mode]) => key !== 'admin' || mode !== 'manage').map(([mode, text]) => <option key={mode} value={mode} disabled={!module.available && ['view', 'manage'].includes(mode)}>{text}</option>)}
+                              {Object.entries(MODES).map(([mode, text]) => <option key={mode} value={mode} disabled={!module.available && ['view', 'manage'].includes(mode)}>{text}</option>)}
                             </select>
+                            {key === 'admin' && selection.mode === 'manage' && (
+                              <small>Grants company Admin permissions across the company’s available modules.</small>
+                            )}
                           </label>
                           {selection.mode !== 'default' && (
                             <label>

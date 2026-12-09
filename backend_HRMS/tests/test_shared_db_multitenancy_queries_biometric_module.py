@@ -489,6 +489,10 @@ def test_unassigned_device_can_be_claimed_and_only_platform_can_move_it(app):
         "/api/hr/biometric/devices/2", json={"tenant_id": 1}, headers=_hr(app, 2)
     ).status_code == 403
     assert client.patch(
+        "/api/hr/biometric/devices/1", json={"tenant_id": 2}, headers=_hr(app, 1)
+    ).status_code == 403
+    app.config["PLATFORM_SUPER_ADMIN_IDS"] = "1"
+    assert client.patch(
         "/api/hr/biometric/devices/9", json={"tenant_id": 1}, headers=_hr(app, 1)
     ).status_code == 404
     moved = client.patch(
@@ -496,3 +500,124 @@ def test_unassigned_device_can_be_claimed_and_only_platform_can_move_it(app):
     )
     assert moved.status_code == 200
     assert moved.get_json()["device"]["tenant_id"] == 2
+
+def test_department_inbox_status_and_employee_history_stay_scoped(app, monkeypatch):
+    monkeypatch.setattr("website.query.utc_now", lambda: datetime(2026, 12, 9, 12))
+    client = app.test_client()
+    headers = _hr(app, 1)
+    url = "/api/query/queries"
+    db.session.get(Query, 20).created_at = datetime(2026, 12, 5, 9)
+    db.session.add_all([
+        Query(id=21, admin_id=2, title="Older query", department=HR_TYPE, query_text="Previous month",
+              status="Closed", created_at=datetime(2026, 11, 5, 9)),
+        Query(id=22, admin_id=2, title="Working on it", department=HR_TYPE, query_text="Current month",
+              status="Open", created_at=datetime(2026, 12, 6, 9)),
+        Query(id=23, admin_id=2, title="Resolved query", department=HR_TYPE, query_text="Current month",
+              status="Closed", created_at=datetime(2026, 12, 7, 9)),
+        Query(id=24, admin_id=2, title="IT query", department="IT", query_text="Different department",
+              status="Open", created_at=datetime(2026, 12, 8, 9)),
+    ])
+    db.session.commit()
+
+    def ids(**filters):
+        result = client.get(url, headers=headers, query_string=filters)
+        assert result.status_code == 200, result.json
+        return [row["id"] for row in result.json["queries"]]
+
+    assert ids(month="2026-12", status="open") == [20, 22]
+    assert ids(month="2026-12", status="in_progress") == [22]
+    assert ids(month="2026-12", status="new") == [20]
+    assert ids(month="2026-12", status="closed") == [23]
+    assert ids(month="2026-11", status="open") == []
+    for term in ("Alpha Dev", "ALPHA@X.COM", "e1"):
+        assert ids(month="2026-12", search=term) == [20, 22, 23, 21]
+    assert ids(search="E1", status="closed", circle="NHQ") == [23, 21]
+    assert ids(search="E1", status="new", circle="NHQ") == [20]
+    assert ids(search="E1", circle="different circle") == []
+    assert ids(search="%_") == []
+    assert client.get(url, headers=headers, query_string={"status": "wrong"}).status_code == 400
+    assert client.get(url, headers=headers, query_string={"month": "wrong"}).status_code == 400
+
+
+def test_department_inbox_pages_by_status_and_limits_search_to_three_calendar_months(app, monkeypatch):
+    monkeypatch.setattr("website.query.utc_now", lambda: datetime(2027, 1, 12, 12))
+    db.session.get(Query, 20).created_at = datetime(2026, 10, 31, 18, 29)
+    db.session.get(Query, 40).created_at = datetime(2027, 1, 11, 9)
+    db.session.add_all([
+        Query(id=query_id, admin_id=2, title="New query", department=HR_TYPE,
+              query_text="Needs review", status="New", created_at=datetime(2027, 1, 3, 9))
+        for query_id in range(50, 70)
+    ])
+    db.session.add_all([
+        Query(id=70, admin_id=2, title="Period boundary", department=HR_TYPE,
+              query_text="First minute of November in IST", status="New", created_at=datetime(2026, 10, 31, 18, 30)),
+        Query(id=71, admin_id=2, title="In progress", department=HR_TYPE,
+              query_text="Current month", status="Open", created_at=datetime(2027, 1, 11, 9)),
+        Query(id=72, admin_id=2, title="Closed", department=HR_TYPE,
+              query_text="Current month", status="Closed", created_at=datetime(2027, 1, 11, 10)),
+        Query(id=73, admin_id=2, title="Future date", department=HR_TYPE,
+              query_text="Exclude future rows from search", status="New", created_at=datetime(2027, 1, 13, 9)),
+    ])
+    db.session.commit()
+
+    client = app.test_client()
+    headers = _hr(app, 1)
+    url = "/api/query/queries"
+
+    def get_page(**filters):
+        response = client.get(url, headers=headers, query_string=filters)
+        assert response.status_code == 200, response.json
+        return [row["id"] for row in response.json["queries"]], response.json["pagination"]
+
+    first, meta = get_page(search="E1", month="2026-10")
+    assert first == list(range(69, 49, -1))
+    assert meta == {"page": 1, "per_page": 20, "total": 23, "pages": 2}
+    assert get_page(search="E1", page=2) == ([70, 71, 72], {**meta, "page": 2})
+    assert get_page(search="E1", page=999) == get_page(search="E1", page=2)
+    assert get_page(month="2026-10")[0] == [70, 20]
+    assert get_page(month="2027-01", page=2)[0] == [50, 71, 72]
+    assert get_page(search="E1", status="closed", page=2)[0] == [72]
+    assert get_page(search="E1", status="in_progress", page=2) == (
+        [71], {"page": 1, "per_page": 20, "total": 1, "pages": 1},
+    )
+
+
+def test_department_inbox_and_details_show_who_closed_the_query(app, monkeypatch):
+    monkeypatch.setattr("website.query.notify_query_event", lambda *args, **kwargs: None)
+    client = app.test_client()
+    hr = _hr(app, 1)
+    url = "/api/query/queries"
+    db.session.add_all([
+        Query(id=21, admin_id=2, title="Historical query", department=HR_TYPE,
+              query_text="Has a closure notification", status="Closed"),
+        Query(id=22, admin_id=2, title="Older query", department=HR_TYPE,
+              query_text="No closure record", status="Closed"),
+        Query(id=23, admin_id=2, title="Self-closed query", department=HR_TYPE,
+              query_text="Employee resolved it"),
+        Notification(recipient_admin_id=2, notif_type="query", title="Query Closed: Historical query",
+                     body="Your query has been closed by HR@X.COM.", entity_type="query", entity_id=21),
+    ])
+    db.session.commit()
+
+    close = client.post(f"{url}/20/close", headers=hr)
+    assert close.status_code == 200
+    assert close.json["status"] == "Closed"
+    assert close.json["closed_by_name"] == "One HR"
+
+    employee = _emp(app, 1)
+    repeated_close = client.post(f"{url}/20/close", headers=employee)
+    assert repeated_close.status_code == 200
+    assert repeated_close.json["closed_by_name"] == "One HR"
+    assert client.post(f"{url}/23/close", headers=employee).json["closed_by_name"] == "Alpha Dev"
+
+    rows = client.get(url, headers=hr, query_string={"status": "closed"}).json["queries"]
+    assert {row["id"]: row["closed_by_name"] for row in rows} == {
+        20: "One HR", 21: "One HR", 22: None, 23: "Alpha Dev",
+    }
+    details = client.get(f"{url}/20", headers=hr).json
+    assert details["query"]["closed_by_name"] == "One HR"
+    assert details["query"]["employee_name"] == "Alpha Dev"
+    assert details["query"]["employee_email"] == "alpha@x.com"
+    assert details["query"]["emp_id"] == "E1"
+    assert details["chat_messages"][0]["text"] == "Missing payslip"
+    assert client.get(f"{url}/21", headers=_hr(app, 2)).status_code == 404

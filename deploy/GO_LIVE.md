@@ -62,6 +62,12 @@ gunicorn -c gunicorn.conf.py wsgi:app
 
 Frontend: serve `frontend/dist` with nginx; reverse-proxy `/api` → gunicorn.
 
+### Platform operator access
+
+- Before rolling out the platform access change, confirm the active Tenant 1 operator accounts and set `PLATFORM_SUPER_ADMIN_IDS` to their comma-separated `admins.id` values on every backend worker. Use database account IDs, which differ from employee IDs. An empty list disables platform operator access.
+- Restart the backend with the approved list. Use an existing operator session to verify the Customers and CRM screens, and verify company Admin access with a regular Tenant 1 Admin. Existing sessions use the current backend list on their next request.
+- For a file-backed assignment, edit `backend_HRMS/.env` on every backend host. Workers apply the revised list on the next request, including requests from existing sessions. If your service injects `PLATFORM_SUPER_ADMIN_IDS` as a process environment variable, update that setting and restart its workers. The process environment takes precedence over the file. Registry settings and optional email allow-lists still apply.
+
 ### Frontend release caching
 
 - Serve `index.html` and SPA route responses with `Cache-Control: no-cache`.

@@ -8581,7 +8581,12 @@ def update_employee_api(email_path):
         stage_profile_change,
         update_result_message,
     )
+    from .plan_features import reserved_platform_role_error
 
+    for field in ("emp_type", "circle"):
+        reserved_err = reserved_platform_role_error(get_current_tenant_id(), str(data.get(field) or ""))
+        if reserved_err:
+            return jsonify(success=False, message=reserved_err), 400
     data, pending_changes, pending_error = prepare_profile_change(admin, data)
     if pending_error:
         return jsonify({"success": False, "message": pending_error}), 400

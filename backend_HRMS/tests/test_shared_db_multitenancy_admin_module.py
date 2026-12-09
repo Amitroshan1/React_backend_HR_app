@@ -38,6 +38,7 @@ def app():
         SQLALCHEMY_TRACK_MODIFICATIONS=False,
         JWT_SECRET_KEY="test-tenancy-admin-module-secret-32",
         SHOW_DEPLOYMENT_GUIDE=True,
+        PLATFORM_SUPER_ADMIN_IDS="1",
         TESTING=True,
     )
     db.init_app(app)
@@ -54,7 +55,7 @@ def app():
         db.session.add_all([
             Admin(id=1, tenant_id=1, email="admin@one.com", emp_id="ADM0001", first_name="One Admin", emp_type="Admin", **common),
             Admin(id=2, tenant_id=1, email="dup@x.com", emp_id="E1", first_name="Alpha Dev", emp_type="Engineering", **common),
-            Admin(id=3, tenant_id=2, email="admin@two.com", emp_id="ADM0001", first_name="Two Admin", emp_type="Super Admin", **common),
+            Admin(id=3, tenant_id=2, email="admin@two.com", emp_id="ADM0001", first_name="Two Admin", emp_type="Admin", **common),
             Admin(id=4, tenant_id=2, email="dup@x.com", emp_id="E1", first_name="Beta Dev", emp_type="Engineering", **common),
         ])
         db.session.flush()

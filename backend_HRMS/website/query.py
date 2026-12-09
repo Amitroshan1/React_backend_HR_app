@@ -10,6 +10,7 @@
 from flask import Blueprint, request, jsonify, send_from_directory, current_app
 from flask_jwt_extended import jwt_required, get_jwt
 from functools import wraps
+from datetime import datetime, timezone
 from sqlalchemy import case, extract, func, or_
 from sqlalchemy.orm import joinedload, noload, selectinload
 from . import db
@@ -30,7 +31,7 @@ from .models.emp_detail_models import Employee
 from .models.manager_model import ManagerContact
 from .manager_utils import get_manager_detail
 from werkzeug.utils import secure_filename
-from .datetime_utils import isoformat_api, utc_now
+from .datetime_utils import IST, ensure_utc, isoformat_api, utc_now
 import json
 import os
 import time
@@ -280,9 +281,9 @@ def _can_access_inbox_department(admin, inbox_department, *, write=False):
 
 
 def can_review_all_company_queries(admin):
-    from .module_access import is_protected_admin
+    from .module_access import has_company_admin_access
 
-    return bool(admin and is_protected_admin(admin))
+    return has_company_admin_access(admin)
 
 
 def query_visibility_filter(admin, *, admin_oversight=False):
@@ -581,7 +582,51 @@ def my_queries():
 
 
 
-def _serialize_department_inbox_query(q, unread_map):
+_QUERY_CLOSED_NOTICE_PREFIX = "Your query has been closed by "
+
+
+def _query_closer_name(admin):
+    profile = admin.employee_details
+    return (
+        ((profile.name or "").strip() if profile else "")
+        or (admin.first_name or "").strip()
+        or (admin.user_name or "").strip()
+        or (admin.email or "").strip()
+        or None
+    )
+
+
+def _legacy_query_closers(queries, tenant_id):
+    owners = {
+        row.id: row.admin_id for row in queries
+        if (row.status or "").strip().lower() == "closed" and not row.closed_by_name
+    }
+    if not owners:
+        return {}
+
+    notices = Notification.query.filter(
+        Notification.notif_type == "query",
+        Notification.entity_type == "query",
+        Notification.entity_id.in_(owners),
+        Notification.title.startswith("Query Closed: "),
+        Notification.body.startswith(_QUERY_CLOSED_NOTICE_PREFIX),
+    ).order_by(Notification.id).all()
+    emails = {}
+    for notice in notices:
+        if notice.recipient_admin_id == owners[notice.entity_id]:
+            email = notice.body.removeprefix(_QUERY_CLOSED_NOTICE_PREFIX).removesuffix(".")
+            emails.setdefault(notice.entity_id, email.strip().lower())
+    if not emails:
+        return {}
+
+    people = tenant_admin_query(tenant_id).options(joinedload(Admin.employee_details)).filter(
+        func.lower(func.trim(Admin.email)).in_(set(emails.values()))
+    )
+    names = {person.email.strip().lower(): _query_closer_name(person) for person in people}
+    return {query_id: names.get(email) for query_id, email in emails.items()}
+
+
+def _serialize_department_inbox_query(q, unread_map, legacy_closers):
     adm = q.admin
     eff_created = _query_list_effective_created_at(q)
     unread = unread_map.get(q.id, 0)
@@ -601,19 +646,27 @@ def _serialize_department_inbox_query(q, unread_map):
         "employee_email": employee_email,
         "emp_id": (adm.emp_id if adm else None) or "",
         "status": q.status,
+        "closed_by_name": q.closed_by_name or legacy_closers.get(q.id),
         "created_at": isoformat_api(eff_created),
         "unread_reply_count": unread,
         "has_unread_reply": unread > 0,
     }
 
 
-def _load_department_inbox_queries(admin, department):
-    """Queries for one department inbox, with canonical post-filter."""
+_DEPARTMENT_INBOX_PAGE_SIZE = 20
+
+
+def _load_department_inbox_queries(admin, department, *, paginate):
+    """Load an authorized department's matching queries in display order."""
     _repair_query_created_at_from_history()
 
-    q = _tenant_queries(tenant_id_for_admin(admin)).options(
-        joinedload(Query.admin), noload(Query.replies)
-    ).filter(_query_department_sql_filter(department))
+    labels = [
+        label for label in _inbox_department_labels(department)
+        if _query_belongs_to_inbox(label, department)
+    ]
+    q = _tenant_queries(tenant_id_for_admin(admin)).filter(
+        func.lower(func.trim(func.coalesce(Query.department, ""))).in_(labels)
+    )
 
     reply_created_at_subquery = (
         db.session.query(func.min(QueryReply.created_at))
@@ -623,7 +676,39 @@ def _load_department_inbox_queries(admin, department):
     )
     effective_created_at = func.coalesce(Query.created_at, reply_created_at_subquery)
 
-    month_str = (request.args.get("month") or "").strip()
+    search = (request.args.get("search") or "").strip().lower()
+    status = (request.args.get("status") or "all").strip().lower()
+    if len(search) > 150:
+        return None, (jsonify(success=False, message="Employee search must be 150 characters or fewer."), 400)
+    if status not in {"all", "new", "open", "in_progress", "closed"}:
+        return None, (jsonify(success=False, message="Status must be All, New, In Progress, or Closed."), 400)
+
+    normalized_status = func.lower(func.trim(func.coalesce(Query.status, "")))
+    closed = normalized_status == "closed"
+    if status == "new":
+        # The inbox labels Open as In Progress and defaults legacy statuses to New.
+        q = q.filter(normalized_status.notin_(("open", "closed")))
+    elif status == "closed":
+        q = q.filter(closed)
+    elif status == "in_progress":
+        q = q.filter(normalized_status == "open")
+    elif status == "open":
+        q = q.filter(~closed)
+
+    if search:
+        now = utc_now()
+        local_now = ensure_utc(now).astimezone(IST)
+        month_index = local_now.year * 12 + (local_now.month - 1)
+        year, month_index = divmod(month_index - 2, 12)
+        start = datetime(year, month_index + 1, 1, tzinfo=IST)
+        start_utc = start.astimezone(timezone.utc).replace(tzinfo=None)
+        q = q.filter(effective_created_at >= start_utc, effective_created_at <= now)
+        q = q.filter(Query.admin.has(or_(*(
+            func.lower(func.coalesce(field, "")).contains(search, autoescape=True)
+            for field in (Admin.first_name, Admin.email, Admin.emp_id)
+        ))))
+
+    month_str = "" if search else (request.args.get("month") or "").strip()
     if month_str:
         try:
             year_m, month_m = map(int, month_str.split("-"))
@@ -648,32 +733,42 @@ def _load_department_inbox_queries(admin, department):
             )
         )
 
-    is_closed = case(
-        (func.lower(func.coalesce(Query.status, "")) == "closed", 1),
-        else_=0,
+    pagination = None
+    if paginate:
+        per_page = _DEPARTMENT_INBOX_PAGE_SIZE
+        total = q.count()
+        pages = max(1, (total + per_page - 1) // per_page)
+        requested_page = request.args.get("page", default=1, type=int)
+        page = min(max(1, requested_page), pages)
+        pagination = {"page": page, "per_page": per_page, "total": total, "pages": pages}
+
+    status_order = (
+        case((closed, 2), (normalized_status == "open", 1), else_=0)
+        if paginate else case((closed, 1), else_=0)
     )
-    queries = q.order_by(
-        is_closed.asc(),
+    q = q.options(joinedload(Query.admin), noload(Query.replies)).order_by(
+        status_order.asc(),
         effective_created_at.desc(),
         Query.id.desc(),
-    ).all()
-    queries = [
-        row for row in queries
-        if _query_belongs_to_inbox(row.department, department)
-    ]
+    )
+    if pagination:
+        q = q.offset((page - 1) * per_page).limit(per_page)
+    queries = q.all()
+    return (queries, pagination), None
+
+
+def _department_inbox_response(admin, department, *, paginate=True):
+    loaded, error = _load_department_inbox_queries(admin, department, paginate=paginate)
+    if error:
+        return error
+    queries, pagination = loaded
     unread_map = _unread_counts_by_query_id(admin.id, [row.id for row in queries])
-    return queries, unread_map
-
-
-def _department_inbox_response(admin, department):
-    loaded = _load_department_inbox_queries(admin, department)
-    if isinstance(loaded[1], tuple):
-        return loaded[1]
-    queries, unread_map = loaded
+    legacy_closers = _legacy_query_closers(queries, tenant_id_for_admin(admin))
     return jsonify({
         "success": True,
         "inbox": _canonical_inbox_department(department) or department,
-        "queries": [_serialize_department_inbox_query(q, unread_map) for q in queries],
+        "queries": [_serialize_department_inbox_query(q, unread_map, legacy_closers) for q in queries],
+        **({"pagination": pagination} if pagination else {}),
     }), 200
 
 
@@ -719,7 +814,7 @@ def it_department_queries():
         if not _can_access_inbox_department(admin, department):
             return jsonify({"success": False, "message": "Unauthorized"}), 403
 
-        return _department_inbox_response(admin, department)
+        return _department_inbox_response(admin, department, paginate=False)
     except Exception:
         db.session.rollback()
         current_app.logger.exception("it_department_queries failed")
@@ -778,6 +873,9 @@ def query_details(query_id):
         or (query_admin.email if query_admin else None)
         or "Employee"
     )
+    closed_by_name = query_obj.closed_by_name or _legacy_query_closers(
+        [query_obj], tenant_id_for_admin(admin)
+    ).get(query_id)
 
     chat_messages = [
         {
@@ -807,6 +905,10 @@ def query_details(query_id):
             "title": query_obj.title,
             "department": query_obj.department,
             "status": query_obj.status,
+            "closed_by_name": closed_by_name,
+            "employee_name": query_author,
+            "employee_email": query_admin.email if query_admin else None,
+            "emp_id": query_admin.emp_id if query_admin else None,
             "created_at": isoformat_api(query_obj.created_at),
             "attachments": attachments
         },
@@ -888,7 +990,9 @@ def reply_query(query_id):
     )
 
     if query_obj.status == "New":
-        query_obj.status = "Open"
+        _tenant_queries(tenant_id_for_admin(admin)).filter(
+            Query.id == query_id, Query.status == "New",
+        ).update({Query.status: "Open"}, synchronize_session=False)
 
     db.session.add(reply)
 
@@ -934,15 +1038,24 @@ def close_query_api(query_id):
 
     if not _can_access_query(closed_by_admin, query_obj, write=True):
         return jsonify(success=False, message="Unauthorized"), 403
-    if query_obj.status == "Closed":
-        return jsonify(success=True, message="Query already closed"), 200
-
-    query_obj.status = "Closed"
+    tenant_id = tenant_id_for_admin(closed_by_admin)
+    closed_by_name = _query_closer_name(closed_by_admin)
+    updated = _tenant_queries(tenant_id).filter(
+        Query.id == query_id,
+        func.lower(func.trim(func.coalesce(Query.status, ""))) != "closed",
+    ).update({
+        Query.status: "Closed",
+        Query.closed_by_name: closed_by_name,
+    }, synchronize_session=False)
+    if not updated:
+        db.session.refresh(query_obj, with_for_update=True)
+        closed_by_name = query_obj.closed_by_name or _legacy_query_closers([query_obj], tenant_id).get(query_id)
+        return jsonify(success=True, message="Query already closed", status="Closed", closed_by_name=closed_by_name), 200
 
     _create_query_notification_to_owner(
         query_obj=query_obj,
         title=f"Query Closed: {query_obj.title}",
-        body=f"Your query has been closed by {closed_by_admin.email}.",
+        body=f"{_QUERY_CLOSED_NOTICE_PREFIX}{closed_by_admin.email}.",
         actor_admin_id=closed_by_admin.id,
     )
 
@@ -951,7 +1064,9 @@ def close_query_api(query_id):
     notify_query_event(query_obj, action="closed")
     return jsonify({
         "success": True,
-        "message": "Query closed and notification sent"
+        "message": "Query closed and notification sent",
+        "status": "Closed",
+        "closed_by_name": closed_by_name,
     }), 200
 
 

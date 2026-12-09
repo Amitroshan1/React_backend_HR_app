@@ -172,14 +172,12 @@ def _can_access_row(scope, approver, row, *, listing=False):
     if scope == "it":
         if dk != "IT":
             return False
-        from .plan_features import is_it_department, is_org_admin
+        from .module_access import has_company_admin_access
+        from .plan_features import is_it_department
 
         if is_it_department(" ".join((approver.emp_type or "").split())):
             return True
-        return listing and is_org_admin({
-            "emp_type": approver.emp_type,
-            "tenant_id": tenant_id_for_admin(approver),
-        })
+        return listing and has_company_admin_access(approver)
     if scope == "inventory":
         if dk != "INVENTORY":
             return False

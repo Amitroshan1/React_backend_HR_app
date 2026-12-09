@@ -42,6 +42,7 @@ def app():
         SQLALCHEMY_TRACK_MODIFICATIONS=False,
         JWT_SECRET_KEY="platform-super-admin-secret-key-32b!!",
         SHOW_DEPLOYMENT_GUIDE=True,
+        PLATFORM_SUPER_ADMIN_IDS="1",
         TESTING=True,
         ZEPTO_SENDER_EMAIL="noreply@test.com",
     )
@@ -69,6 +70,7 @@ def app():
             id=3, tenant_id=3, email="admin@gamma.com", emp_id="G1", first_name="Gamma Admin",
             emp_type="Admin", circle="NHQ", is_active=True, is_exited=False, doj=date(2024, 1, 1),
         ))
+        db.session.add(Admin(id=4, tenant_id=1, email="admin@one.com", emp_id="A1", emp_type="Admin"))
         db.session.commit()
         yield app
         db.session.remove()
@@ -85,16 +87,17 @@ def _headers(app, identity, email, emp_type, tenant_id):
 
 
 def test_helpers_lock_super_admin_to_tenant_one():
-    assert is_platform_super_admin({"emp_type": "Super Admin", "tenant_id": 1})
+    assert not is_platform_super_admin({"emp_type": "Super Admin", "tenant_id": 1})
     assert not is_platform_super_admin({"emp_type": "Super Admin", "tenant_id": 2})
-    assert is_platform_super_admin({"emp_type": "Admin", "tenant_id": 1})
+    assert not is_platform_super_admin({"emp_type": "Admin", "tenant_id": 1})
     assert not is_platform_super_admin({"emp_type": "Admin", "tenant_id": 2})
     assert not is_platform_super_admin({"emp_type": "HR Admin", "tenant_id": 1})
     assert not is_platform_super_admin({"emp_type": "Admin"})
     assert is_org_admin({"emp_type": "Admin", "tenant_id": 2})
     assert not is_org_admin({"emp_type": "Super Admin", "tenant_id": 2})
     assert reserved_platform_role_error(2, "SuperAdmin")
-    assert reserved_platform_role_error(1, "Super Admin") is None
+    assert reserved_platform_role_error(1, "Super Admin")
+    assert reserved_platform_role_error(2, "Platform Super Admin")
 
 
 def test_basic_plan_admin_has_no_accounts_or_it(app):
@@ -143,6 +146,9 @@ def test_company_cannot_open_customers_or_crm(app):
 @pytest.mark.parametrize("admin_id, emp_type, platform", [
     (1, "Super Admin", True),
     (1, "Admin", True),
+    (1, "Engineering", True),
+    (4, "Admin", False),
+    (4, "Super Admin", False),
     (2, "Admin", False),
 ])
 def test_login_uses_tenant_to_grant_platform_access(app, admin_id, emp_type, platform):
@@ -153,13 +159,17 @@ def test_login_uses_tenant_to_grant_platform_access(app, admin_id, emp_type, pla
     db.session.commit()
     payload = _issue_login_token(row)
     assert payload["is_platform_super_admin"] is platform
+    assert payload["user"]["is_platform_super_admin"] is platform
+    assert payload["user"]["id"] == admin_id
     assert payload["user"]["emp_type"] == emp_type
     headers = {"Authorization": f"Bearer {payload['token']}"}
-    response = app.test_client().get("/api/admin/customers", headers=headers)
+    client = app.test_client()
+    response = client.get("/api/admin/customers", headers=headers)
     assert response.status_code == (200 if platform else 403)
+    assert client.get("/api/auth/employee/module-access", headers=headers).json["is_platform_super_admin"] is platform
 
 
-def test_company_super_admin_login_is_remapped_to_admin(app):
+def test_company_super_admin_label_grants_no_admin_access(app):
     from website.auth import _issue_login_token
 
     with app.app_context():
@@ -169,4 +179,100 @@ def test_company_super_admin_login_is_remapped_to_admin(app):
         payload = _issue_login_token(row)
         assert payload["success"] is True
         assert payload["is_platform_super_admin"] is False
-        assert db.session.get(Admin, 2).emp_type == "Admin"
+        assert db.session.get(Admin, 2).emp_type == "Super Admin"
+        headers = {"Authorization": f"Bearer {payload['token']}"}
+        assert app.test_client().get("/api/admin/dashboard", headers=headers).status_code == 403
+
+
+def test_platform_assignment_is_live_and_limited_to_active_tenant_one_accounts(app):
+    client = app.test_client()
+    owner = _headers(app, 1, "owner@one.com", "Super Admin", 1)
+    admin = _headers(app, 4, "admin@one.com", "Admin", 1)
+    assert client.get("/api/admin/customers", headers=owner).status_code == 200
+    assert client.get("/api/admin/dashboard", headers=admin).status_code == 200
+    assert client.get("/api/admin/customers", headers=admin).status_code == 403
+    config = "/api/HumanResource/geo-analytics/config"
+    assert client.get(config, headers=owner).json["can_manage"] is True
+    assert client.get(config, headers=admin).json["can_manage"] is False
+    assert client.put(config, headers=admin, json={}).status_code == 403
+    assert client.get(f"{config}/history", headers=admin).status_code == 403
+
+    app.config["PLATFORM_SUPER_ADMIN_IDS"] = "2"
+    assert client.get("/api/admin/customers", headers=owner).status_code == 403
+    assert client.get("/api/auth/employee/module-access", headers=owner).json["is_platform_super_admin"] is False
+    other_company = _headers(app, 2, "admin@beta.com", "Admin", 2)
+    assert client.get("/api/admin/customers", headers=other_company).status_code == 403
+
+    app.config["PLATFORM_SUPER_ADMIN_IDS"] = "4"
+    db.session.get(Admin, 4).is_active = False
+    db.session.commit()
+    assert client.get("/api/admin/customers", headers=admin).status_code == 403
+
+
+def test_allowlist_file_changes_revoke_and_grant_access_without_relogin(app, tmp_path, monkeypatch):
+    file = tmp_path / '.env'
+    monkeypatch.delenv('PLATFORM_SUPER_ADMIN_IDS', raising=False)
+    app.config.pop('PLATFORM_SUPER_ADMIN_IDS')
+    app.config['PLATFORM_SUPER_ADMIN_ENV_FILE'] = file
+    account = db.session.get(Admin, 1)
+    account.emp_type = 'Human Resource'
+    db.session.add(Admin(id=11, tenant_id=1, email='exited@one.com', emp_type='HR', is_exited=True))
+    db.session.commit()
+
+    client = app.test_client()
+    dashboard = '/api/admin/dashboard'
+    access = '/api/auth/employee/module-access'
+    owner = _headers(app, 1, 'owner@one.com', 'Human Resource', 1)
+    exited = _headers(app, 11, 'exited@one.com', 'HR', 1)
+    other = _headers(app, 2, 'admin@beta.com', 'Admin', 2)
+
+    file.write_text('PLATFORM_SUPER_ADMIN_IDS=1\n', encoding='utf-8')
+    assert client.get(dashboard, headers=owner).status_code == 200
+    assert client.get(access, headers=owner).json['is_platform_super_admin'] is True
+
+    file.write_text('PLATFORM_SUPER_ADMIN_IDS=11,2,99\n', encoding='utf-8')
+    flags = client.get(access, headers=owner).json
+    assert flags['emp_type'] == 'Human Resource'
+    assert flags['is_platform_super_admin'] is False
+    assert flags['module_access']['admin'] is False
+    assert flags['module_access']['hr'] is True
+    assert client.get(dashboard, headers=owner).status_code == 403
+    assert client.get('/api/admin/customers', headers=owner).status_code == 403
+    assert client.get(dashboard, headers=exited).status_code == 403
+    assert client.get('/api/admin/customers', headers=other).status_code == 403
+
+    file.write_text('PLATFORM_SUPER_ADMIN_IDS=1\n', encoding='utf-8')
+    assert client.get(dashboard, headers=owner).status_code == 200
+    monkeypatch.setenv('PLATFORM_SUPER_ADMIN_IDS', '')
+    assert client.get(dashboard, headers=owner).status_code == 403
+    monkeypatch.delenv('PLATFORM_SUPER_ADMIN_IDS')
+    file.unlink()
+    assert client.get(dashboard, headers=owner).status_code == 403
+
+
+def test_old_admin_token_obeys_the_current_role_and_separate_company_grants(app):
+    from website.auth import _issue_login_token
+    from website.models.company_setting import EmployeeModuleAccess
+
+    admin = db.session.get(Admin, 4)
+    old_token = _headers(app, 4, 'admin@one.com', 'Admin', 1)
+    client = app.test_client()
+    dashboard = '/api/admin/dashboard'
+    assert client.get(dashboard, headers=old_token).status_code == 200
+    admin.emp_type = 'Human Resource'
+    db.session.commit()
+    assert client.get(dashboard, headers=old_token).status_code == 403
+    assert _issue_login_token(admin)['user']['module_access']['admin'] is False
+
+    policy = EmployeeModuleAccess(tenant_id=1, admin_id=4, overrides={'admin': {'mode': 'view'}})
+    db.session.add(policy)
+    db.session.commit()
+    assert _issue_login_token(admin)['user']['admin_view_only'] is True
+    assert client.get(dashboard, headers=old_token).status_code == 200
+    assert client.get('/api/admin/employees', headers=old_token).status_code == 403
+
+    policy.overrides = {'admin': {'mode': 'manage'}}
+    db.session.commit()
+    assert _issue_login_token(admin)['user']['company_admin_manage'] is True
+    assert client.get('/api/admin/employees', headers=old_token).status_code == 200
+    assert client.get('/api/admin/customers', headers=old_token).status_code == 403

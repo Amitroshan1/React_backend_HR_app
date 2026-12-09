@@ -427,7 +427,7 @@ def extend_nhq_biometric_day(
 ) -> Dict[str, Any]:
     """
     After 20:00 finalization, move punch-out forward when a later NHQ scan exists
-    (e.g. employee worked past 8 PM). Does not reopen sessions or overwrite web punch-out.
+    (e.g. employee worked past 8 PM). Preserve punch-outs set through an approved correction.
     """
     result: Dict[str, Any] = {
         "admin_id": admin_id,
@@ -445,7 +445,7 @@ def extend_nhq_biometric_day(
         result["skipped"] = "not_nhq_admin"
         return result
 
-    punch = Punch.query.filter_by(admin_id=admin_id, punch_date=punch_date).first()
+    punch = Punch.query.filter_by(admin_id=admin_id, punch_date=punch_date).with_for_update().first()
     if punch is None:
         result["skipped"] = "no_punch"
         return result
@@ -464,6 +464,8 @@ def extend_nhq_biometric_day(
     sessions = (
         PunchSession.query.filter_by(punch_id=punch.id)
         .order_by(PunchSession.clock_in.desc())
+        .with_for_update()
+        .populate_existing()
         .all()
     )
     target = None
@@ -477,6 +479,9 @@ def extend_nhq_biometric_day(
         return result
 
     closed_by = (getattr(target, "closed_by", None) or "").strip().lower()
+    if closed_by in ("manager", "hr"):
+        result["skipped"] = "reviewed_punch_out"
+        return result
     # NHQ biometric last scan has priority over a prior web punch-out.
     # (Still skip if already up to date below.)
 
@@ -857,6 +862,8 @@ def sync_nhq_biometric_last_scan_day(
     sessions = (
         PunchSession.query.filter_by(punch_id=punch.id)
         .order_by(PunchSession.clock_in.desc())
+        .with_for_update()
+        .populate_existing()
         .all()
     )
     target = None
@@ -870,6 +877,9 @@ def sync_nhq_biometric_last_scan_day(
         return result
 
     closed_by = (getattr(target, "closed_by", None) or "").strip().lower()
+    if closed_by in ("manager", "hr"):
+        result["skipped"] = "reviewed_punch_out"
+        return result
     out_log = select_last_nhq_scan_on_day(
         admin_id,
         punch_date,

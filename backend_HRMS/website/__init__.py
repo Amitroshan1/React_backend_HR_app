@@ -11,7 +11,11 @@ import os
 # Load .env
 base_dir = os.path.abspath(os.path.dirname(__file__))
 dotenv_path = os.path.join(base_dir, '..', '.env')
+_platform_allowlist_from_process = 'PLATFORM_SUPER_ADMIN_IDS' in os.environ
 load_dotenv(dotenv_path)
+# File-backed operator assignments are read on demand, rather than frozen in the process environment.
+if not _platform_allowlist_from_process:
+    os.environ.pop('PLATFORM_SUPER_ADMIN_IDS', None)
 
 # ---------------------------
 # Initialize extensions

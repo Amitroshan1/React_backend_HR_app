@@ -1,9 +1,11 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { useLocation, useNavigate, useSearchParams } from "react-router-dom";
-import { CheckCircle, MessageCircle, Send, X } from "lucide-react";
+import { ArrowUpRight, CheckCircle, Inbox, Send, X } from "lucide-react";
 import "./DepartmentQueryInbox.css";
 import { QueryChatModal } from "./QueryChatModal";
 import { QueryChatAttachmentsBar } from "./QueryChatAttachmentsBar";
+import Pager from "../../components/Pager";
+import { useDebounced } from "../../hooks/usePagedList";
 import { useRefreshOnNavigate } from "../../hooks/useRefreshOnNavigate";
 import { formatDateTimeDDMMYYYY } from "../../utils/dateFormat";
 import {
@@ -25,27 +27,25 @@ function currentMonthValue() {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
 }
 
-const isClosedInboxStatus = (status) =>
-  String(status || "").trim().toLowerCase() === "closed";
+const inboxStatusLabels = { new: "New", open: "In Progress", closed: "Closed" };
 
-const sortInboxRows = (rows) =>
-  [...rows].sort((a, b) => {
-    const aClosed = isClosedInboxStatus(a.status);
-    const bClosed = isClosedInboxStatus(b.status);
-    if (aClosed !== bClosed) return aClosed ? 1 : -1;
-    if (Boolean(a.hasUnreadReply) !== Boolean(b.hasUnreadReply)) {
-      return a.hasUnreadReply ? -1 : 1;
-    }
-    const ta = new Date(a.createdAtRaw).getTime() || 0;
-    const tb = new Date(b.createdAtRaw).getTime() || 0;
-    return tb - ta;
-  });
+const getInboxStatus = (status) => {
+  const normalized = String(status || "").trim().toLowerCase();
+  return normalized === "open" || normalized === "closed" ? normalized : "new";
+};
+
+function QueryStatus({ status }) {
+  const key = getInboxStatus(status);
+  return <span className={`dept-query-status dept-query-status--${key}`}>{inboxStatusLabels[key]}</span>;
+}
 
 export const DepartmentQueryInbox = () => {
   const navigate = useNavigate();
   const location = useLocation();
   const [, setSearchParams] = useSearchParams();
   const [queries, setQueries] = useState([]);
+  const [pagination, setPagination] = useState(null);
+  const [pageSelection, setPageSelection] = useState(null);
   const [activeChat, setActiveChat] = useState(null);
   const [chatMessage, setChatMessage] = useState("");
   const [isLoading, setIsLoading] = useState(false);
@@ -54,8 +54,35 @@ export const DepartmentQueryInbox = () => {
   const [error, setError] = useState("");
   const [filterMonth, setFilterMonth] = useState(currentMonthValue);
   const [filterCircle, setFilterCircle] = useState("");
+  const [filterStatus, setFilterStatus] = useState("all");
+  const [searchDraft, setSearchDraft] = useState("");
+  const employeeSearch = useDebounced(searchDraft.trim(), 300);
+  const inboxRequest = useRef(null);
+  const confirmedClosers = useRef(new Map());
+  const params = new URLSearchParams();
+  if (employeeSearch) params.set("search", employeeSearch);
+  else if (filterMonth) params.set("month", filterMonth);
+  if (filterCircle) params.set("circle", filterCircle);
+  if (filterStatus !== "all") {
+    params.set("status", filterStatus === "open" ? "in_progress" : filterStatus);
+  }
+  const filterKey = params.toString();
+  const page = pageSelection?.filterKey === filterKey ? pageSelection.page : 1;
+  params.set("page", String(page));
+  const inboxParams = params.toString();
+  const activeInboxParams = useRef(inboxParams);
+
+  useEffect(() => {
+    activeInboxParams.current = inboxParams;
+  }, [inboxParams]);
+
+  useEffect(() => {
+    setPageSelection((previous) => previous?.filterKey === filterKey ? previous : null);
+  }, [filterKey]);
+
+  useEffect(() => () => inboxRequest.current?.abort(), []);
   const [circleOptions, setCircleOptions] = useState([]);
-  const chatEndRef = useRef(null);
+  const chatMessagesRef = useRef(null);
   const openChatRef = useRef(null);
   const restoreAttemptedRef = useRef(null);
 
@@ -83,12 +110,6 @@ export const DepartmentQueryInbox = () => {
 
   const formatDateTime = (value) => formatDateTimeDDMMYYYY(value, "");
 
-  const getStatusLabel = (status) => {
-    if (status === "Open") return "In Progress";
-    if (status === "Closed") return "Closed";
-    return "New";
-  };
-
   const notifyQueryBadgeRefresh = () => {
     try {
       window.dispatchEvent(new CustomEvent("queryNotificationsUpdated"));
@@ -105,12 +126,10 @@ export const DepartmentQueryInbox = () => {
         headers: { ...getAuthHeaders() },
       });
       setQueries((prev) =>
-        sortInboxRows(
-          prev.map((q) =>
-            q.id === queryId
-              ? { ...q, hasUnreadReply: false, unreadReplyCount: 0 }
-              : q
-          )
+        prev.map((q) =>
+          q.id === queryId
+            ? { ...q, hasUnreadReply: false, unreadReplyCount: 0 }
+            : q
         )
       );
       notifyQueryBadgeRefresh();
@@ -124,42 +143,32 @@ export const DepartmentQueryInbox = () => {
     title: q.title,
     department: q.department || "—",
     employeeName: q.employee_name || "Employee",
-    employeeEmail: q.employee_email || q.employee || "—",
+    employeeId: q.emp_id,
     status: q.status,
-    createdAtRaw: q.created_at,
-    createdAt: formatDateTime(q.created_at) || "—",
+    closedBy: q.closed_by_name?.trim() || confirmedClosers.current.get(q.id),
     hasUnreadReply: Boolean(q.has_unread_reply),
     unreadReplyCount: Number(q.unread_reply_count || 0),
   });
 
-  const fetchInbox = async (overrides, options = {}) => {
-    const { silent = false } = options;
-    const month =
-      overrides && Object.prototype.hasOwnProperty.call(overrides, "month")
-        ? overrides.month
-        : filterMonth;
-    const circle =
-      overrides && Object.prototype.hasOwnProperty.call(overrides, "circle")
-        ? overrides.circle
-        : filterCircle;
+  const fetchInbox = async ({ silent = false } = {}) => {
+    if (silent && inboxRequest.current) return;
+    inboxRequest.current?.abort();
+    const controller = new AbortController();
+    inboxRequest.current = controller;
+    const qs = activeInboxParams.current;
 
     if (!silent) {
       setIsLoading(true);
       setError("");
     }
     try {
-      const params = new URLSearchParams();
-      if (month) params.set("month", month);
-      if (circle) params.set("circle", circle);
-      const qs = params.toString();
-      const response = await fetch(
-        qs ? `${API_BASE_URL}/queries?${qs}` : `${API_BASE_URL}/queries`,
-        {
-          method: "GET",
-          headers: { ...getAuthHeaders() },
-        }
-      );
+      const response = await fetch(`${API_BASE_URL}/queries?${qs}`, {
+        headers: getAuthHeaders(),
+        cache: "no-store",
+        signal: controller.signal,
+      });
       const { ok, data: result, error: parseError } = await readApiResponse(response);
+      if (controller.signal.aborted || qs !== activeInboxParams.current) return;
       if (response.status === 403) {
         navigate("/queries", { replace: true });
         return;
@@ -168,15 +177,18 @@ export const DepartmentQueryInbox = () => {
         throw new Error(parseError || result.message || "Failed to load department queries");
       }
 
-      const mapped = sortInboxRows((result.queries || []).map(mapInboxRow));
-      setQueries(mapped);
+      setQueries((result.queries || []).map(mapInboxRow));
+      setPagination({ requestKey: qs, ...result.pagination });
     } catch (e) {
-      if (!silent) {
+      if (!controller.signal.aborted && qs === activeInboxParams.current && !silent) {
+        setQueries([]);
+        setPagination(null);
         setError(e.message || "Unable to load department queries");
       }
     } finally {
-      if (!silent) {
-        setIsLoading(false);
+      if (inboxRequest.current === controller) {
+        inboxRequest.current = null;
+        if (!silent && !controller.signal.aborted) setIsLoading(false);
       }
     }
   };
@@ -198,20 +210,30 @@ export const DepartmentQueryInbox = () => {
       const response = await fetch(`${API_BASE_URL}/queries/${queryItem.id}`, {
         method: "GET",
         headers: { ...getAuthHeaders() },
+        cache: "no-store",
       });
       const { ok, data: result, error: parseError } = await readApiResponse(response);
       if (!ok || !result.success) {
-        throw new Error(parseError || result.message || "Failed to open query chat");
+        throw new Error(parseError || result.message || "Failed to load query details");
       }
 
       const messages = mapChatMessages(result.chat_messages, queryItem.id, formatDateTime);
       const attachments = Array.isArray(result.query?.attachments)
         ? result.query.attachments
         : (queryItem.attachments || []);
+      const details = result.query || {};
       const nextChat = {
         id: queryItem.id,
-        title: result.query?.title || queryItem.title,
-        status: result.query?.status || queryItem.status,
+        title: details.title || queryItem.title,
+        status: details.status || queryItem.status,
+        closedBy: details.closed_by_name?.trim() || confirmedClosers.current.get(queryItem.id),
+        metadata: {
+          employee: details.employee_name,
+          email: details.employee_email,
+          employeeId: details.emp_id,
+          department: details.department,
+          created: formatDateTime(details.created_at),
+        },
         attachments,
         messages,
       };
@@ -222,6 +244,9 @@ export const DepartmentQueryInbox = () => {
           prev?.id === nextChat.id &&
           !messagesChanged(prev.messages, messages) &&
           prev.status === nextChat.status &&
+          prev.closedBy === nextChat.closedBy &&
+          prev.title === nextChat.title &&
+          JSON.stringify(prev.metadata) === JSON.stringify(nextChat.metadata) &&
           JSON.stringify(prev.attachments || []) === JSON.stringify(attachments)
         ) {
           return prev;
@@ -229,32 +254,16 @@ export const DepartmentQueryInbox = () => {
         return nextChat;
       });
 
-      setQueries((prev) =>
-        sortInboxRows(
-          prev.map((q) =>
-            q.id === nextChat.id
-              ? {
-                  ...q,
-                  status: nextChat.status,
-                  title: nextChat.title,
-                  hasUnreadReply: false,
-                  unreadReplyCount: 0,
-                }
-              : q
-          )
-        )
-      );
+      if (!skipUrl) {
+        setChatInUrl(nextChat.id);
+      }
 
       if (!silent) {
         await markQueryRead(queryItem.id);
       }
-
-      if (!skipUrl) {
-        setChatInUrl(nextChat.id);
-      }
     } catch (e) {
       if (!silent) {
-        setError(e.message || "Unable to open query chat");
+        setError(e.message || "Unable to load query details");
       }
     }
   }, [setChatInUrl]);
@@ -301,6 +310,10 @@ export const DepartmentQueryInbox = () => {
       if (!ok || !result.success) {
         throw new Error(parseError || result.message || "Failed to close query");
       }
+      const closedBy = result.closed_by_name?.trim();
+      if (closedBy) {
+        confirmedClosers.current.set(id, closedBy);
+      }
       await fetchInbox();
       if (activeChat?.id === id) {
         await openChat({ id: activeChat.id, title: activeChat.title });
@@ -314,7 +327,7 @@ export const DepartmentQueryInbox = () => {
 
   useRefreshOnNavigate(() => {
     fetchInbox();
-  }, [filterMonth, filterCircle]);
+  }, [inboxParams]);
 
   useEffect(() => {
     if (!parseChatIdFromSearch(location.search)) {
@@ -348,17 +361,16 @@ export const DepartmentQueryInbox = () => {
   useEffect(() => {
     const intervalId = window.setInterval(() => {
       if (typeof document !== "undefined" && document.visibilityState !== "visible") return;
-      fetchInbox(undefined, { silent: true });
+      fetchInbox({ silent: true });
     }, QUERY_INBOX_POLL_MS);
     return () => window.clearInterval(intervalId);
-  }, [filterMonth, filterCircle]);
+  }, [inboxParams]);
 
   useEffect(() => {
-    const chatId = parseChatIdFromSearch(location.search);
-    if (!chatId && activeChat) {
+    if (!parseChatIdFromSearch(location.search)) {
       setActiveChat(null);
     }
-  }, [location.search, activeChat]);
+  }, [location.search]);
 
   useEffect(() => {
     let cancelled = false;
@@ -384,34 +396,42 @@ export const DepartmentQueryInbox = () => {
 
   const resetFilters = () => {
     const month = currentMonthValue();
-    if (filterMonth === month && !filterCircle) {
-      fetchInbox({ month, circle: "" });
-      return;
+    if (page === 1 && filterMonth === month && !filterCircle && filterStatus === "all" && !employeeSearch) {
+      void fetchInbox();
     }
     setFilterMonth(month);
     setFilterCircle("");
+    setFilterStatus("all");
+    setSearchDraft("");
+    setPageSelection(null);
   };
 
   const hasCustomFilters =
-    filterMonth !== currentMonthValue() || Boolean(filterCircle);
+    filterMonth !== currentMonthValue() || Boolean(filterCircle || employeeSearch) || filterStatus !== "all";
 
   useEffect(() => {
-    chatEndRef.current?.scrollIntoView({ behavior: "smooth" });
+    const list = chatMessagesRef.current;
+    if (list) list.scrollTop = list.scrollHeight;
   }, [activeChat?.messages]);
 
-  const unreadQueryCount = queries.filter((q) => q.hasUnreadReply).length;
+  const currentPage = pagination?.requestKey === inboxParams ? pagination : null;
+  const visibleQueries = currentPage
+    ? queries.filter((q) => filterStatus === "all" || getInboxStatus(q.status) === filterStatus)
+    : [];
+  const unreadQueryCount = visibleQueries.filter((q) => q.hasUnreadReply).length;
+  const chatIsClosed = getInboxStatus(activeChat?.status) === "closed";
 
   return (
     <div className="dept-query-page">
       <div className="dept-query-card">
         <div className="dept-query-header">
-          <h2>Department Query Inbox</h2>
+          <div className="dept-query-heading"><Inbox size={24} aria-hidden /><h2>Department Query Inbox</h2></div>
           <p>
             Only queries assigned to your department are shown.
             {unreadQueryCount > 0 && (
               <span className="dept-inbox-unread-summary">
                 {" "}
-                {unreadQueryCount} with unread {unreadQueryCount === 1 ? "message" : "messages"}.
+                {unreadQueryCount} on this page with unread {unreadQueryCount === 1 ? "message" : "messages"}.
               </span>
             )}
           </p>
@@ -424,6 +444,7 @@ export const DepartmentQueryInbox = () => {
               id="dept-query-month"
               type="month"
               value={filterMonth}
+              disabled={Boolean(employeeSearch)}
               onChange={(e) => setFilterMonth(e.target.value)}
             />
           </div>
@@ -442,6 +463,26 @@ export const DepartmentQueryInbox = () => {
               ))}
             </select>
           </div>
+          <div className="dept-query-filter-field">
+            <label htmlFor="dept-query-status">Status</label>
+            <select id="dept-query-status" value={filterStatus} onChange={(e) => setFilterStatus(e.target.value)}>
+              <option value="all">All statuses</option>
+              {Object.entries(inboxStatusLabels).map(([value, label]) => (
+                <option key={value} value={value}>{label}</option>
+              ))}
+            </select>
+          </div>
+          <div className="dept-query-filter-field dept-query-employee-search">
+            <label htmlFor="dept-query-employee-search">Search employee</label>
+            <input
+              id="dept-query-employee-search"
+              type="search"
+              value={searchDraft}
+              maxLength={150}
+              placeholder="Name, email, or employee ID"
+              onChange={(event) => setSearchDraft(event.target.value)}
+            />
+          </div>
           <div className="dept-query-filter-actions">
             <button type="button" className="dept-filter-reset" onClick={resetFilters}>
               Reset
@@ -449,53 +490,49 @@ export const DepartmentQueryInbox = () => {
           </div>
         </div>
 
-        {error && <div className="dept-query-error">{error}</div>}
+        {employeeSearch && (
+          <p className="dept-query-search-scope" role="status">
+            Searching the current month and previous two for <strong>{employeeSearch}</strong>.{" "}
+            <button type="button" className="dept-filter-reset" onClick={() => setSearchDraft("")}>Clear search</button>
+          </p>
+        )}
+
+        {error && !activeChat && <div className="dept-query-error" role="alert">{error}</div>}
 
         <div className="dept-query-table-wrap">
           <table className="dept-query-table">
             <thead>
               <tr>
                 <th>Name</th>
-                <th>Email</th>
-                <th>Title</th>
                 <th>Department</th>
                 <th>Status</th>
-                <th>Created</th>
-                <th>Action</th>
+                <th>Closed by</th>
+                <th>Actions</th>
               </tr>
             </thead>
             <tbody>
-              {isLoading ? (
+              {isLoading || (!currentPage && !error) ? (
                 <tr>
-                  <td colSpan="7" className="dept-empty">Loading...</td>
+                  <td colSpan="5" className="dept-empty">Loading...</td>
                 </tr>
-              ) : queries.length === 0 ? (
+              ) : visibleQueries.length === 0 ? (
                 <tr>
-                  <td colSpan="7" className="dept-empty">
+                  <td colSpan="5" className="dept-empty">
                     {hasCustomFilters
                       ? "No queries match your filters."
                       : "No queries for your department this month."}
                   </td>
                 </tr>
               ) : (
-                queries.map((q) => (
+                visibleQueries.map((q) => (
                   <tr
                     key={q.id}
                     className={q.hasUnreadReply ? "dept-query-row-unread" : undefined}
                   >
-                    <td data-label="Name">{q.employeeName}</td>
-                    <td data-label="Email">{q.employeeEmail}</td>
-                    <td data-label="Title">
-                      <div className="dept-title-cell">
-                        {q.hasUnreadReply && (
-                          <span className="dept-unread-dot" title="Unread reply" aria-hidden="true" />
-                        )}
-                        <span className={q.hasUnreadReply ? "dept-title-unread" : undefined}>
-                          {q.title}
-                        </span>
-                        {q.hasUnreadReply && (
-                          <span className="dept-new-reply-pill">New reply</span>
-                        )}
+                    <td data-label="Name">
+                      <div>
+                        <strong>{q.employeeName}</strong>
+                        {q.employeeId && <span className="dept-query-employee-id">{q.employeeId}</span>}
                       </div>
                     </td>
                     <td data-label="Department">
@@ -503,28 +540,31 @@ export const DepartmentQueryInbox = () => {
                         {q.department || "—"}
                       </span>
                     </td>
-                    <td data-label="Status">{getStatusLabel(q.status)}</td>
-                    <td data-label="Created">{q.createdAt}</td>
-                    <td className="dept-action-cell" data-label="Action">
-                      <button type="button" className="dept-chat-btn" onClick={() => openChat(q)}>
-                        <MessageCircle size={14} />
-                        Open Chat
-                        {q.unreadReplyCount > 0 && (
-                          <span className="dept-chat-unread-badge">
-                            {q.unreadReplyCount > 9 ? "9+" : q.unreadReplyCount}
-                          </span>
-                        )}
-                      </button>
-                      {q.status !== "Closed" && (
-                        <button
-                          type="button"
-                          className="dept-close-query-btn"
-                          disabled={closingId === q.id}
-                          onClick={() => closeQuery(q.id)}
-                        >
-                          <CheckCircle size={14} /> {closingId === q.id ? "…" : "Close"}
+                    <td data-label="Status"><QueryStatus status={q.status} /></td>
+                    <td data-label="Closed by">
+                      {getInboxStatus(q.status) === "closed" ? q.closedBy || "Unknown" : "—"}
+                    </td>
+                    <td data-label="Actions">
+                      <div className="dept-query-row-actions">
+                        <button type="button" className="dept-chat-btn" onClick={() => openChat(q)}>
+                          View details <ArrowUpRight size={15} aria-hidden />
+                          {q.unreadReplyCount > 0 && (
+                            <span className="dept-chat-unread-badge" aria-label={`${q.unreadReplyCount} unread replies`}>
+                              {q.unreadReplyCount > 9 ? "9+" : q.unreadReplyCount}
+                            </span>
+                          )}
                         </button>
-                      )}
+                        {getInboxStatus(q.status) !== "closed" && (
+                          <button
+                            type="button"
+                            className="dept-close-query-btn"
+                            disabled={closingId === q.id}
+                            onClick={() => closeQuery(q.id)}
+                          >
+                            <CheckCircle size={14} aria-hidden /> {closingId === q.id ? "Closing…" : "Close"}
+                          </button>
+                        )}
+                      </div>
                     </td>
                   </tr>
                 ))
@@ -532,6 +572,17 @@ export const DepartmentQueryInbox = () => {
             </tbody>
           </table>
         </div>
+        {currentPage && (
+          <Pager
+            page={currentPage.page}
+            pages={currentPage.pages}
+            total={currentPage.total}
+            perPage={currentPage.per_page}
+            onPage={(nextPage) => setPageSelection({ filterKey, page: nextPage })}
+            loading={isLoading}
+            noun="queries"
+          />
+        )}
       </div>
 
       <QueryChatModal
@@ -543,56 +594,78 @@ export const DepartmentQueryInbox = () => {
           <div className="dept-chat-panel dept-chat-panel--modal">
             <div className="dept-chat-header">
               <div>
+                <span className="dept-query-detail-label">Query details</span>
                 <h3 id="query-dept-chat-title">{activeChat.title}</h3>
-                <small>Reply as Department</small>
               </div>
               <div className="dept-chat-header-actions">
-                {activeChat.status !== "Closed" && (
+                {!chatIsClosed && (
                   <button
                     type="button"
-                    className="dept-close-query-btn dept-close-query-btn--compact"
+                    className="dept-close-query-btn"
                     disabled={closingId === activeChat.id}
                     onClick={() => closeQuery(activeChat.id)}
                   >
                     <CheckCircle size={14} /> {closingId === activeChat.id ? "Closing…" : "Close query"}
                   </button>
                 )}
-                <button type="button" className="dept-close-btn" onClick={closeChatPanel} aria-label="Close chat">
+                <button type="button" className="dept-close-btn" onClick={closeChatPanel} aria-label="Dismiss query details" autoFocus>
                   <X size={18} />
                 </button>
               </div>
             </div>
 
-            <QueryChatAttachmentsBar
-              attachments={activeChat.attachments}
-              label="Files uploaded by employee"
-              onOpenFile={(file) => openQueryAttachment(activeChat.id, file)}
-            />
+            {error && <div className="dept-query-error dept-query-detail-error" role="alert">{error}</div>}
 
-            <div className="dept-chat-messages">
-              {activeChat.messages.map((m) => (
-                <div key={m.id} className={`dept-msg ${m.sender}`}>
-                  <div className="dept-bubble">
-                    <div className="dept-sender">{m.senderName}</div>
-                    {m.text}
-                    <span className="dept-time">{m.timestamp}</span>
-                  </div>
+            <div className="dept-query-detail-body">
+              <aside className="dept-query-metadata" aria-labelledby="dept-query-overview">
+                <h4 id="dept-query-overview">Overview</h4>
+                <dl>
+                  <div><dt>Employee</dt><dd>{activeChat.metadata.employee || "—"}</dd></div>
+                  <div><dt>Employee ID</dt><dd>{activeChat.metadata.employeeId || "—"}</dd></div>
+                  <div><dt>Email</dt><dd>{activeChat.metadata.email || "—"}</dd></div>
+                  <div><dt>Department</dt><dd>{activeChat.metadata.department || "—"}</dd></div>
+                  <div><dt>Created</dt><dd>{activeChat.metadata.created || "—"}</dd></div>
+                  <div><dt>Status</dt><dd><QueryStatus status={activeChat.status} /></dd></div>
+                  {chatIsClosed && <div><dt>Closed by</dt><dd>{activeChat.closedBy || "Unknown"}</dd></div>}
+                </dl>
+                <QueryChatAttachmentsBar
+                  attachments={activeChat.attachments}
+                  label="Attachments"
+                  onOpenFile={(file) => openQueryAttachment(activeChat.id, file)}
+                />
+              </aside>
+              <section className="dept-query-conversation" aria-labelledby="dept-query-conversation">
+                <h4 id="dept-query-conversation">Conversation</h4>
+                <div className="dept-chat-messages" ref={chatMessagesRef}>
+                  {activeChat.messages.map((m) => (
+                    <div key={m.id} className={`dept-msg ${m.sender}`}>
+                      <div className="dept-bubble">
+                        <div className="dept-sender">{m.senderName}</div>
+                        {m.text}
+                        <span className="dept-time">{m.timestamp}</span>
+                      </div>
+                    </div>
+                  ))}
                 </div>
-              ))}
-              <div ref={chatEndRef} />
-            </div>
-
-            <div className="dept-chat-input">
-              <input
-                value={chatMessage}
-                onChange={(e) => setChatMessage(e.target.value)}
-                placeholder="Type your reply..."
-                onKeyDown={(e) => e.key === "Enter" && sendReply()}
-                disabled={activeChat.status === "Closed"}
-              />
-              <button onClick={sendReply} disabled={activeChat.status === "Closed" || isSending}>
-                <Send size={16} />
-              </button>
+                {chatIsClosed ? (
+                  <p className="dept-query-conversation-closed"><CheckCircle size={16} aria-hidden /> This query is closed.</p>
+                ) : (
+                  <form className="dept-chat-input" onSubmit={(event) => {
+                    event.preventDefault();
+                    void sendReply();
+                  }}>
+                    <input
+                      value={chatMessage}
+                      onChange={(e) => setChatMessage(e.target.value)}
+                      placeholder="Reply as department"
+                      aria-label="Reply as department"
+                    />
+                    <button type="submit" disabled={isSending || !chatMessage.trim()}>
+                      <Send size={16} aria-hidden /> Send
+                    </button>
+                  </form>
+                )}
+              </section>
             </div>
           </div>
         )}

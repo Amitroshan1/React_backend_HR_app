@@ -3,7 +3,6 @@ import { PLAN_CONTEXT_STORAGE_KEY } from './clientPrivacy';
 const EMPTY_PLAN = Object.freeze({
   plan: 'essential',
   features: [],
-  is_platform_super_admin: false,
 });
 
 const COMPANY_ADMIN_TYPES = ['admin', 'administrator', 'administration'];
@@ -20,11 +19,10 @@ function dropLegacyPlanDisk() {
 
 dropLegacyPlanDisk();
 
-export function setPlanContext(plan, features, extras = {}) {
+export function setPlanContext(plan, features) {
   _planContext = {
     plan: plan || 'essential',
     features: Array.isArray(features) ? features : [],
-    is_platform_super_admin: Boolean(extras.is_platform_super_admin),
   };
   dropLegacyPlanDisk();
 }
@@ -38,7 +36,6 @@ export function getPlanContext() {
   return {
     plan: _planContext.plan || 'essential',
     features: Array.isArray(_planContext.features) ? _planContext.features : [],
-    is_platform_super_admin: Boolean(_planContext.is_platform_super_admin),
   };
 }
 
@@ -58,11 +55,7 @@ export function getPlan() {
 }
 
 export function isPlatformSuperAdmin(user) {
-  if (getPlanContext().is_platform_super_admin) return true;
-  const tid = Number(user?.tenant_id);
-  const empType = String(user?.emp_type || '').trim().toLowerCase();
-  const compact = compactEmpType(user).replace(/\s+/g, '');
-  return tid === 1 && (COMPANY_ADMIN_TYPES.includes(empType) || compact === 'superadmin');
+  return Number(user?.tenant_id) === 1 && user?.is_platform_super_admin === true;
 }
 
 function compactEmpType(user) {
@@ -74,6 +67,7 @@ function compactEmpType(user) {
 }
 
 export function isCompanyAdmin(user) {
+  if (user?.company_admin_manage === true) return true;
   const et = compactEmpType(user) || String(user?.department || '').trim().toLowerCase();
   return COMPANY_ADMIN_TYPES.includes(et);
 }
@@ -95,14 +89,17 @@ export function isDepartmentAdmin(user) {
 }
 
 export function isAdminUser(user) {
+  if (isPlatformSuperAdmin(user)) return true;
   if (typeof user?.module_access?.admin === 'boolean') return user.module_access.admin;
-  return isCompanyAdmin(user) || isPlatformSuperAdmin(user) || isDepartmentAdmin(user);
+  return isCompanyAdmin(user) || isDepartmentAdmin(user);
 }
 
 export const ADMIN_VIEW_PATHS = ['/admin', '/admin/leaves', '/admin/resignations'];
 
 export function isAdminViewOnly(user) {
-  return user?.admin_view_only === true || (
+  if (isPlatformSuperAdmin(user)) return false;
+  if (typeof user?.admin_view_only === 'boolean') return user.admin_view_only;
+  return (
     user?.module_access?.admin === true
     && !isCompanyAdmin(user) && !isPlatformSuperAdmin(user) && !isDepartmentAdmin(user)
   );
@@ -110,8 +107,10 @@ export function isAdminViewOnly(user) {
 
 /** Super Admin and company Admin land on Admin; department Admins keep the punch dashboard. */
 export function postLoginHomePath(user) {
+  if (isPlatformSuperAdmin(user)) return '/admin';
+  if (user?.module_access?.admin === false) return '/dashboard';
   if (isDepartmentAdmin(user)) return '/dashboard';
-  if (isCompanyAdmin(user) || isPlatformSuperAdmin(user)) return '/admin';
+  if (isCompanyAdmin(user)) return '/admin';
   return '/dashboard';
 }
 

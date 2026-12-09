@@ -5,14 +5,14 @@ from flask import Response, jsonify, request
 from flask_jwt_extended import get_jwt, get_jwt_identity, jwt_required
 
 from . import geo_analytics_service as gas
-from .tenant_context import DEFAULT_TENANT_ID, get_current_tenant_id
+from .plan_features import is_platform_super_admin
 
 PLATFORM_ONLY_MESSAGE = "Geo settings apply to every company and are managed by the platform team."
 
 
 def _can_manage_geo_settings() -> bool:
-    """Geo fence config / engine mode are one platform-wide setting: only the platform company changes them."""
-    return get_current_tenant_id() == DEFAULT_TENANT_ID
+    """Shared geofence settings require a platform operator."""
+    return is_platform_super_admin()
 
 
 def _platform_only():

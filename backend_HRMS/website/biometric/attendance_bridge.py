@@ -385,7 +385,7 @@ def _apply_nhq_scan_to_closed_biometric_out(
     from ..models.attendance import Punch, PunchSession
     from ..punch_aggregate import recompute_punch_aggregate
 
-    punch = Punch.query.filter_by(admin_id=admin_id, punch_date=punch_date).first()
+    punch = Punch.query.filter_by(admin_id=admin_id, punch_date=punch_date).with_for_update().first()
     if punch is None:
         return None
 
@@ -395,6 +395,8 @@ def _apply_nhq_scan_to_closed_biometric_out(
             PunchSession.clock_out.isnot(None),
         )
         .order_by(PunchSession.clock_in.desc())
+        .with_for_update()
+        .populate_existing()
         .all()
     )
     target = next((s for s in closed_bio if _looks_like_biometric_session(s)), None)
@@ -407,10 +409,10 @@ def _apply_nhq_scan_to_closed_biometric_out(
     from ..punch_auto_close import before_biometric_out_window
 
     now_ist = datetime.now(IST).replace(tzinfo=None)
-    # Always move OUT forward to last scan (overrides web-closed OUT), but only
-    # from 18:00; earlier scans are recorded and applied by the 18:00 sync.
+    # From 18:00, a later scan can move OUT forward unless a reviewer set it.
     out_deferred = before_biometric_out_window(punch, now_ist)
-    if out_deferred or (
+    reviewed = (target.closed_by or "").strip().lower() in ("manager", "hr")
+    if reviewed or out_deferred or (
         target.clock_out is not None and punch_time <= target.clock_out
     ):
         # Still record activity on day state / log for idempotent later finalizers.
@@ -422,7 +424,7 @@ def _apply_nhq_scan_to_closed_biometric_out(
         )
         log.status = "processed"
         log.punch_session_id = target.id
-        log.error_message = "out_deferred_until_18" if out_deferred else "activity_after_out"
+        log.error_message = "out_deferred_until_18" if out_deferred and not reviewed else "activity_after_out"
         return log.status
 
     prev_out = target.clock_out

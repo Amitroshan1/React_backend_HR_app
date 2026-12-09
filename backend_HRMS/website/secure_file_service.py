@@ -271,11 +271,12 @@ def authorize_upload_access(admin: Admin, rel: str, claims: Optional[dict] = Non
     _, rel = split_tenant_rel(rel)
 
     privileged = is_privileged_admin(admin, claims)
-    from .module_access import operation_allowed, role_default
+    from .module_access import has_company_admin_access, operation_allowed, role_default
     from .plan_features import can_access_accounts_panel, can_access_finance_panel, can_access_hr_operations, can_access_inventory_panel, can_access_it_panel
 
     can_access_payroll_files = any(
-        role_default(admin, module) and operation_allowed(module, protected=True)
+        (has_company_admin_access(admin) or role_default(admin, module))
+        and operation_allowed(module, protected=True)
         for module in ("account", "finance", "hr")
     )
 

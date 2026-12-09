@@ -480,17 +480,14 @@ def registry_manager_admins():
     import os
 
     from .models.Admin_models import Admin
-    from .plan_features import is_super_admin_emp_type
-    from .tenant_context import DEFAULT_TENANT_ID
+    from .plan_features import is_platform_operator, platform_operator_ids
 
-    rows = Admin.query.filter(
-        db.or_(Admin.tenant_id == DEFAULT_TENANT_ID, Admin.tenant_id.is_(None))
-    ).all()
+    rows = Admin.query.filter(Admin.tenant_id == 1, Admin.id.in_(platform_operator_ids())).all()
     allowed_raw = (os.getenv("CUSTOMER_REGISTRY_EMAILS") or os.getenv("DEPLOYMENT_GUIDE_EMAILS") or "").strip()
     allowed = {e.strip().lower() for e in allowed_raw.split(",") if e.strip()} if allowed_raw else None
     out = []
     for admin in rows:
-        if not is_super_admin_emp_type(getattr(admin, "emp_type", "") or ""):
+        if not is_platform_operator(admin):
             continue
         email = (admin.email or "").strip().lower()
         if allowed is not None and email not in allowed:

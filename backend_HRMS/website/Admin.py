@@ -1085,12 +1085,12 @@ def company_document_branding(preview):
 def company_module_access(employee_id, assigned=False):
     from sqlalchemy import case, or_
 
-    from .module_access import MODULES, AccessVersionConflict, describe_access, is_protected_admin, save_access
+    from .module_access import MODULES, AccessVersionConflict, describe_access, has_company_admin_access, is_protected_admin, save_access
     from .models.company_setting import EmployeeModuleAccess
     from .tenant_context import tenant_admin_query, tenant_id_for_admin
 
     actor = current_admin()
-    if not actor or not is_protected_admin(actor):
+    if not has_company_admin_access(actor):
         return jsonify(success=False, message="Company Admin access is required."), 403
     tenant_id = tenant_id_for_admin(actor)
     employees = tenant_admin_query(tenant_id)
@@ -1178,11 +1178,11 @@ def company_notice_settings():
 @_admin_required
 def company_work_schedule():
     from sqlalchemy.exc import SQLAlchemyError
-    from .module_access import is_protected_admin
+    from .module_access import has_company_admin_access
     from .work_schedule import describe_schedule, prepare_schedule
 
     actor = current_admin()
-    if not actor or not is_protected_admin(actor):
+    if not has_company_admin_access(actor):
         return jsonify(success=False, message="Company Admin access is required."), 403
     tenant_id = get_current_tenant_id()
     try:

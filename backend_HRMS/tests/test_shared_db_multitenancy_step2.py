@@ -18,11 +18,12 @@ for _mod in pkgutil.iter_modules(models_pkg.__path__):
 
 from website.models.Admin_models import Admin, AuditLog  # noqa: E402
 from website.models.attendance import LeaveBalance  # noqa: E402
+from website.models.company_setting import EmployeeModuleAccess  # noqa: E402
 from website.models.deployed_customer import DeployedCustomer  # noqa: E402
 from website.models.tenant import Tenant  # noqa: E402
 from website.tenant_context import tenant_admin_query  # noqa: E402
 
-_TABLES = [Tenant, Admin, LeaveBalance, AuditLog, DeployedCustomer]
+_TABLES = [Tenant, Admin, LeaveBalance, AuditLog, DeployedCustomer, EmployeeModuleAccess]
 
 
 @pytest.fixture()
@@ -35,6 +36,7 @@ def app():
         SQLALCHEMY_TRACK_MODIFICATIONS=False,
         JWT_SECRET_KEY="test-tenancy-step2-secret-key-32b",
         SHOW_DEPLOYMENT_GUIDE=True,
+        PLATFORM_SUPER_ADMIN_IDS="1",
         TESTING=True,
     )
     db.init_app(app)

@@ -13,6 +13,7 @@ class Query(db.Model):
     query_text = db.Column(db.Text, nullable=False)
 
     status = db.Column(db.String(20), default='New')
+    closed_by_name = db.Column(db.String(255), nullable=True)
     created_at = db.Column(db.DateTime, nullable=False, default=utc_now)
     photo = db.Column(db.Text)
 

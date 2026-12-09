@@ -101,8 +101,10 @@ IT staff and users with an explicit IT module grant can view the IT inbox. Legac
 
 | Endpoint | Audience |
 |----------|----------|
-| `GET /queries` | Viewer’s resolved inbox; optional `?department=&month=&circle=` |
+| `GET /queries` | Viewer’s resolved inbox with 20 queries per page. Accepts `department`, `month`, `circle`, `status`, `search`, and `page`. |
 | `GET /queries/it-inbox` | IT inbox only (Open Tickets page) |
+
+The department inbox orders queries by New, In Progress, and Closed, with newest first within each status. Employee search uses the current calendar month and the previous two in IST. Circle and status still apply during search.
 | `GET /queries/my` | Owner’s tickets (paginated) |
 
 Closed queries typically sorted after open ones in UI.

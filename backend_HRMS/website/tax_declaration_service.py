@@ -579,9 +579,10 @@ def _normalize_review_action(raw) -> str:
 
 
 def _is_org_admin_viewer(admin) -> bool:
+    from .module_access import has_delegated_company_admin
     from .plan_features import is_org_admin
 
-    return is_org_admin({"emp_type": getattr(admin, "emp_type", None)})
+    return has_delegated_company_admin(admin) or is_org_admin({"emp_type": getattr(admin, "emp_type", None)})
 
 
 def _is_accounts_actor(admin) -> bool:

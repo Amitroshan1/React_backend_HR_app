@@ -162,6 +162,7 @@ const getPageInfo = (pathname, firstName) => {
     const pathMap = {
         '/dashboard': { title: firstName ? `Welcome, ${firstName}!` : 'Welcome', subtitle: "Overview", isDashboard: true },
         '/attendance': { title: 'Attendance', subtitle: 'Manage records' },
+        '/attendance/change-requests': { title: 'Attendance', subtitle: 'Manage records' },
         '/leaves': { title: 'Leaves', subtitle: 'Apply/Check balance' },
         '/leaves/comp-off': { title: 'Comp Off Details', subtitle: 'Credits, expiry and usage history' },
         '/queries': { title: 'Raise a Query', subtitle: 'Track and manage your support requests' },
@@ -263,6 +264,7 @@ export const Headers = ({ username, role, profilePic, hasManagerAccess, user, pr
 
     const pageInfo = getPageInfo(location.pathname, firstName);
     const pathLower = (location.pathname || "").toLowerCase();
+    const isAdminPage = pathLower === "/admin" || pathLower.startsWith("/admin/");
     let adminDeptVisit = false;
     try {
         adminDeptVisit = sessionStorage.getItem("adminDeptVisit") === "1";
@@ -275,7 +277,7 @@ export const Headers = ({ username, role, profilePic, hasManagerAccess, user, pr
     const forceAdminManagementTitle =
         !isAccountPath
         && (
-            pathLower.startsWith("/admin")
+            isAdminPage
             || pathLower.startsWith("/employees")
             || pathLower.startsWith("/employee/")
             || pathLower.startsWith("/archive-employees")
@@ -288,8 +290,10 @@ export const Headers = ({ username, role, profilePic, hasManagerAccess, user, pr
         : pageInfo.title;
     const { subtitle, isDashboard } = pageInfo;
 
-    // Badge + primary panel from emp_type only. Job title must not relabel Super Admin as Account.
+    // Platform badges come from the authenticated access flags.
     const getRoleInfo = (role, user) => {
+        if (isPlatformSuperAdmin(user)) return { display: "Super Admin", route: "/admin", hasPanel: true };
+        if (isCompanyAdmin(user)) return { display: "Admin", route: "/admin", hasPanel: true };
         const roleMap = {
             hr: { display: "HR", route: "/hr", hasPanel: true },
             "human resource": { display: "HR", route: "/hr", hasPanel: true },
@@ -315,16 +319,13 @@ export const Headers = ({ username, role, profilePic, hasManagerAccess, user, pr
             admin: { display: "Admin", route: "/admin", hasPanel: true },
             administrator: { display: "Admin", route: "/admin", hasPanel: true },
             administration: { display: "Admin", route: "/admin", hasPanel: true },
-            "super admin": { display: "Super Admin", route: "/admin", hasPanel: true },
-            superadmin: { display: "Super Admin", route: "/admin", hasPanel: true },
-            "platform super admin": { display: "Super Admin", route: "/admin", hasPanel: true },
         };
 
         const primary = String(user?.emp_type || role || "").trim();
         const normalized = primary.toLowerCase().replace(/[_-]+/g, " ").replace(/\s+/g, " ");
 
-        if (normalized.includes("super admin") || normalized === "superadmin") {
-            return { display: "Super Admin", route: "/admin", hasPanel: true };
+        if (["superadmin", "platformsuperadmin"].includes(normalized.replace(/\s/g, ""))) {
+            return { display: "Employee", route: null, hasPanel: false };
         }
         if (["admin", "administrator", "administration"].includes(normalized)) {
             return { display: "Admin", route: "/admin", hasPanel: true };
@@ -357,7 +358,7 @@ export const Headers = ({ username, role, profilePic, hasManagerAccess, user, pr
     const isOrgWideAdmin = isCompanyAdmin(user) || isPlatformSuperAdmin(user);
     const isSuperAdmin = isPlatformSuperAdmin(user);
     const queryUser = { ...user, department: undefined };
-    const queryShortcutAllowed = !isOrgWideAdmin && (
+    const queryShortcutAllowed = !isAdminPage && !isOrgWideAdmin && (
         canAccessHrPanel(queryUser) || canAccessAccountPanel(queryUser) || canAccessItPanel(queryUser)
     );
 
@@ -528,7 +529,7 @@ const defaultAvatar = `https://ui-avatars.com/api/?name=${username}&background=2
                         <div className="divider"></div>
                     )}
 
-                    {isSuperAdmin ? (
+                    {isAdminPage || isSuperAdmin ? (
                         <button type="button" className="header-logout-btn" onClick={handleLogout}>
                             <FaSignOutAlt /> <span>Logout</span>
                         </button>

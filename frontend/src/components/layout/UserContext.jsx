@@ -34,6 +34,13 @@ export const UserProvider = ({ children }) => {
     const lastFetchedAtRef = useRef(0);
     const inFlightRef = useRef(null);
 
+    const setSignedInUser = useCallback((user) => {
+        lastFetchedAtRef.current = 0;
+        setUserData({ ...emptyUserData, user });
+        setProfileStatus(null);
+        setShellStatus("unavailable");
+    }, []);
+
     const fetchCoreUserData = useCallback(async (options = {}) => {
         const force = options === true || options?.force === true;
         let token = getAccessToken();
@@ -97,9 +104,7 @@ export const UserProvider = ({ children }) => {
                     setProfileStatus(classifyHomepageFailure(response.status, body));
                     return;
                 }
-                setPlanContext(body.plan, body.features, {
-                    is_platform_super_admin: body.is_platform_super_admin,
-                });
+                setPlanContext(body.plan, body.features);
                 setUserData({
                     user: body.user || {},
                     employee: body.employee || {},
@@ -174,21 +179,26 @@ export const UserProvider = ({ children }) => {
         let controller;
         const refreshAccess = async () => {
             const token = getAccessToken();
-            if (!token || document.visibilityState === 'hidden' || controller) return;
+            if (document.visibilityState === 'hidden' || controller) return;
             controller = new AbortController();
             try {
                 const response = await fetch(`${API_BASE_URL}/employee/module-access`, {
-                    headers: { Authorization: `Bearer ${token}` }, signal: controller.signal,
+                    credentials: 'include',
+                    headers: token ? { Authorization: `Bearer ${token}` } : {},
+                    signal: controller.signal,
                 });
                 if (!response.ok) return;
-                const { module_access, admin_view_only } = await response.json();
+                const { module_access, admin_view_only, company_admin_manage, is_platform_super_admin, emp_type } = await response.json();
                 if (!module_access || getAccessToken() !== token) return;
                 setUserData((current) => {
                     if (current.user?.id !== employeeId || (
                         current.user.admin_view_only === admin_view_only &&
+                        current.user.company_admin_manage === company_admin_manage &&
+                        current.user.is_platform_super_admin === is_platform_super_admin &&
+                        (emp_type === undefined || current.user.emp_type === emp_type) &&
                         Object.entries(module_access).every(([key, value]) => current.user.module_access?.[key] === value)
                     )) return current;
-                    return { ...current, user: { ...current.user, module_access, admin_view_only } };
+                    return { ...current, user: { ...current.user, module_access, admin_view_only, company_admin_manage, is_platform_super_admin, emp_type: emp_type === undefined ? current.user.emp_type : emp_type } };
                 });
             } catch {
                 // Module APIs check current permissions independently of this menu refresh.
@@ -196,6 +206,7 @@ export const UserProvider = ({ children }) => {
                 controller = undefined;
             }
         };
+        void refreshAccess();
         const timer = window.setInterval(refreshAccess, 30_000);
         window.addEventListener('focus', refreshAccess);
         document.addEventListener('visibilitychange', refreshAccess);
@@ -213,9 +224,10 @@ export const UserProvider = ({ children }) => {
         profileStatus,
         shellStatus,
         refreshUserData: fetchCoreUserData,
+        setSignedInUser,
         photoVersion,
         bumpPhotoVersion,
-    }), [userData, loadingUser, profileStatus, shellStatus, fetchCoreUserData, photoVersion, bumpPhotoVersion]);
+    }), [userData, loadingUser, profileStatus, shellStatus, fetchCoreUserData, setSignedInUser, photoVersion, bumpPhotoVersion]);
 
     return (
         <UserContext.Provider value={value}>

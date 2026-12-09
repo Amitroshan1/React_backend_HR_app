@@ -11,7 +11,7 @@ import "./style/HeroSection.css";
 
 export const HeroSection = () => {
   const navigate = useNavigate();
-  const { refreshUserData } = useUser();
+  const { refreshUserData, setSignedInUser } = useUser();
 
   const [identifier, setIdentifier] = useState("");
   const [otp, setOtp] = useState("");
@@ -138,16 +138,17 @@ export const HeroSection = () => {
     markSignedIn();
     localStorage.setItem("lastActivityAt", String(Date.now()));
     persistSessionTimeoutMinutes(data.session_timeout_minutes);
-    setPlanContext(data.plan, data.features, {
-      is_platform_super_admin: data.is_platform_super_admin,
-    });
+    setPlanContext(data.plan, data.features);
     toast.success("Login successful!");
     setError("");
     const fromTok = userFromAccessToken(data.token);
     const landingUser = {
+      ...data.user,
       emp_type: data.user?.emp_type || data.emp_type || fromTok.emp_type,
       tenant_id: data.user?.tenant_id || data.tenant_id || fromTok.tenant_id,
+      is_platform_super_admin: data.user?.is_platform_super_admin ?? data.is_platform_super_admin,
     };
+    setSignedInUser(landingUser);
     navigate(postLoginHomePath(landingUser), { replace: true });
     void refreshUserData({ force: true });
   };

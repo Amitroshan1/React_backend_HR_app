@@ -25,12 +25,12 @@ HR **signup** creates people inside a company (module **06**). Admin **Customers
 
 | Role | Gate | Access |
 |------|------|--------|
-| Org Admin | JWT `emp_type` ∈ Admin / Administrator / Administration (or contains `super`) | `/admin/*`, `/employees*`, `/api/admin/*` (except platform-only extras) |
-| Platform Admin | Org Admin with customer registry access enabled (`CUSTOMER_REGISTRY_EMAILS`; legacy flag and allow-list names remain supported) | Customers registry, Provision UI when legacy on |
+| Company Admin | Admin / Administrator / Administration role or an active Admin Manage grant | Company administration and the company's enabled modules |
+| Platform Super Admin | Active Tenant 1 account listed by database account ID in `PLATFORM_SUPER_ADMIN_IDS` | Platform tools such as Customers, CRM, KYB, shared geofence settings, and cross-company device transfers. Registry settings and optional email allow-lists still apply. |
 | HR | HR ops | People hire — **not** tenant create |
 | Plan panels | `plan_features` + `RequirePanel` | HR / Accounts / IT by plan |
 
-Org Admin bypasses plan panel gates (`is_org_admin` / `isAdminUser`).
+Platform Super Admin bypasses company plan panel gates. Company Admin follows its plan. The backend checks the platform assignment on each request and picks up edits to the backend `.env` file. A setting injected by the process manager takes precedence over the file. Department labels carry no platform authority.
 
 Decorator: `_admin_required` on Admin APIs.
 

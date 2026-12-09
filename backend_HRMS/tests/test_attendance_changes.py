@@ -450,6 +450,87 @@ def test_punch_correction_rejects_future_and_overlapping_dates(case):
         assert result.status_code == 400
         assert message in result.json["message"]
 
+@pytest.mark.parametrize(("source", "prior_has_session"), [("biometric", True), ("web", False)])
+def test_correction_updates_selected_session_after_an_older_open_record(case, source, prior_has_session):
+    from website.models.attendance import PunchSession
+    from website.punch_aggregate import recompute_punch_aggregate
+
+    client, _, _ = case
+    day = date.today() - timedelta(days=2)
+    previous_day = day - timedelta(days=1)
+    previous_in = datetime.combine(previous_day, time(17))
+    older = Punch(admin_id=2, punch_date=previous_day, punch_in=previous_in)
+    punch = Punch(admin_id=2, punch_date=day)
+    db.session.add_all([older, punch])
+    db.session.flush()
+    previous_session = PunchSession(punch_id=older.id, clock_in=previous_in, source=source)
+    if prior_has_session:
+        db.session.add(previous_session)
+    original_in = datetime.combine(day, time(10))
+    original_out = datetime.combine(day, time(17))
+    session = PunchSession(punch_id=punch.id, clock_in=original_in, clock_out=original_out, source=source)
+    db.session.add(session)
+    recompute_punch_aggregate(punch)
+    db.session.commit()
+
+    start = datetime.combine(day, time(9, 30))
+    finish = datetime.combine(day, time(19))
+    response = client.post("/changes/mine/punch-correction", headers=headers(2), json={
+        "day": day.isoformat(),
+        "sessions": [{"id": session.id, "punch_in": start.isoformat(), "punch_out": finish.isoformat()}],
+        "reason": "I need to correct the start and end times I actually worked.",
+    })
+    assert response.status_code == 201, response.json
+    assert (session.clock_in, session.clock_out) == (original_in, original_out)
+
+    approved = decide(client, response.json["request"])
+    assert approved.status_code == 200, approved.json
+    preview = client.get("/changes/mine/punch-preview", headers=headers(2), query_string={"day": day.isoformat()})
+    assert preview.json["punch"]["sessions"] == [
+        {"id": session.id, "punch_in": start.isoformat(), "punch_out": finish.isoformat()}
+    ]
+    assert preview.json["punch"]["work_hours"] == "9:30:00"
+    db.session.refresh(session)
+    db.session.refresh(older)
+    assert session.source == source
+    assert session.closed_by == "manager"
+    assert (older.punch_in, older.punch_out) == (previous_in, None)
+    if prior_has_session:
+        db.session.refresh(previous_session)
+        assert (previous_session.clock_in, previous_session.clock_out) == (previous_in, None)
+
+
+def test_correction_reports_an_overlapping_overnight_biometric_session(case):
+    from website.models.attendance import PunchSession
+
+    client, _, _ = case
+    day = date.today() - timedelta(days=2)
+    previous_day = day - timedelta(days=1)
+    older = Punch(admin_id=2, punch_date=previous_day)
+    punch = Punch(admin_id=2, punch_date=day)
+    db.session.add_all([older, punch])
+    db.session.flush()
+    start = datetime.combine(day, time(9))
+    previous_out = datetime.combine(day, time(10))
+    current = PunchSession(punch_id=punch.id, clock_in=start, clock_out=datetime.combine(day, time(17)), source="web")
+    db.session.add_all([
+        current,
+        PunchSession(punch_id=older.id, clock_in=datetime.combine(previous_day, time(22)),
+                     clock_out=previous_out, source="biometric"),
+    ])
+    db.session.commit()
+
+    response = client.post("/changes/mine/punch-correction", headers=headers(2), json={
+        "day": day.isoformat(),
+        "sessions": [{"id": current.id, "punch_in": start.isoformat(),
+                      "punch_out": datetime.combine(day, time(19)).isoformat()}],
+        "reason": "I worked until seven and need my punch-out updated.",
+    })
+    assert response.status_code == 400, response.json
+    assert f"overlap the attendance record for {previous_day:%d %b %Y}" in response.json["message"]
+    assert f"{previous_out:%d %b %Y %H:%M}" in response.json["message"]
+
+
 def test_new_single_session_requires_ordered_same_day_times(case):
     client, _, _ = case
     day = date.today() - timedelta(days=2)

@@ -5,7 +5,8 @@ from datetime import date
 
 import pytest
 from flask import Flask
-from flask_jwt_extended import JWTManager, create_access_token
+from flask_jwt_extended import JWTManager, create_access_token, verify_jwt_in_request
+from werkzeug.exceptions import Forbidden
 
 from website import db, models as models_pkg
 from website.models.Admin_models import Admin
@@ -136,9 +137,52 @@ def test_admin_panel_view_grant_is_tenant_scoped_and_cannot_delegate_access(app)
     for path in (BASE, "/api/admin/approval-settings", "/api/admin/customers", "/api/admin/employees"):
         assert client.get(path, headers=worker).status_code == 403
     assert _change(client, worker, 5, 1, admin="default").status_code == 403
-    assert _change(client, headers[4], 5, 1, admin="manage").status_code == 400
     assert _change(client, headers[4], 5, 1, admin="default").status_code == 200
     assert client.get(dashboard, headers=worker).status_code == 403
+
+
+def test_admin_manage_is_live_company_authority_without_platform_access(app):
+    flask_app, headers, _ = app
+    flask_app.config["SHOW_DEPLOYMENT_GUIDE"] = True
+    client = flask_app.test_client()
+    worker = headers[2]
+    assert _change(client, headers[1], 2, 0, account="blocked", admin="manage").status_code == 200
+    access = client.get("/api/auth/employee/module-access", headers=worker).get_json()
+    assert access["company_admin_manage"] is True
+    assert access["admin_view_only"] is False
+    assert access["module_access"] == {**dict.fromkeys(PANELS, True), "admin": True}
+    for path in (*PANELS.values(), "/api/admin/employees", "/api/admin/work-schedule", "/api/admin/approval-settings", BASE):
+        response = client.get(path, headers=worker)
+        assert response.status_code == 200, (path, response.get_json())
+    approval_url = "/api/admin/approval-settings"
+    assert client.put(approval_url, headers=worker, json={"settings": {"signup": False}}).status_code == 200
+    assert client.get(approval_url, headers=headers[1]).json["settings"]["signup"] is False
+    assert client.get("/api/admin/customers", headers=worker).status_code == 403
+    assert _change(client, worker, 5, 0, hr="manage").status_code == 404
+    assert _change(client, worker, 2, 1, admin="default").status_code == 400
+    assert _change(client, worker, 3, 0, hr="view").status_code == 200
+
+    assert _change(client, headers[1], 2, 1, admin="default").status_code == 200
+    assert client.get("/api/admin/work-schedule", headers=worker).status_code == 403
+    assert client.get(PANELS["account"], headers=worker).status_code == 403
+
+    assert _change(client, headers[4], 5, 0, admin="manage").status_code == 200
+    assert client.get("/api/admin/dashboard", headers=headers[5]).json["company_total_employees"] == 2
+    assert client.get(PANELS["it"], headers=headers[5]).status_code == 403
+
+
+def test_delegated_company_admin_preserves_native_admin_accounts(app):
+    flask_app, headers, _ = app
+    client = flask_app.test_client()
+    assert _change(client, headers[1], 2, 0, admin="manage").status_code == 200
+    with flask_app.test_request_context(headers=headers[2]):
+        verify_jwt_in_request()
+        owner = db.session.get(Admin, 1)
+        owner.first_name = "A different name"
+        with pytest.raises(Forbidden):
+            db.session.flush()
+        db.session.rollback()
+        assert db.session.get(Admin, 1).first_name == "Example 1"
 
 
 def test_department_admin_can_be_limited_blocked_and_restored(app):

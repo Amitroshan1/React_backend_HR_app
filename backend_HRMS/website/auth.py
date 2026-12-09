@@ -411,20 +411,12 @@ def _tenant_selection_payload(value: str, choices: list) -> dict:
 
 
 def _issue_login_token(admin):
+    from .module_access import session_module_access
     from .session_timeout import session_expires_delta, session_timeout_minutes
-    from .tenant_context import DEFAULT_TENANT_ID, tenant_id_for_admin
-    from .plan_features import is_super_admin_emp_type, plan_payload
+    from .tenant_context import tenant_id_for_admin
+    from .plan_features import plan_payload
 
     tenant_id = tenant_id_for_admin(admin)
-    # Company tenants cannot remain Super Admin — remapped to company Admin on login.
-    if is_super_admin_emp_type(admin.emp_type or "") and int(tenant_id) != int(DEFAULT_TENANT_ID):
-        admin.emp_type = "Admin"
-        try:
-            db.session.commit()
-        except Exception:
-            db.session.rollback()
-            admin.emp_type = "Admin"
-
     access_token = create_access_token(
         identity=str(admin.id),
         additional_claims={
@@ -435,6 +427,7 @@ def _issue_login_token(admin):
         expires_delta=session_expires_delta(admin.emp_type),
     )
     login_claims = {
+        "sub": str(admin.id),
         "email": (admin.email or "").strip(),
         "emp_type": admin.emp_type,
         "tenant_id": tenant_id,
@@ -448,9 +441,11 @@ def _issue_login_token(admin):
         "emp_type": admin.emp_type,
         "email": login_claims["email"],
         "user": {
+            "id": admin.id,
             "emp_type": admin.emp_type,
             "tenant_id": tenant_id,
             "email": login_claims["email"],
+            **session_module_access(admin),
         },
     })
     return payload
@@ -980,12 +975,12 @@ def _homepage_profile_gaps(admin, employee, leave_balance, managers):
 @auth.route('/employee/module-access', methods=['GET'])
 @jwt_required()
 def employee_effective_module_access():
-    from .module_access import effective_panels, override_mode
+    from .module_access import session_module_access
 
     admin = current_admin()
     if not admin:
         return jsonify(success=False, message="Unauthorized"), 401
-    response = jsonify(success=True, module_access=effective_panels(admin), admin_view_only=override_mode("admin") == "view")
+    response = jsonify(success=True, emp_type=admin.emp_type, **session_module_access(admin))
     response.headers["Cache-Control"] = "private, no-store"
     return response
 
@@ -1318,7 +1313,7 @@ def _employee_homepage_impl():
             photo_url = _static_upload_photo_url(photo_fn)
 
     from .probation_utils import build_employee_probation_status
-    from .module_access import effective_panels, override_mode
+    from .module_access import session_module_access
 
     probation = build_employee_probation_status(admin, run_date=today)
 
@@ -1340,8 +1335,7 @@ def _employee_homepage_impl():
             "circle": getattr(admin, "circle", None),
             "doj": _safe_doj(admin),
             "has_manager_access": has_manager_access,
-            "module_access": effective_panels(admin),
-            "admin_view_only": override_mode("admin") == "view",
+            **session_module_access(admin),
             "photo_url": photo_url
         },
         "employee": {
@@ -2838,15 +2832,6 @@ def create_or_update_employee():
             if "emergency_mobile" in data:
                 em = (data.get("emergency_mobile") or "").strip()
                 employee.emergency_mobile = em[:50] if len(em) > 50 else em
-
-            # Update Admin.emp_type if provided (employment type lives on Admin).
-            # Personal Email updates Employee.email only — never overwrite Admin.email
-            # (login / OTP identity).
-            admin_obj = Admin.query.get(admin_id)
-            if admin_obj:
-                emp_type_val = data.get("emp_type") or data.get("employment_type")
-                if emp_type_val is not None:
-                    admin_obj.emp_type = (str(emp_type_val).strip() or None) if str(emp_type_val).strip() else None
 
             try:
                 db.session.commit()

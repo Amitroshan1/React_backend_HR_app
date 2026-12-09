@@ -3,12 +3,10 @@ import { Link, Navigate, Outlet, useLocation } from 'react-router-dom';
 import { Menu } from 'lucide-react';
 import AdminSidebar from './AdminSidebar';
 import { clearAdminDepartmentVisit } from './adminVisit';
-import { canManageCustomerRegistry } from './customerRegistryAccess';
 import { useUser } from '../../components/layout/UserContext';
 import { ADMIN_VIEW_PATHS, isAdminViewOnly, isPlatformSuperAdmin } from '../../utils/planFeatures';
 import './AdminLayout.css';
 import './AdminDashboard.css';
-import { getAccessToken, hasSignedInHint } from "../../utils/authSession";
 
 const PLATFORM_ONLY = ['/admin/crm', '/admin/customers', '/admin/customers/register', '/admin/analytics', '/admin/kyb'];
 
@@ -19,16 +17,8 @@ export default function AdminLayout() {
   const user = userData?.user;
   const viewOnly = isAdminViewOnly(user);
   const [navOpen, setNavOpen] = useState(false);
-  const [platform, setPlatform] = useState(isPlatformSuperAdmin(user));
   const path = (location.pathname || '').replace(/\/$/, '') || '/';
   const isCommandCenter = path === '/admin';
-
-  useEffect(() => {
-    const token = getAccessToken();
-    if (viewOnly || (!token && !hasSignedInHint())) return;
-    const headers = token ? { Authorization: `Bearer ${token}` } : {};
-    canManageCustomerRegistry(headers).then(setPlatform);
-  }, [viewOnly]);
 
   useEffect(() => {
     if (isCommandCenter) {
@@ -48,7 +38,7 @@ export default function AdminLayout() {
         aria-label="Close admin menu"
         onClick={() => setNavOpen(false)}
       />
-      <AdminSidebar onNavigate={() => setNavOpen(false)} platform={platform} user={user} />
+      <AdminSidebar onNavigate={() => setNavOpen(false)} user={user} />
       <div className="admin-platform__main">
         <header className="admin-platform__bar">
           <button
@@ -74,7 +64,6 @@ export default function AdminLayout() {
               </div>
             </section>
           ) : (PLATFORM_ONLY.includes(path) || path.startsWith('/admin/customers/')) &&
-          !platform &&
           !isPlatformSuperAdmin(user) ? (
             <Navigate to="/admin" replace />
           ) : (

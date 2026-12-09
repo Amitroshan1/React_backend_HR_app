@@ -5,10 +5,12 @@ Resolution order (Phase 1+ shared-DB):
   2. `CUSTOMER_PLAN` in .env (no JWT: public routes, schedulers, CLI)
   3. essential
 """
-from functools import wraps
+from functools import lru_cache, wraps
+import os
 from typing import Optional
 
-from flask import current_app, has_request_context, jsonify, request
+from dotenv import dotenv_values
+from flask import current_app, has_app_context, has_request_context, jsonify, request
 
 CUSTOMER_PLANS = ("basic", "essential", "enterprise")
 
@@ -208,8 +210,8 @@ ADMIN_EMP_TYPES = frozenset({"admin", "administrator", "administration"})
 PLATFORM_SUPER_ADMIN_NAMES = frozenset({
     "super admin",
     "superadmin",
-    "super-admin",
-    "super_admin",
+    "platform super admin",
+    "platform superadmin",
 })
 
 
@@ -235,20 +237,12 @@ def _compact_emp_type(value: str) -> str:
 def is_super_admin_emp_type(emp_type: str) -> bool:
     """True only for the reserved Super Admin role name (not Supervisor, etc.)."""
     compact = _compact_emp_type(emp_type)
-    return compact in PLATFORM_SUPER_ADMIN_NAMES or compact.replace(" ", "") == "superadmin"
+    return compact in PLATFORM_SUPER_ADMIN_NAMES or compact.replace(" ", "") in {"superadmin", "platformsuperadmin"}
 
 
-def reserved_platform_role_error(tenant_id, name: str) -> Optional[str]:
-    """Block company tenants from creating/assigning Super Admin as dept or circle."""
+def reserved_platform_role_error(_tenant_id, name: str) -> Optional[str]:
+    """Reserve the platform role name in every tenant's employee directory."""
     if not is_super_admin_emp_type(name):
-        return None
-    from .tenant_context import DEFAULT_TENANT_ID
-
-    try:
-        tid = int(tenant_id)
-    except (TypeError, ValueError):
-        tid = None
-    if tid == DEFAULT_TENANT_ID:
         return None
     return (
         "Super Admin is reserved for the application owner and cannot be used "
@@ -256,19 +250,60 @@ def reserved_platform_role_error(tenant_id, name: str) -> Optional[str]:
     )
 
 
-def is_platform_super_admin(claims: Optional[dict] = None) -> bool:
-    """Platform access for company Admin and Super Admin roles in tenant 1."""
-    claims = _jwt_claims(claims)
-    from .tenant_context import DEFAULT_TENANT_ID
+@lru_cache(maxsize=8)
+def _platform_allowlist_from_file(path, _file_version):
+    return dotenv_values(path, interpolate=False).get("PLATFORM_SUPER_ADMIN_IDS")
 
+
+def _read_platform_allowlist():
+    from . import dotenv_path
+
+    name = "PLATFORM_SUPER_ADMIN_IDS"
+    if name in current_app.config:
+        return current_app.config[name]
+    if name in os.environ:
+        return os.environ[name]
+    path = current_app.config.get("PLATFORM_SUPER_ADMIN_ENV_FILE", dotenv_path)
     try:
-        tid = int(claims.get("tenant_id"))
-    except (TypeError, ValueError):
+        stat = os.stat(path)
+        version = (stat.st_ino, stat.st_mtime_ns, stat.st_ctime_ns, stat.st_size)
+        return _platform_allowlist_from_file(path, version)
+    except (OSError, UnicodeError):
+        return None
+
+
+def platform_operator_ids() -> frozenset[str]:
+    cache_key = "hrms.platform_operator_ids"
+    if has_request_context() and cache_key in request.environ:
+        return request.environ[cache_key]
+    raw = _read_platform_allowlist()
+    values = (value.strip() for value in (raw or "").split(","))
+    operator_ids = frozenset(value for value in values if value.isascii() and value.isdigit())
+    if has_request_context():
+        request.environ[cache_key] = operator_ids
+    return operator_ids
+
+
+def is_platform_operator(admin) -> bool:
+    return bool(
+        has_app_context() and admin and admin.tenant_id == 1 and admin.is_active
+        and not admin.is_exited and str(admin.id) in platform_operator_ids()
+    )
+
+
+def is_platform_super_admin(claims: Optional[dict] = None) -> bool:
+    """Check the authenticated account against the explicit Tenant 1 assignment."""
+    if not has_app_context():
         return False
-    if tid != DEFAULT_TENANT_ID:
+    claims = _jwt_claims(claims)
+    from . import db
+    from .models.Admin_models import Admin
+    from .tenant_context import is_session_token
+
+    identity = str(claims.get("sub") or "")
+    if str(claims.get("tenant_id")) != "1" or not is_session_token(claims) or identity not in platform_operator_ids():
         return False
-    emp_type = claims.get("emp_type") or ""
-    return _norm_emp_type(emp_type) in ADMIN_EMP_TYPES or is_super_admin_emp_type(emp_type)
+    return is_platform_operator(db.session.get(Admin, int(identity)))
 
 
 def jwt_is_module_staff(role_fn, claims: Optional[dict] = None) -> bool:
@@ -299,16 +334,38 @@ def can_access_admin_panel(claims: Optional[dict] = None) -> bool:
     claims = _jwt_claims(claims)
     if is_org_admin(claims):
         return True
+    if _is_current_actor(claims):
+        from .tenant_context import current_admin
+
+        actor = current_admin()
+        return bool(actor and is_department_admin_emp_type(actor.emp_type))
     return is_department_admin_emp_type(claims.get("emp_type") or "")
 
 
-def is_org_admin(claims: Optional[dict] = None) -> bool:
-    """Company Admin, or the platform Super Admin on tenant 1."""
+def is_native_org_admin(claims: Optional[dict] = None) -> bool:
+    """Company or platform administrator by their underlying account role."""
     claims = _jwt_claims(claims)
     emp_type = _norm_emp_type(claims.get("emp_type") or "")
     if emp_type in ADMIN_EMP_TYPES:
         return True
     return is_platform_super_admin(claims)
+
+
+def _is_current_actor(claims):
+    active_claims = _jwt_claims()
+    return bool(active_claims.get("sub") and claims.get("sub") == active_claims["sub"]
+                and claims.get("tenant_id") == active_claims.get("tenant_id"))
+
+
+def is_org_admin(claims: Optional[dict] = None) -> bool:
+    """Check the signed-in actor's current role and admin grant."""
+    claims = _jwt_claims(claims)
+    if _is_current_actor(claims):
+        from .module_access import has_company_admin_access
+        from .tenant_context import current_admin
+
+        return has_company_admin_access(current_admin())
+    return is_native_org_admin(claims)
 
 
 def is_hr_role(claims: Optional[dict] = None) -> bool:

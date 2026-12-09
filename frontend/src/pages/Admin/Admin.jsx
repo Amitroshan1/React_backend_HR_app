@@ -1,14 +1,18 @@
 import React, { useState, useMemo, useCallback } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 import {
   Activity,
+  ArrowUpRight,
   Building2,
   ClipboardCheck,
   PauseCircle,
 } from 'lucide-react';
 import { markAdminDepartmentVisit } from './adminVisit';
+import { getAdminWorkspaces } from './adminWorkspaces';
+import { useUser } from '../../components/layout/UserContext';
 import { useRefreshOnNavigate } from '../../hooks/useRefreshOnNavigate';
 import { formatDateDDMMYYYY } from '../../utils/dateFormat';
+import { isPlatformSuperAdmin } from '../../utils/planFeatures';
 import './AdminDashboard.css';
 import { getAccessToken, hasSignedInHint } from "../../utils/authSession";
 
@@ -67,7 +71,35 @@ function Panel({ title, description, linkLabel, onOpen, children }) {
   );
 }
 
-const Admin = () => {
+function CompanyDashboard({ user }) {
+  const workspaces = getAdminWorkspaces(user);
+
+  return (
+    <section className="admin-dash" aria-labelledby="company-workspaces-heading">
+      <header className="admin-dash__page-head">
+        <h1 id="company-workspaces-heading">Workspaces</h1>
+      </header>
+      {workspaces.length ? (
+        <div className="admin-dash__workspace-grid">
+          {workspaces.map(({ id, to, label, icon: Icon, description }) => (
+            <Link key={id} to={to} className="admin-dash__shortcut admin-dash__workspace-card" onClick={markAdminDepartmentVisit}>
+              <span className="admin-dash__shortcut-icon" aria-hidden><Icon size={23} /></span>
+              <span className="admin-dash__shortcut-text">
+                <strong>{label}</strong>
+                <span>{description}</span>
+              </span>
+              <ArrowUpRight className="admin-dash__workspace-arrow" size={17} aria-hidden />
+            </Link>
+          ))}
+        </div>
+      ) : (
+        <p className="admin-dash__empty">No workspaces are available for this account.</p>
+      )}
+    </section>
+  );
+}
+
+const PlatformDashboard = () => {
   const navigate = useNavigate();
   const [customers, setCustomers] = useState([]);
   const [customerCounts, setCustomerCounts] = useState(null);
@@ -291,4 +323,8 @@ const Admin = () => {
   );
 };
 
-export default Admin;
+export default function Admin() {
+  const { userData } = useUser();
+  const user = userData?.user;
+  return isPlatformSuperAdmin(user) ? <PlatformDashboard /> : <CompanyDashboard user={user} />;
+}

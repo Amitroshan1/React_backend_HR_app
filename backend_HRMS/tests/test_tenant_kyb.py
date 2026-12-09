@@ -35,6 +35,7 @@ def app(tmp_path):
         SQLALCHEMY_TRACK_MODIFICATIONS=False,
         JWT_SECRET_KEY="test-tenant-kyb-secret-key-32bytes",
         SHOW_DEPLOYMENT_GUIDE=True,
+        PLATFORM_SUPER_ADMIN_IDS="1",
         TESTING=True,
         BASE_URL="https://hr.example.test",
         UPLOADS_ROOT=str(tmp_path),

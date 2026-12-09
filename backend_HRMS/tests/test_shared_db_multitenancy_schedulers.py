@@ -61,6 +61,7 @@ def app():
         SQLALCHEMY_TRACK_MODIFICATIONS=False,
         JWT_SECRET_KEY="test-tenancy-schedulers-secret-32by",
         SHOW_DEPLOYMENT_GUIDE=True,
+        PLATFORM_SUPER_ADMIN_IDS="100",
         CUSTOMER_PLAN="essential",
         ZEPTO_API_KEY="test-key",
         ZEPTO_SENDER_EMAIL="noreply@platform.com",

@@ -22,10 +22,10 @@ _PRIVILEGED_EMP_TYPES = frozenset({
 
 
 def is_privileged_salary_viewer(admin) -> bool:
-    from .module_access import native_action_allowed
+    from .module_access import has_delegated_company_admin, native_action_allowed
 
     emp_type = (getattr(admin, "emp_type", None) or "").strip().lower()
-    if emp_type == "admin":
+    if emp_type == "admin" or has_delegated_company_admin(admin):
         return True
     module = "account" if emp_type.startswith("account") else "hr"
     return emp_type in _PRIVILEGED_EMP_TYPES and native_action_allowed(module)

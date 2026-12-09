@@ -661,13 +661,13 @@ def biometric_devices():
                 "status": "Online" if is_device_online(d) else "Offline",
             }
         )
-    from ..tenant_context import DEFAULT_TENANT_ID, get_current_tenant_id
+    from ..plan_features import is_platform_super_admin
 
     return jsonify(
         {
             "success": True,
             "online_timeout_seconds": timeout,
-            "can_reassign": get_current_tenant_id() == DEFAULT_TENANT_ID,
+            "can_reassign": is_platform_super_admin(),
             "devices": payload,
         }
     ), 200
@@ -685,12 +685,12 @@ def _device_payload(device):
 @jwt_required()
 @hr_required
 def assign_biometric_device(device_id):
-    """Set which company owns a device. Only the platform company can move one."""
+    """Set which company owns a device with platform operator authority."""
     from ..models.tenant import Tenant
-    from ..tenant_context import DEFAULT_TENANT_ID, get_current_tenant_id
+    from ..plan_features import is_platform_super_admin
 
-    if get_current_tenant_id() != DEFAULT_TENANT_ID:
-        return jsonify({"success": False, "message": "Only the platform company can move a device"}), 403
+    if not is_platform_super_admin():
+        return jsonify({"success": False, "message": "Platform operator access is required to move a device."}), 403
     data = request.get_json(silent=True) or {}
     try:
         target = int(data.get("tenant_id"))
