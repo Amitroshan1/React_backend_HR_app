@@ -11,7 +11,7 @@ from .manager_paging import manager_page
 from . import db
 from .datetime_utils import IST, utc_now
 from .leave_proxy_service import LeaveProxyError, create_proxy_leave_application
-from .leave_two_step import approver_levels, l1_admin_id, l2_admin_id
+from .manager_utils import resolve_manager_contact_for_employee
 from .models.Admin_models import Admin
 from .models.attendance import AttendanceChangeRequest, LeaveApplication, LeaveBalance, Punch, PunchSession, WorkFromHomeApplication
 from .models.notification import Notification
@@ -90,15 +90,20 @@ def _notify(admin_id, item, title, body):
         ))
 
 
-def _manager(employee, second=False):
-    admin_id = (l2_admin_id if second else l1_admin_id)(employee)
-    person = db.session.get(Admin, admin_id) if admin_id else None
-    if (
-        person and person.id != employee.id and person.is_active and not person.is_exited
-        and tenant_id_for_admin(person) == tenant_id_for_admin(employee)
-    ):
-        return person
-    return None
+def _assigned_managers(employee):
+    contact = resolve_manager_contact_for_employee(employee)
+    if not contact:
+        return []
+    manager_ids = dict.fromkeys((contact.l1_admin_id, contact.l2_admin_id, contact.l3_admin_id))
+    tenant_id = tenant_id_for_admin(employee)
+    managers = []
+    for admin_id in manager_ids:
+        if not admin_id or admin_id == employee.id:
+            continue
+        person = db.session.get(Admin, admin_id)
+        if person and person.is_active and not person.is_exited and tenant_id_for_admin(person) == tenant_id:
+            managers.append(person)
+    return managers
 
 
 def _name(person):
@@ -188,7 +193,7 @@ def _stage(employee, kind, source, day, leave_type, reason, end=None):
 
 
 def _change_mail(item, employee, event, actor=None):
-    """Tell the manager, HR, and the employee. A mail failure does not undo the request."""
+    """Tell the assigned managers, HR, and the employee."""
     try:
         from flask import current_app
 
@@ -196,7 +201,7 @@ def _change_mail(item, employee, event, actor=None):
 
         start, end = _span(item)
         when = start.isoformat() if start == end else f"{start.isoformat()} to {end.isoformat()}"
-        manager = _manager(employee, second=item.status == "L1 Approved")
+        manager_emails = [manager.email for manager in _assigned_managers(employee) if manager.email]
         hr = get_department_email("Human Resource", tenant_id_for_admin(employee)) or ""
         subject = f"Attendance change {event} · {when}"
         detail = (
@@ -213,23 +218,22 @@ def _change_mail(item, employee, event, actor=None):
         sender = (current_app.config.get("ZEPTO_SENDER_EMAIL") or "").strip()
         if not sender:
             return
-        if event == "submitted" and manager and manager.email:
-            send_email_via_zeptomail(sender, subject, detail, manager.email, cc_emails=[hr, employee.email])
-        elif event == "decided":
-            copies = [address for address in (hr, getattr(manager, "email", None)) if address]
-            if employee.email:
-                send_email_via_zeptomail(sender, subject, detail, employee.email, cc_emails=copies)
+        if event == "submitted" and manager_emails:
+            send_email_via_zeptomail(sender, subject, detail, manager_emails[0],
+                                    cc_emails=[*manager_emails[1:], hr, employee.email])
+        elif event == "decided" and employee.email:
+            send_email_via_zeptomail(sender, subject, detail, employee.email, cc_emails=[hr, *manager_emails])
     except Exception:
         from flask import current_app
         current_app.logger.exception("Attendance change email failed for request %s", getattr(item, "id", None))
 
 
 def _notify_assignment(employee, item):
-    manager = _manager(employee)
-    if manager:
+    managers = _assigned_managers(employee)
+    if not managers:
+        _refer_to_hr(item, "Assign a reporting manager so this request can be reviewed.")
+    for manager in managers:
         _notify(manager.id, item, "Attendance change to review", f"{_name(employee)} · {item.day.isoformat()}")
-    else:
-        _refer_to_hr(item, "Assign an L1 reporting manager so this request can be reviewed.")
 
 
 def stage_worked_during_leave(admin_id, day, reason):
@@ -500,17 +504,10 @@ def _apply_punch_correction(item, employee, *, closed_by="manager"):
     recompute_punch_aggregate(punch)
 
 
-def _second_step(item, employee):
-    if item.status != "L1 Approved":
-        return False
-    l1 = _manager(employee)
-    l2 = _manager(employee, second=True)
-    return bool(l1 and l2 and l1.id != l2.id and item.first_approver_id == l1.id)
-
-
-def _serialize(item, employee, actor):
-    second = _second_step(item, employee)
-    manager = _manager(employee, second=second) if item.status in OPEN else None
+def _serialize(item, employee, actor, *, managers=None):
+    if managers is None:
+        managers = _assigned_managers(employee) if item.status in OPEN else []
+    can_act = any(manager.id == actor.id for manager in managers)
     punch = _punch(employee.id, item.day)
     ticket = db.session.get(Query, item.support_query_id) if item.support_query_id else None
     original = item.original if isinstance(item.original, dict) else {}
@@ -519,9 +516,9 @@ def _serialize(item, employee, actor):
         "end_day": (item.end_day or item.day).isoformat(),
         "kind": item.kind, "source_id": item.source_id, "original": original,
         "leave_type": item.leave_type, "reason": item.reason, "status": item.status,
-        "revision": item.revision, "approver": _name(manager) if manager else None,
-        "can_act": bool(manager and manager.id == actor.id),
-        "can_amend": bool(manager and manager.id == actor.id and not second),
+        "revision": item.revision, "approver": ", ".join(_name(manager) for manager in managers) or None,
+        "can_act": can_act,
+        "can_amend": can_act,
         "requires_outcome": item.leave_type == REVIEW_WORK,
         "date_fixed": bool(item.kind == "leave" and punch and punch.punch_in),
         "can_withdraw": item.status == "Pending" and not (
@@ -872,8 +869,7 @@ def amend_mine(change_id):
         "previous": previous, "day": day.isoformat(), "leave_type": proposed,
         "status": item.status, "at": utc_now().isoformat(),
     }]
-    manager = _manager(actor)
-    if manager:
+    for manager in _assigned_managers(actor):
         _notify(manager.id, item, "Attendance change amended", f"{_name(actor)} · {day.isoformat()}")
     db.session.commit()
     return jsonify(success=True, request=_serialize(item, actor, actor))
@@ -910,12 +906,10 @@ def manager_queue():
 
     def visible(item):
         employee = db.session.get(Admin, item.admin_id)
-        if not approver_levels(actor, employee):
+        managers = _assigned_managers(employee)
+        if not any(manager.id == actor.id for manager in managers):
             return False
-        view = _serialize(item, employee, actor)
-        if not view["can_act"]:
-            return False
-        views[item.id] = view
+        views[item.id] = _serialize(item, employee, actor, managers=managers)
         return True
 
     rows, page = manager_page(query, AttendanceChangeRequest.id, visible)
@@ -953,19 +947,14 @@ def _decide(change_id, actor, *, company_role=None, company_action=None):
         block_reason = _company_decision_block(item, actor, company_role)
         if block_reason:
             _fail(block_reason, 403 if employee.id == actor.id else 409)
-    else:
-        second = _second_step(item, employee)
-        manager = _manager(employee, second=second)
-        if not manager or manager.id != actor.id:
-            _fail("Only the assigned approver for this step can make this decision.", 403)
+    elif not any(manager.id == actor.id for manager in _assigned_managers(employee)):
+        _fail("Only an assigned reporting manager can make this decision.", 403)
     data = _body()
     if item.status not in OPEN or type(data.get("revision")) is not int or item.revision != data["revision"]:
         _fail("The request has changed. Refresh before deciding.", 409)
     action = company_action if company else data.get("action")
     if action not in ("approve", "amend", "reject", "return"):
         _fail("Choose a valid decision.")
-    if not company and second and action == "amend":
-        _fail("Return the request for L1 review to change the proposal.", 409)
 
     correction = item.kind == "correction"
     source = None if correction else _source(item.kind, item.source_id, employee.id, lock=True)
@@ -1004,19 +993,7 @@ def _decide(change_id, actor, *, company_role=None, company_action=None):
                     _fail("Review the date on which the work was recorded.")
                 item.day = day
                 item.active_key = _active(employee.id, day)
-        next_manager = None
-        if not company and not second:
-            manager_l2 = _manager(employee, second=True)
-            configured_l2 = l2_admin_id(employee)
-            if configured_l2 and configured_l2 != manager.id and not manager_l2:
-                _fail("The assigned second approver is unavailable. Ask HR to correct the assignment.", 409)
-            if manager_l2 and manager_l2.id != actor.id:
-                next_manager = manager_l2
-        if next_manager:
-            item.status = "L1 Approved"
-            item.first_approver_id = actor.id
-            _notify(next_manager.id, item, "Attendance change awaiting final approval", f"{_name(employee)} · {item.day.isoformat()}")
-        elif correction:
+        if correction:
             from .Human_resource import _payroll_lock_error_for_leave_range
 
             if _payroll_lock_error_for_leave_range(employee.id, item.day, item.day):
@@ -1044,9 +1021,7 @@ def _decide(change_id, actor, *, company_role=None, company_action=None):
 
         queue_attendance_updated(employee_admin_id=employee.id, attendance_date=item.day, source="attendance_change")
     db.session.commit()
-    if item.status == "L1 Approved":
-        _change_mail(item, employee, "submitted")
-    elif item.status in ("Approved", "Rejected"):
+    if item.status in ("Approved", "Rejected"):
         _change_mail(item, employee, "decided", actor)
     return jsonify(success=True, request=_serialize(item, employee, actor))
 

@@ -70,7 +70,7 @@ export function ChangeRequestForm({ source, onClose, onSubmitted }) {
       </label>
       {error && <p className="attendance-change-alert attendance-change-alert--error" role="alert">{error}</p>}
       <div className="attendance-change-actions">
-        <button className="attendance-change-btn attendance-change-btn--primary" type="submit" disabled={busy}>Send to assigned manager</button>
+        <button className="attendance-change-btn attendance-change-btn--primary" type="submit" disabled={busy}>Send request</button>
         <button className="attendance-change-btn attendance-change-btn--ghost" type="button" disabled={busy} onClick={onClose}>Close</button>
       </div>
     </form>

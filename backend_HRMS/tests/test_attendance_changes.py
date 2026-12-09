@@ -153,7 +153,7 @@ def test_approved_wfh_conversion_preserves_other_dates_and_debits_once(case):
     assert LeaveBalance.query.filter_by(admin_id=2).one().casual_leave_balance == 3
 
 
-def test_two_levels_and_manager_amendment_preserve_punches(case):
+def test_manager_amendment_can_finalize_and_preserve_punches(case):
     client, source_id, day = case
     db.session.add(Admin(id=5, tenant_id=1, email="second@x.com", emp_id="M5",
                          first_name="Second", emp_type="Manager", circle="NHQ", is_active=True))
@@ -163,13 +163,9 @@ def test_two_levels_and_manager_amendment_preserve_punches(case):
                          punch_out=datetime.combine(day, time(13)), today_work="04:00:00"))
     db.session.commit()
     item = submit(client, source_id, day)
-    assert decide(client, item, actor=5).status_code == 403
-    amended = decide(client, item, action="amend", leave_type="Half Day Leave", note="Four hours worked.")
+    amended = decide(client, item, actor=5, action="amend", leave_type="Half Day Leave", note="Four hours worked.")
     assert amended.status_code == 200, amended.json
-    assert amended.json["request"]["status"] == "L1 Approved"
-    assert LeaveApplication.query.count() == 0
-    final = decide(client, amended.json["request"], actor=5)
-    assert final.status_code == 200, final.json
+    assert amended.json["request"]["status"] == "Approved"
     assert LeaveApplication.query.one().leave_type == "Half Day Leave"
     assert db.session.get(WorkFromHomeApplication, source_id).status == "Approved"
     assert Punch.query.one().punch_out == datetime.combine(day, time(13))
@@ -358,7 +354,10 @@ def test_cancel_leave_range_keeps_the_days_outside_it(case):
     assert kept == [(start, start), (end, end)]
 
 
-def test_submit_mails_the_manager_with_hr_and_employee_copied(case, monkeypatch):
+@pytest.mark.parametrize(("kind", "reviewer"), [("wfh", 1), ("leave", 5), ("correction", 6)])
+def test_change_notifies_all_managers_and_first_approval_is_final(case, monkeypatch, kind, reviewer):
+    from website.models.notification import Notification
+
     sent = []
 
     def capture(*args, **kwargs):
@@ -369,11 +368,77 @@ def test_submit_mails_the_manager_with_hr_and_employee_copied(case, monkeypatch)
     monkeypatch.setattr("website.email.get_department_email", lambda *args, **kwargs: "hr@example.test")
     client, source_id, day = case
     client.application.config["ZEPTO_SENDER_EMAIL"] = "noreply@example.test"
+    db.session.add_all([
+        Admin(id=5, tenant_id=1, email="second@x.com", emp_id="M5",
+              first_name="Second", emp_type="Manager", circle="NHQ", is_active=True),
+        Admin(id=6, tenant_id=1, email="third@x.com", emp_id="M6",
+              first_name="Third", emp_type="Manager", circle="NHQ", is_active=True),
+    ])
+    contact = db.session.get(ManagerContact, 1)
+    contact.l2_admin_id = 5
+    contact.l3_admin_id = 6
+    db.session.commit()
+
+    if kind == "correction":
+        day = date.today() - timedelta(days=2)
+        response = client.post("/changes/mine/punch-correction", headers=headers(2), json={
+            "day": day.isoformat(),
+            "sessions": [{"id": None, "punch_in": f"{day}T09:00", "punch_out": f"{day}T17:00"}],
+            "reason": "The original punches are missing for this date.",
+        })
+        assert response.status_code == 201, response.json
+        item = response.json["request"]
+    elif kind == "leave":
+        db.session.get(WorkFromHomeApplication, source_id).status = "Cancelled"
+        leave = LeaveApplication(admin_id=2, start_date=day, end_date=day, status="Pending",
+                                 leave_type="Casual Leave", reason="Original request")
+        db.session.add(leave)
+        db.session.commit()
+        item = submit(client, leave.id, day, kind="leave", leave_type="Cancel leave")
+    else:
+        item = submit(client, source_id, day)
+
+    assert item["approver"] == "One Mgr, Second, Third"
+    [(args, kwargs)] = sent
+    assert args[3] == "mgr@x.com"
+    assert set(kwargs["cc_emails"]) == {"second@x.com", "third@x.com", "dup@x.com", "hr@example.test"}
+    assert {notice.recipient_admin_id for notice in Notification.query.filter_by(
+        entity_type="attendance_change", entity_id=item["id"], title="Attendance change to review",
+    )} == {1, 5, 6}
+    for manager in (1, 5, 6):
+        queued, = client.get("/changes/manager", headers=headers(manager)).json["requests"]
+        assert queued["id"] == item["id"]
+        assert queued["can_act"] and queued["can_amend"]
+
+    approved = decide(client, item, actor=reviewer)
+    assert approved.status_code == 200, approved.json
+    assert approved.json["request"]["status"] == "Approved"
+    assert approved.json["request"]["history"][-1]["actor"] == reviewer
+    decision_args, decision_kwargs = sent[1]
+    assert decision_args[3] == "dup@x.com"
+    assert set(decision_kwargs["cc_emails"]) == {"mgr@x.com", "second@x.com", "third@x.com", "hr@example.test"}
+    for manager in (1, 5, 6):
+        assert client.get("/changes/manager", headers=headers(manager)).json["requests"] == []
+        assert decide(client, item, actor=manager).status_code == 409
+    assert len(sent) == 2
+
+
+def test_legacy_l1_approved_request_can_be_finalized_with_only_l3_assigned(case):
+    client, source_id, day = case
     item = submit(client, source_id, day)
-    assert item["id"]
-    assert sent
-    _args, kwargs = sent[0]
-    assert "hr@example.test" in kwargs["cc_emails"]
+    row = db.session.get(AttendanceChangeRequest, item["id"])
+    row.status = "L1 Approved"
+    row.first_approver_id = 1
+    contact = db.session.get(ManagerContact, 1)
+    contact.l1_admin_id = None
+    contact.l3_admin_id = 1
+    db.session.commit()
+
+    queued, = client.get("/changes/manager", headers=headers(1)).json["requests"]
+    assert queued["approver"] == "One Mgr"
+    result = decide(client, queued)
+    assert result.status_code == 200, result.json
+    assert result.json["request"]["status"] == "Approved"
 
 
 @pytest.mark.parametrize("end_offset", [0, 1])
@@ -597,14 +662,10 @@ def test_each_session_is_editable_but_applied_only_at_final_approval(case):
     assert response.json["request"]["proposed_times"]["work_hours"] == "7:00:00"
     item = response.json["request"]
     assert decide(client, item, actor=2).status_code == 403
-    assert decide(client, item, actor=5).status_code == 403
     assert sessions[1].clock_out == at(12)
-    l1 = decide(client, item)
-    assert l1.json["request"]["status"] == "L1 Approved"
-    db.session.refresh(sessions[1])
-    assert sessions[1].clock_out == at(12)
-    final = decide(client, l1.json["request"], actor=5)
+    final = decide(client, item, actor=5)
     assert final.status_code == 200, final.json
+    assert final.json["request"]["status"] == "Approved"
     db.session.refresh(punch)
     assert punch.punch_out == at(17)
     assert punch.today_work == "7:00:00"
