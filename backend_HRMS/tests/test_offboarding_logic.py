@@ -23,6 +23,12 @@ obs = _load()
 
 
 class TestOffboardingLogic(unittest.TestCase):
+    def test_sla_overdue_starts_on_the_fifth_day(self):
+        today = obs.date(2026, 12, 8)
+        self.assertTrue(obs.noc_requested_at_is_overdue(obs.datetime(2026, 12, 3, 9, 0), today))
+        self.assertFalse(obs.noc_requested_at_is_overdue(obs.datetime(2026, 12, 4, 9, 0), today))
+        self.assertFalse(obs.noc_requested_at_is_overdue(None, today))
+
     def test_status_clearance_when_noc_pending(self):
         status = obs.compute_offboarding_status(
             is_exited=False,

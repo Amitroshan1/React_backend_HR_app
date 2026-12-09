@@ -6,7 +6,7 @@
 # https://solviotec.com/api/leave
 
 from flask import Blueprint, request, current_app, jsonify, json, send_file
-from .models.attendance import Punch, WorkFromHomeApplication, LeaveApplication, LeaveBalance, LEAVE_REASON_MAX_LEN
+from .models.attendance import AttendanceChangeRequest, Punch, WorkFromHomeApplication, LeaveApplication, LeaveBalance, LEAVE_REASON_MAX_LEN
 from flask_jwt_extended import jwt_required, get_jwt, get_jwt_identity
 from .models.expense import ExpenseClaimHeader, ExpenseLineItem
 from .models.Admin_models import Admin
@@ -16,7 +16,7 @@ from .models.holiday_calendar import HolidayCalendar
 from .master_data_tenancy import holiday_query, holiday_scope_clause
 from .circle_transfer_utils import circle_on_date
 from .models.manager_model import ManagerContact
-from sqlalchemy import or_, func
+from sqlalchemy import and_, or_, func
 from .email import send_wfh_approval_email_to_managers,send_claim_submission_email,send_resignation_email,send_resignation_revoked_email,send_leave_applied_email,send_noc_request_email,send_noc_application_department_email
 from .manager_utils import find_manager_contact
 from .upload_tenancy import tenant_upload_path
@@ -657,10 +657,25 @@ def leave_page_summary():
     from .compoff_utils import get_effective_comp_balance
     total_compoff = get_effective_comp_balance(admin.id)
 
-    # -------- FETCH ALL LEAVE APPLICATIONS --------
-    leave_applications = LeaveApplication.query.filter_by(
-        admin_id=admin.id
-    ).order_by(LeaveApplication.created_at.desc()).all()
+    model = LeaveApplication
+    history = model.query.filter_by(admin_id=admin.id)
+    earliest, latest = history.with_entities(func.min(model.start_date), func.max(model.end_date)).one()
+    today = datetime.now(IST).date()
+    month_end = today.replace(day=calendar.monthrange(today.year, today.month)[1])
+    usage = dict(history.filter(
+        model.start_date.between(today.replace(day=1), month_end),
+        model.status.notin_(("Cancelled", "Rejected")),
+        model.leave_type.in_(("Casual Leave", "Compensatory Leave")),
+    ).with_entities(model.leave_type, func.count(model.id)).group_by(model.leave_type).all())
+    year = request.args.get("year", type=int)
+    month = request.args.get("month", type=int)
+    if "year" in request.args:
+        if not year or not 1 <= year <= 9999 or ("month" in request.args and not 1 <= (month or 0) <= 12):
+            return jsonify(success=False, message="Invalid request period"), 400
+        start = date(year, month or 1, 1)
+        end = date(year, month, calendar.monthrange(year, month)[1]) if month else date(year, 12, 31)
+        history = history.filter(model.start_date <= end, model.end_date >= start)
+    leave_applications = history.order_by(model.created_at.desc(), model.id.desc()).limit(7).all()
 
     applications = []
 
@@ -684,7 +699,14 @@ def leave_page_summary():
             "CL": total_cl,
             "COMPOFF": total_compoff
         },
-        "applications": applications
+        "applications": applications,
+        "history_year_bounds": [min(today.year, earliest.year if earliest else today.year),
+                                max(today.year, latest.year if latest else today.year)],
+        "usage": {
+            "casual": usage.get("Casual Leave", 0),
+            "comp_off": usage.get("Compensatory Leave", 0),
+            "optional_used": _has_optional_leave_for_year(admin.id, today.year),
+        },
     }), 200
 
 
@@ -1257,7 +1279,9 @@ def get_wfh_applications():
 
     applications = WorkFromHomeApplication.query.filter_by(
         admin_id=admin.id
-    ).order_by(WorkFromHomeApplication.created_at.desc()).all()
+    ).order_by(
+        WorkFromHomeApplication.created_at.desc(), WorkFromHomeApplication.id.desc()
+    ).limit(7).all()
 
     def _iso(d):
         return d.isoformat() if d and hasattr(d, 'isoformat') else str(d)
@@ -1276,6 +1300,56 @@ def get_wfh_applications():
             for w in applications
         ]
     }), 200
+
+
+@leave.route("/request-details/<kind>/<int:request_id>", methods=["GET"])
+@jwt_required()
+def employee_request_details(kind, request_id):
+    model = {"leave": LeaveApplication, "wfh": WorkFromHomeApplication}.get(kind)
+    admin = current_admin()
+    row = model.query.filter_by(admin_id=admin.id, id=request_id).first() if model and admin else None
+    if row is None:
+        return jsonify(success=False, message="Request not found."), 404
+
+    change_model = AttendanceChangeRequest
+    linked = and_(change_model.kind == kind, or_(
+        change_model.source_id == row.id,
+        change_model.original["original_source_id"].as_integer() == row.id,
+    ))
+    if kind == "leave":
+        linked = or_(linked, and_(
+            change_model.kind.in_(("leave", "wfh")),
+            change_model.original["result_leave_id"].as_integer() == row.id,
+        ))
+    changes = change_model.query.filter(change_model.admin_id == admin.id, linked).order_by(
+        change_model.created_at.desc(), change_model.id.desc(),
+    ).all()
+    return jsonify(success=True, request={
+        "id": row.id,
+        "type": row.leave_type if kind == "leave" else "Work From Home",
+        "start_date": row.start_date.isoformat(),
+        "end_date": row.end_date.isoformat(),
+        "created_at": isoformat_api(row.created_at),
+        "approved_at": isoformat_api(row.final_approved_at),
+        "status": row.status or "Pending",
+        "reason": row.reason,
+        "paid_days": row.deducted_days if kind == "leave" else None,
+        "unpaid_days": row.extra_days if kind == "leave" else None,
+        "decisions": row.decision_history or [],
+        "changes": [{
+            "id": change.id,
+            "start_date": change.day.isoformat(),
+            "end_date": (change.end_day or change.day).isoformat(),
+            "created_at": isoformat_api(change.created_at),
+            "original_type": (change.original or {}).get("leave_type") or
+                             ("Work From Home" if change.kind == "wfh" else row.leave_type),
+            "original_status": (change.original or {}).get("status"),
+            "outcome": change.leave_type,
+            "reason": change.reason,
+            "status": change.status,
+            "decisions": change.history or [],
+        } for change in changes],
+    })
 
 
 @leave.route("/requests/<int:leave_id>/cancel", methods=["POST"])

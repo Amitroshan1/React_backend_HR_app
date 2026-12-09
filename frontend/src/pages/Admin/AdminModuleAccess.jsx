@@ -222,7 +222,7 @@ export default function AdminModuleAccess() {
   return (
     <main className="module-access-page">
       <header className="module-access-page__header">
-        <Link to="/admin/mailboxes"><ArrowLeft size={16} /> Company settings</Link>
+        <Link to="/admin/mailboxes"><ArrowLeft size={16} /> Company policy</Link>
         <h1><ShieldCheck size={27} /> Module access</h1>
         <p>Grant or block multiple modules for an employee in one save.</p>
       </header>

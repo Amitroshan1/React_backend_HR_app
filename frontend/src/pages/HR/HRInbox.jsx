@@ -9,8 +9,8 @@ const HR_API_BASE = '/api/HumanResource';
 
 const TYPE_LABELS = {
   probation: 'Probation',
-  noc: 'NOC',
-  noc_application: 'NOC application',
+  noc: 'Exit clearance',
+  noc_application: 'Employee letter',
   exit: 'Separation',
   leave: 'Leave / WFH',
   salary_revision: 'Salary revision',
@@ -18,8 +18,8 @@ const TYPE_LABELS = {
 
 const INBOX_FILTERS = [
   { summaryKey: 'probation', filter: 'probation', label: 'Probation', chipClass: 'probation' },
-  { summaryKey: 'noc_pending', filter: 'noc', label: 'NOC', chipClass: 'noc' },
-  { summaryKey: 'noc_applications', filter: 'noc_application', label: 'NOC applications', chipClass: 'noc' },
+  { summaryKey: 'noc_pending', filter: 'noc', label: 'Exit clearances', chipClass: 'noc' },
+  { summaryKey: 'noc_applications', filter: 'noc_application', label: 'Employee letters', chipClass: 'noc' },
   { summaryKey: 'exit_pipeline', filter: 'exit', label: 'Separations', chipClass: 'exit' },
   { summaryKey: 'leave_pending', filter: 'leave', label: 'Leave', chipClass: 'leave' },
   { summaryKey: 'salary_revision', filter: 'salary_revision', label: 'Salary rev.', chipClass: 'salary_revision' },
@@ -80,6 +80,10 @@ export const HRInbox = ({ onBack, onNavigate }) => {
       });
       return;
     }
+    if (item.deep_link_view === 'separation_detail' && item.resignation_id) {
+      onNavigate('separation_detail', { resignationId: item.resignation_id });
+      return;
+    }
     onNavigate(item.deep_link_view, item.deep_link_filters ? { leaveContext: item.deep_link_filters } : undefined);
   };
 
@@ -108,7 +112,7 @@ export const HRInbox = ({ onBack, onNavigate }) => {
         <div>
           <p className="hr-inbox-hero__eyebrow"><Inbox size={14} aria-hidden /> Unified queue</p>
           <h2>HR Inbox</h2>
-          <p>Pending probation decisions, NOC clearances, separations, leave, and salary revisions.</p>
+          <p>Pending probation decisions, exit clearances, employee letters, separations, leave, and salary revisions.</p>
         </div>
         <div className="hr-inbox-hero__actions">
           <span className="hr-inbox-total-pill">

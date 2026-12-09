@@ -139,7 +139,7 @@ export default function AdminDocumentBranding() {
   return (
     <main className="mbox-page">
       <div className="mbox-shell branding-shell">
-        <Link className="mbox-back" to="/admin/mailboxes"><ArrowLeft size={16} aria-hidden /> Company settings</Link>
+        <Link className="mbox-back" to="/admin/mailboxes"><ArrowLeft size={16} aria-hidden /> Company policy</Link>
         <header className="mbox-hero branding-header">
           <div>
             <h1>Document branding</h1>

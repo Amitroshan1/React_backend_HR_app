@@ -159,11 +159,12 @@
 
 import React, { useState, useEffect } from 'react';
 import { Toast } from './ui/Toast';
+import { Link } from 'react-router-dom';
 import './Wfh.css';
 import { useRefreshOnNavigate } from '../../hooks/useRefreshOnNavigate';
 import { formatDate } from '../../utils/dateFormat';
 import { errorFromApiResponse, getApiErrorMessage } from '../../utils/apiError';
-import { AttendanceChanges } from "../Attendance/AttendanceChanges";
+import { AttendanceChanges, ChangeRequestDialog } from "../Attendance/AttendanceChanges";
 import { notifyApiFailure } from '../../utils/notify';
 import { getAccessToken } from "../../utils/authSession";
 
@@ -373,7 +374,6 @@ export const Wfh = () => {
               <tr>
                 <th>From Date</th>
                 <th>To Date</th>
-                <th>Reason</th>
                 <th>Applied On</th>
                 <th>Status</th>
                 <th>Actions</th>
@@ -382,18 +382,17 @@ export const Wfh = () => {
             <tbody>
               {loading ? (
                 <tr>
-                  <td colSpan="6" className="wfh-empty-state">Loading...</td>
+                  <td colSpan="5" className="wfh-empty-state">Loading...</td>
                 </tr>
               ) : requests.length === 0 ? (
                 <tr>
-                  <td colSpan="6" className="wfh-empty-state">No WFH requests found.</td>
+                  <td colSpan="5" className="wfh-empty-state">No WFH requests found.</td>
                 </tr>
               ) : (
                 requests.map(req => (
                   <tr key={req.id}>
                     <td data-label="From Date">{formatDate(req.start_date)}</td>
                     <td data-label="To Date">{formatDate(req.end_date)}</td>
-                    <td data-label="Reason">{req.reason}</td>
                     <td data-label="Applied On">{formatDate(req.created_at)}</td>
                     <td data-label="Status">
                       <span className={['pending','approved','rejected','cancelled'].includes((req.status || 'pending').toLowerCase()) 
@@ -403,6 +402,7 @@ export const Wfh = () => {
                       </span>
                     </td>
                     <td data-label="Actions" className="wfh-actions-col">
+                      <Link className="request-details-link" to={`/wfh/${req.id}`}>View details</Link>
                       {req.status === 'Pending' ? (
                         <button
                           type="button"
@@ -416,7 +416,7 @@ export const Wfh = () => {
                         <button type="button" className="wfh-cancel-btn" onClick={() => setChangeSource({
                           id: req.id, kind: "wfh", from: req.start_date, to: req.end_date,
                         })}>Convert to Leave</button>
-                      ) : "—"}
+                      ) : null}
                     </td>
                   </tr>
                 ))
@@ -425,8 +425,14 @@ export const Wfh = () => {
           </table>
         </div>
       </div>
-      <AttendanceChanges kind="wfh" source={changeSource} onClose={() => setChangeSource(null)}
-        onUpdated={fetchWfhRequests} />
+      {changeSource && (
+        <ChangeRequestDialog
+          source={changeSource}
+          onClose={() => setChangeSource(null)}
+          onSubmitted={() => { setChangeSource(null); fetchWfhRequests(); }}
+        />
+      )}
+      <AttendanceChanges kind="wfh" onUpdated={fetchWfhRequests} />
     </div>
   );
 };

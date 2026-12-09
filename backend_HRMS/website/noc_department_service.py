@@ -114,6 +114,7 @@ def serialize_noc_row(row):
     eff_status = _effective_noc_row_status(row, res)
     return {
         "id": row.id,
+        "resignation_id": row.resignation_id,
         "department_key": dk,
         "department_label": NOC_DEPT_LABELS.get(dk, dk),
         "noc_date": _serialize_date(row.noc_date),

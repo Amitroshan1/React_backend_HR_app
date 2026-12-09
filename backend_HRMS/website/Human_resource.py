@@ -1787,6 +1787,12 @@ def hr_dashboard_api():
         ).count()
     )
 
+    pending_employee_letter_count = NocApplicationRequest.query.filter(
+        NocApplicationRequest.admin_id.in_(tenant_admin_ids()),
+        NocApplicationRequest.request_type != "exit_no_dues",
+        db.func.lower(db.func.coalesce(NocApplicationRequest.status, "")) == "pending",
+    ).count()
+
     return jsonify({
         "success": True,
         "date": today.isoformat(),
@@ -1800,6 +1806,7 @@ def hr_dashboard_api():
             "profile_completion_pct": avg_profile,
             "pending_noc_count": pending_noc_count,
             "pending_noc_application_count": pending_noc_application_count,
+            "pending_employee_letter_count": pending_employee_letter_count,
         },
         "anniversaries": anniversaries_list,
         "birthdays": birthdays_list,
@@ -2075,6 +2082,21 @@ def offboarding_dashboard():
         "success": True,
         **build_offboarding_dashboard(tenant_id=get_current_tenant_id()),
     }), 200
+
+
+@hr.route("/offboarding/noc-sla/<int:noc_id>/close", methods=["POST"])
+@jwt_required()
+@hr_required
+def close_offboarding_noc_sla(noc_id):
+    """HR closes one overdue department NOC from the offboarding dashboard."""
+    actor = current_admin()
+    if not actor:
+        return jsonify({"success": False, "message": "Sign in to continue."}), 401
+    request.get_json(silent=True)
+    from .offboarding_service import close_overdue_noc
+
+    payload, code = close_overdue_noc(actor, noc_id)
+    return jsonify(payload), code
 
 
 @hr.route("/separations", methods=["GET"])
@@ -5159,6 +5181,14 @@ def _hr_create_leave_on_behalf(
             "preview": dict(projection),
         }, 200
 
+    if status in ("Approved", "Rejected"):
+        from .leave_two_step import record_request_decision
+
+        record_request_decision(
+            leave_obj, approved_by or hr_admin,
+            "approve" if status == "Approved" else "reject", "HR application",
+        )
+
     try:
         db.session.add(leave_obj)
         db.session.commit()
@@ -5443,6 +5473,10 @@ def _hr_update_leave(
         db.session.rollback()
         return {"success": True, "dry_run": True, "admin_id": admin.id, "values": values, "preview": preview}, 200
 
+    from .leave_two_step import record_hr_request_update
+
+    record_hr_request_update(leave_obj, actor, old_data, approved_by)
+
     try:
         db.session.commit()
     except Exception as exc:
@@ -5619,6 +5653,10 @@ def _hr_update_wfh(wfh_id, payload, *, actor=None, actor_email=None, dry_run=Fal
     wfh_obj.status = next_status
     if next_reason:
         wfh_obj.reason = next_reason
+
+    from .leave_two_step import record_hr_request_update
+
+    record_hr_request_update(wfh_obj, actor, old_data, approved_by)
 
     try:
         db.session.commit()
@@ -8095,18 +8133,18 @@ def hr_list_employee_noc_applications():
 
     tenant_ids = tenant_admin_ids(tenant_id_for_admin(admin))
     admin_request_map = admin_requests_by_application(tenant_id_for_admin(admin))
-    rows = (
-        NocApplicationRequest.query.join(Admin, NocApplicationRequest.admin_id == Admin.id)
-        .filter(Admin.id.in_(tenant_ids))
-        .order_by(NocApplicationRequest.created_at.desc(), NocApplicationRequest.id.desc())
-        .all()
-    )
-    department_rows = NocDepartmentRequest.query.filter(
-        NocDepartmentRequest.admin_id.in_(tenant_ids)
-    ).order_by(NocDepartmentRequest.requested_at.desc(), NocDepartmentRequest.id.desc()).all()
+    letters_only = request.args.get("scope") == "letters"
+    query = NocApplicationRequest.query.filter(NocApplicationRequest.admin_id.in_(tenant_ids))
+    if letters_only:
+        query = query.filter(NocApplicationRequest.request_type != "exit_no_dues")
+    rows = query.order_by(NocApplicationRequest.created_at.desc(), NocApplicationRequest.id.desc()).all()
     department_rows_by_separation = {}
-    for department_row in department_rows:
-        department_rows_by_separation.setdefault(department_row.resignation_id, []).append(department_row)
+    if not letters_only:
+        department_rows = NocDepartmentRequest.query.filter(
+            NocDepartmentRequest.admin_id.in_(tenant_ids)
+        ).order_by(NocDepartmentRequest.requested_at.desc(), NocDepartmentRequest.id.desc()).all()
+        for department_row in department_rows:
+            department_rows_by_separation.setdefault(department_row.resignation_id, []).append(department_row)
     requests = []
     noc_department_labels = {
         "HR": "Human Resource",
@@ -9117,6 +9155,20 @@ def hr_probation_decision_route():
     if not admin:
         return jsonify({"success": False, "message": "Unauthorized user"}), 401
     return apply_hr_probation_decision(admin, request.get_json(silent=True))
+
+
+@hr.route("/probation-reviews/<int:review_id>/close", methods=["POST"])
+@jwt_required()
+@hr_required
+def close_overdue_probation_review_route(review_id):
+    """Close one overdue probation review without changing employment status."""
+    from .probation_api import close_overdue_probation_review
+
+    admin = current_admin()
+    if not admin:
+        return jsonify({"success": False, "message": "Sign in to continue."}), 401
+    request.get_json(silent=True, force=True)
+    return close_overdue_probation_review(admin, review_id)
 
 
 # Geo Analytics / Monitoring (Step 5) - visibility and tuning only; does not alter punch path.

@@ -62,15 +62,61 @@ def test_employee_history_pages_only_own_requests(case):
     db.session.commit()
 
     path = "/changes/mine/history"
-    first = client.get(path, headers=headers(2)).json
+    month = {"month": day.month, "year": day.year}
+    first = client.get(path, headers=headers(2), query_string=month).json
     assert [row["id"] for row in first["requests"]] == [12, 11, 10, 9, 8]
-    next_page = client.get(path, headers=headers(2), query_string={"before": first["next_cursor"]}).json
+    next_page = client.get(path, headers=headers(2), query_string={**month, "before": first["next_cursor"]}).json
     assert [row["id"] for row in next_page["requests"]] == [7, 6, 5, 4, 3]
-    last = client.get(path, headers=headers(2), query_string={"before": next_page["next_cursor"]}).json
+    last = client.get(path, headers=headers(2), query_string={**month, "before": next_page["next_cursor"]}).json
     assert [row["id"] for row in last["requests"]] == [2, 1]
     assert last["next_cursor"] is None
-    other = client.get(path, headers=headers(4, 2)).json
+    other = client.get(path, headers=headers(4, 2), query_string=month).json
     assert [row["id"] for row in other["requests"]] == [13]
+
+
+def test_history_pages_five_then_ten_inside_the_selected_month(case):
+    client, _, day = case
+    db.session.query(AttendanceChangeRequest).delete()
+    today = date.today()
+    previous = today.replace(day=1) - timedelta(days=1)
+    for row_id in range(1, 13):
+        db.session.add(AttendanceChangeRequest(
+            id=row_id, admin_id=2, day=today, kind="correction", source_id=0, original={},
+            leave_type="Punch correction", reason="Test attendance history.",
+            status="Approved" if row_id % 2 == 0 else "Pending",
+        ))
+    db.session.add(AttendanceChangeRequest(
+        id=20, admin_id=2, day=previous, end_day=today, kind="leave", source_id=0, original={},
+        leave_type="Casual Leave", reason="This request crosses into the current month.", status="Rejected",
+    ))
+    db.session.add(AttendanceChangeRequest(
+        id=21, admin_id=2, day=previous, kind="correction", source_id=0, original={},
+        leave_type="Punch correction", reason="This request stays in the earlier month.", status="Withdrawn",
+    ))
+    db.session.commit()
+
+    first = client.get("/changes/mine/history", headers=headers(2), query_string={"limit": "5"}).json
+    assert [row["id"] for row in first["requests"]] == [20, 12, 11, 10, 9]
+    more = client.get("/changes/mine/history", headers=headers(2), query_string={"limit": "10", "before": first["next_cursor"]}).json
+    assert [row["id"] for row in more["requests"]] == [8, 7, 6, 5, 4, 3, 2, 1]
+    assert more["next_cursor"] is None
+    earlier = client.get("/changes/mine/history", headers=headers(2), query_string={"month": previous.month, "year": previous.year}).json
+    assert [row["id"] for row in earlier["requests"]] == [21, 20]
+    assert client.get("/changes/mine/history", headers=headers(2), query_string={"limit": "3"}).status_code == 400
+    assert client.get("/changes/company", headers=headers(2)).status_code == 403
+
+    token = create_access_token(identity="1", additional_claims={"tenant_id": 1, "emp_type": "Admin"})
+    hr = {"Authorization": f"Bearer {token}"}
+    current = {"month": today.month, "year": today.year, "status": "approved", "limit": "5"}
+    approved = client.get("/changes/company", headers=hr, query_string=current).json
+    assert approved["summary"] == {"all": 13, "open": 6, "approved": 6, "rejected": 1}
+    assert [row["id"] for row in approved["requests"]] == [12, 10, 8, 6, 4]
+    rest = client.get("/changes/company", headers=hr, query_string={**current, "limit": "10", "before": approved["next_cursor"]}).json
+    assert [row["id"] for row in rest["requests"]] == [2]
+    assert rest["next_cursor"] is None
+    assert client.get("/changes/company", headers=hr, query_string={"month": 13, "year": today.year}).status_code == 400
+    db.session.query(AttendanceChangeRequest).delete()
+    db.session.commit()
 
 
 def test_punch_preview_only_reads_signed_in_employee(case):
@@ -208,10 +254,9 @@ def test_punch_correction_requires_manager_and_preserves_original_log(case):
     assert decide(client, item, actor=2).status_code == 403
     result = decide(client, item)
     assert result.status_code == 200, result.json
-    assert result.json["request"]["status"] == "Needs HR"
-    assert "17:00:00" in Query.query.one().query_text
-    assert Query.query.one().id == result.json["request"]["support_query_id"]
-    assert Punch.query.one().punch_out == original_out
+    assert result.json["request"]["status"] == "Approved"
+    assert Query.query.count() == 0
+    assert Punch.query.one().punch_out == datetime.combine(day, time(17))
 
 
 def test_employee_amendment_invalidates_a_stale_manager_decision(case):
@@ -289,3 +334,331 @@ def test_web_punch_during_approved_leave_opens_review_and_punch_out_still_works(
     pending, = client.get("/changes/manager", headers=headers(1)).json["requests"]
     assert pending["punch_out"]
 
+
+def test_cancel_leave_range_keeps_the_days_outside_it(case):
+    client, source_id, day = case
+    db.session.get(WorkFromHomeApplication, source_id).status = "Cancelled"
+    start, end = day - timedelta(days=1), day + timedelta(days=1)
+    leave = LeaveApplication(
+        admin_id=2, leave_type="Privilege Leave", status="Approved", reason="Family travel across the week",
+        start_date=start, end_date=end, deducted_days=3, requested_deducted_days=3,
+    )
+    db.session.add(leave)
+    db.session.commit()
+    response = client.post("/changes/mine", headers=headers(2), json={
+        "kind": "leave", "source_id": leave.id, "day": day.isoformat(), "end_day": day.isoformat(),
+        "leave_type": "Cancel leave", "reason": "I will work on the middle day of this leave.",
+    })
+    assert response.status_code == 201, response.json
+    approved = decide(client, response.json["request"])
+    assert approved.status_code == 200, approved.json
+    assert db.session.get(LeaveApplication, leave.id).status == "Cancelled"
+    kept = [(row.start_date, row.end_date) for row in LeaveApplication.query.filter_by(
+        admin_id=2, status="Approved").order_by(LeaveApplication.start_date)]
+    assert kept == [(start, start), (end, end)]
+
+
+def test_submit_mails_the_manager_with_hr_and_employee_copied(case, monkeypatch):
+    sent = []
+
+    def capture(*args, **kwargs):
+        sent.append((args, kwargs))
+        return True, "ok"
+
+    monkeypatch.setattr("website.email.send_email_via_zeptomail", capture)
+    monkeypatch.setattr("website.email.get_department_email", lambda *args, **kwargs: "hr@example.test")
+    client, source_id, day = case
+    client.application.config["ZEPTO_SENDER_EMAIL"] = "noreply@example.test"
+    item = submit(client, source_id, day)
+    assert item["id"]
+    assert sent
+    _args, kwargs = sent[0]
+    assert "hr@example.test" in kwargs["cc_emails"]
+
+
+@pytest.mark.parametrize("end_offset", [0, 1])
+def test_overnight_punch_correction_stays_on_shift_start(case, end_offset):
+    from website.models.attendance import PunchSession
+
+    client, _, _ = case
+    day = date.today() - timedelta(days=3)
+    start = datetime.combine(day, time(20))
+    end = datetime.combine(day + timedelta(days=end_offset), time(7))
+    reason = "The overnight shift ran late and my final punch was missing."
+    response = client.post("/changes/mine/punch-correction", headers=headers(2), json={
+        "day": day.isoformat(), "punch_in": start.isoformat(), "punch_out": end.isoformat(), "reason": reason,
+    })
+    assert response.status_code == 201, response.json
+    result = decide(client, response.json["request"])
+    assert result.status_code == 200, result.json
+    punch = Punch.query.one()
+    assert punch.punch_date == day
+    assert punch.punch_out == datetime.combine(day + timedelta(days=1), time(7))
+    assert punch.today_work == "11:00:00"
+    assert PunchSession.query.one().extended_hours_reason == reason
+
+
+def test_correction_keeps_separate_sessions_and_breaks(case):
+    from website.models.attendance import PunchSession
+    from website.punch_aggregate import recompute_punch_aggregate
+
+    client, _, _ = case
+    day = date.today() - timedelta(days=3)
+
+    def at(hour):
+        return datetime.combine(day, time(hour))
+
+    punch = Punch(admin_id=2, punch_date=day)
+    db.session.add(punch)
+    db.session.flush()
+    first = PunchSession(punch_id=punch.id, clock_in=at(9), clock_out=at(12))
+    last = PunchSession(punch_id=punch.id, clock_in=at(14), clock_out=at(17), repeat_reason="Break")
+    db.session.add_all([first, last])
+    recompute_punch_aggregate(punch)
+    db.session.commit()
+    request_data = {"day": day.isoformat(), "punch_in": at(8).isoformat(), "punch_out": at(18).isoformat(),
+                    "reason": "The first and last punches need correction."}
+    invalid = client.post("/changes/mine/punch-correction", headers=headers(2),
+                          json={**request_data, "punch_in": at(13).isoformat()})
+    assert invalid.status_code == 400
+    assert "conflict" in invalid.json["message"]
+    response = client.post("/changes/mine/punch-correction", headers=headers(2), json=request_data)
+    assert response.status_code == 201, response.json
+    result = decide(client, response.json["request"])
+    assert result.status_code == 200, result.json
+    db.session.refresh(punch)
+    assert punch.today_work == "8:00:00"
+    assert (first.clock_in, first.clock_out) == (at(8), at(12))
+    assert (last.clock_in, last.clock_out, last.repeat_reason) == (at(14), at(18), "Break")
+
+
+def test_punch_correction_rejects_future_and_overlapping_dates(case):
+    client, _, _ = case
+    day = date.today() - timedelta(days=3)
+    next_day = day + timedelta(days=1)
+    db.session.add(Punch(admin_id=2, punch_date=next_day, punch_in=datetime.combine(next_day, time(9)),
+                         punch_out=datetime.combine(next_day, time(17))))
+    db.session.commit()
+    values = {"day": day.isoformat(), "punch_in": datetime.combine(day, time(20)).isoformat(),
+              "reason": "I forgot to punch out after my overnight work."}
+    for finish, message in [
+        (datetime.combine(next_day, time(10)), "overlap"),
+        (datetime.combine(date.today() + timedelta(days=2), time(10)), "future"),
+    ]:
+        result = client.post("/changes/mine/punch-correction", headers=headers(2),
+                             json={**values, "punch_out": finish.isoformat()})
+        assert result.status_code == 400
+        assert message in result.json["message"]
+
+def test_new_single_session_requires_ordered_same_day_times(case):
+    client, _, _ = case
+    day = date.today() - timedelta(days=2)
+    values = {"day": day.isoformat(), "reason": "Both punches are missing from my attendance record."}
+
+    def send(out):
+        return client.post("/changes/mine/punch-correction", headers=headers(2), json={
+            **values, "sessions": [{"id": None, "punch_in": f"{day}T09:40", "punch_out": out}],
+        })
+
+    assert "after punch-in" in send(f"{day}T09:39").json["message"]
+    assert "after punch-in" in send(f"{day}T09:40").json["message"]
+    assert "affected date" in send(f"{day + timedelta(days=1)}T09:41").json["message"]
+    response = send(f"{day}T17:12")
+    assert response.status_code == 201, response.json
+    assert response.json["request"]["proposed_times"]["work_hours"] == "7:32:00"
+    assert Punch.query.count() == 0
+    assert decide(client, response.json["request"]).status_code == 200
+    assert Punch.query.one().today_work == "7:32:00"
+
+
+def test_each_session_is_editable_but_applied_only_at_final_approval(case):
+    from website.models.attendance import PunchSession
+    from website.punch_aggregate import recompute_punch_aggregate
+
+    client, _, _ = case
+    day = date.today() - timedelta(days=2)
+
+    def at(hour):
+        return datetime.combine(day, time(hour))
+
+    punch = Punch(admin_id=2, punch_date=day)
+    db.session.add_all([punch, Admin(id=5, tenant_id=1, email="second@x.com", emp_id="M5",
+                                    first_name="Second", emp_type="Manager", circle="NHQ", is_active=True)])
+    db.session.flush()
+    db.session.get(ManagerContact, 1).l2_admin_id = 5
+    sessions = [PunchSession(punch_id=punch.id, clock_in=at(start), clock_out=at(end)) for start, end in (
+        (8, 10), (11, 12), (14, 16),
+    )]
+    db.session.add_all(sessions)
+    recompute_punch_aggregate(punch)
+    db.session.commit()
+    preview = client.get(f"/changes/mine/punch-preview?day={day}", headers=headers(2)).json["punch"]
+    assert [row["id"] for row in preview["sessions"]] == [row.id for row in sessions]
+
+    edits = [
+        {"id": row.id, "punch_in": at(start).isoformat(), "punch_out": at(end).isoformat()}
+        for row, (start, end) in zip(sessions, [(8, 10), (11, 13), (14, 17)])
+    ]
+
+    def send(rows):
+        return client.post("/changes/mine/punch-correction", headers=headers(2), json={
+            "day": day.isoformat(), "sessions": rows, "reason": "I worked longer during two attendance sessions.",
+        })
+
+    assert send([edits[1], edits[0], edits[2]]).status_code == 409
+    for bad_start in (9, 10):
+        invalid = send([edits[0], {**edits[1], "punch_in": at(bad_start).isoformat()}, edits[2]])
+        assert invalid.status_code == 400
+        assert "must start after" in invalid.json["message"]
+
+    response = send(edits)
+    assert response.status_code == 201, response.json
+    assert response.json["request"]["proposed_times"]["work_hours"] == "7:00:00"
+    item = response.json["request"]
+    assert decide(client, item, actor=2).status_code == 403
+    assert decide(client, item, actor=5).status_code == 403
+    assert sessions[1].clock_out == at(12)
+    l1 = decide(client, item)
+    assert l1.json["request"]["status"] == "L1 Approved"
+    db.session.refresh(sessions[1])
+    assert sessions[1].clock_out == at(12)
+    final = decide(client, l1.json["request"], actor=5)
+    assert final.status_code == 200, final.json
+    db.session.refresh(punch)
+    assert punch.punch_out == at(17)
+    assert punch.today_work == "7:00:00"
+    assert sessions[1].clock_out == at(13)
+
+def hr_reviewer(actor_id, tenant_id=1, role="HR"):
+    db.session.add(Admin(id=actor_id, tenant_id=tenant_id, email=f"reviewer{actor_id}@example.test",
+                         emp_id=f"HR{actor_id}", first_name="Riya Shah",
+                         emp_type=role, circle="NHQ", is_active=True))
+    db.session.flush()
+    token = create_access_token(identity=str(actor_id), additional_claims={"tenant_id": tenant_id, "emp_type": role})
+    return {"Authorization": f"Bearer {token}"}
+
+
+def hr_approve(client, item, reviewer):
+    return client.post(f"/changes/company/{item['id']}/approve", headers=reviewer,
+                       json={"revision": item["revision"]})
+
+
+def test_hr_can_apply_punch_correction_and_employee_can_see_actual_reviewer(case):
+    client, _, _ = case
+    reviewer = hr_reviewer(20)
+    # HR can give the final decision even where the manager path has a second step.
+    hr_reviewer(21, role="Manager")
+    db.session.get(ManagerContact, 1).l2_admin_id = 21
+    db.session.commit()
+
+    day = date.today() - timedelta(days=2)
+    response = client.post("/changes/mine/punch-correction", headers=headers(2), json={
+        "day": day.isoformat(), "sessions": [{"id": None, "punch_in": f"{day}T15:52", "punch_out": f"{day}T16:52"}],
+        "reason": "The attendance punches were missing from my record.",
+    })
+    assert response.status_code == 201, response.json
+    item = response.json["request"]
+    assert Punch.query.filter_by(admin_id=2).count() == 0
+    filters = {"year": day.year, "month": day.month}
+    queue = client.get("/changes/company", headers=reviewer, query_string=filters).json
+    assert queue["requests"][0]["can_company_approve"] is True
+
+    result = hr_approve(client, item, reviewer)
+    assert result.status_code == 200, result.json
+    punch = Punch.query.filter_by(admin_id=2, punch_date=day).one()
+    assert punch.today_work == "1:00:00"
+    assert punch.sessions[0].closed_by == "hr"
+    employee_history = client.get("/changes/mine/history", headers=headers(2), query_string=filters).json
+    approved = employee_history["requests"][0]
+    assert approved["status"] == "Approved"
+    assert approved["history"][-1]["actor"] == 20
+    assert approved["history"][-1]["actor_role"] == "HR"
+    assert approved["history"][-1]["name"] == "Riya Shah"
+    assert approved["history"][-1]["at"]
+    assert hr_approve(client, item, reviewer).status_code == 409
+    assert decide(client, item).status_code == 409
+
+
+def test_hr_approval_enforces_access_tenant_payroll_and_self_review(case, monkeypatch):
+    from website.models.company_setting import EmployeeModuleAccess
+
+    client, source_id, day = case
+    reviewer = hr_reviewer(20)
+    read_only = hr_reviewer(21)
+    cross_tenant = hr_reviewer(22, tenant_id=2)
+    delegated = hr_reviewer(23, role="Employee")
+    db.session.add_all([
+        EmployeeModuleAccess(tenant_id=1, admin_id=21, overrides={"hr": {"mode": "view"}}),
+        EmployeeModuleAccess(tenant_id=1, admin_id=23, overrides={"hr": {"mode": "manage"}}),
+    ])
+    db.session.commit()
+    item = submit(client, source_id, day)
+    for actor_headers in (headers(2), read_only, delegated):
+        assert hr_approve(client, item, actor_headers).status_code == 403
+    assert hr_approve(client, item, cross_tenant).status_code == 404
+    filters = {"year": day.year, "month": day.month}
+    queue = client.get("/changes/company", headers=read_only, query_string=filters).json
+    assert not queue["requests"][0].get("can_company_approve")
+
+    own = AttendanceChangeRequest(admin_id=20, kind="correction", source_id=0, day=day,
+                                  original={}, leave_type="Correct punch times", reason="My record is missing.")
+    db.session.add(own)
+    db.session.commit()
+    assert hr_approve(client, {"id": own.id, "revision": own.revision}, reviewer).status_code == 403
+
+    with monkeypatch.context() as patch:
+        patch.setattr("website.Human_resource._payroll_lock_error_for_leave_range", lambda *_: "Payroll is locked.")
+        result = hr_approve(client, item, reviewer)
+        assert result.status_code == 409, result.json
+        assert "locked" in result.json["message"]
+        assert db.session.get(AttendanceChangeRequest, item["id"]).status == "Pending"
+        assert db.session.get(WorkFromHomeApplication, source_id).status == "Approved"
+
+    result = hr_approve(client, item, reviewer)
+    assert result.status_code == 200, result.json
+    assert result.json["request"]["status"] == "Approved"
+    assert db.session.get(WorkFromHomeApplication, source_id).status == "Cancelled"
+    assert LeaveApplication.query.filter_by(admin_id=2, start_date=day, status="Approved").count() == 1
+
+def test_hr_rejects_punch_correction_with_reason_and_cannot_change_final_decision(case):
+    client, _, _ = case
+    reviewer = hr_reviewer(20)
+    read_only = hr_reviewer(21)
+    from website.models.company_setting import EmployeeModuleAccess
+
+    db.session.add(EmployeeModuleAccess(tenant_id=1, admin_id=21, overrides={"hr": {"mode": "view"}}))
+    db.session.commit()
+
+    day = date.today() - timedelta(days=2)
+    created = client.post("/changes/mine/punch-correction", headers=headers(2), json={
+        "day": day.isoformat(), "sessions": [{"id": None, "punch_in": f"{day}T15:52", "punch_out": f"{day}T16:52"}],
+        "reason": "The work session was not captured by the clock.",
+    })
+    assert created.status_code == 201, created.json
+    item = created.json["request"]
+    url = f"/changes/company/{item['id']}/reject"
+    filters = {"year": day.year, "month": day.month}
+
+    row = client.get("/changes/company", headers=reviewer, query_string=filters).json["requests"][0]
+    assert row["can_company_approve"] and row["can_company_reject"]
+    assert row["company_decision_block"] is None
+    row = client.get("/changes/company", headers=read_only, query_string=filters).json["requests"][0]
+    assert not row["can_company_approve"] and not row["can_company_reject"]
+    assert "view-only" in row["company_decision_block"]
+
+    assert client.post(url, headers=read_only, json={"revision": item["revision"], "note": "Unverified."}).status_code == 403
+    assert client.post(url, headers=reviewer, json={"revision": item["revision"]}).status_code == 400
+    assert client.post(url, headers=reviewer, json={"revision": item["revision"] + 1, "note": "Unverified."}).status_code == 409
+    reason = "Please verify these times against the shift record."
+    result = client.post(url, headers=reviewer, json={"revision": item["revision"], "note": reason})
+    assert result.status_code == 200, result.json
+    assert result.json["request"]["status"] == "Rejected"
+    assert Punch.query.filter_by(admin_id=2, punch_date=day).count() == 0
+    assert hr_approve(client, item, reviewer).status_code == 409
+
+    history = client.get("/changes/mine/history", headers=headers(2), query_string=filters).json["requests"][0]
+    assert history["status"] == "Rejected"
+    assert history["history"][-1]["actor_role"] == "HR"
+    assert history["history"][-1]["name"] == "Riya Shah"
+    assert history["history"][-1]["note"] == reason
+    assert history["history"][-1]["at"]

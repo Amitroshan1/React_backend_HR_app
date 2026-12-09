@@ -23,6 +23,7 @@ import HrRequestHistory, { getRequestHistorySeenAt, markRequestHistorySeen } fro
 import { LeaveAccrualSummary } from './LeaveAccrualSummary';
 import { HolidayCalendar } from './HolidayCalendar';
 import { LeaveApplicationUpdation } from './LeaveApplicationUpdation';
+import { HrAttendanceChanges } from './HrAttendanceChanges';
 import { HRProxyLeaveReport } from './HRProxyLeaveReport';
 import { ExEmployeeDocumentSharing } from './ExEmployeeDocumentSharing';
 import { HRAssessmentInvite } from './HRAssessmentInvite';
@@ -65,6 +66,7 @@ const HR_PANEL_VIEWS = [
   'circle_transfer_history',
   'newsfeed',
   'leave_updation',
+  'attendance_change_requests',
   'proxy_leave_report',
   'assessment_invite',
   'update_manager',
@@ -1347,6 +1349,7 @@ export const Hr = () => {
     validViews: HR_PANEL_VIEWS,
   });
   const [selectedSeparationId, setSelectedSeparationId] = useState(null);
+  const [separationOrigin, setSeparationOrigin] = useState('offboarding_dashboard');
   const [nocRequestsOrigin, setNocRequestsOrigin] = useState('hr_inbox');
   const initialHrSearch = readHrSearchFromUrl();
   const [showSearchResults, setShowSearchResults] = useState(initialHrSearch.showResults);
@@ -1925,7 +1928,7 @@ export const Hr = () => {
     { title: 'Active', value: String(counts.today_punch_in_count), subtitle: 'Punched in', icon: UserCheck, color: 'teal' },
     { title: 'OffBoard', value: String(counts.exits_this_month ?? 0), subtitle: 'This month', icon: TrendingDown, color: 'red', destination: 'exits_report', notificationCount: counts.separations_attention ?? 0, notificationLabel: 'separation requests awaiting HR action' },
     { title: 'Probation', value: String(counts.probations_ending_30_days ?? 0), subtitle: '≤30 days', icon: AlertTriangle, color: 'amber', notificationCount: counts.inbox_probation ?? 0, notificationLabel: 'probation reviews awaiting HR action', destination: 'probation_reviews' },
-    { title: 'NOC', value: String((counts.pending_noc_count ?? 0) + (counts.pending_noc_application_count ?? 0)), subtitle: 'Pending', icon: FileCheck, color: 'pink', notificationCount: (counts.pending_noc_count ?? 0) + (counts.pending_noc_application_count ?? 0), notificationLabel: 'NOC requests awaiting HR action', destination: 'noc_requests' },
+    { title: 'Employee letters', value: String(counts.pending_employee_letter_count ?? 0), subtitle: 'Pending', icon: FileCheck, color: 'pink', notificationCount: (counts.pending_employee_letter_count ?? 0), notificationLabel: 'letter requests awaiting HR action', destination: 'noc_requests' },
   ];
 
   const updateOptions = [
@@ -1938,6 +1941,7 @@ export const Hr = () => {
     { title: 'Circle Transfer History', icon: ArrowRightLeft, description: 'View circle changes with effective dates' },
     { title: 'News Feed', icon: Newspaper, description: 'Company announcements' },
     { title: 'Leave Application Updation', icon: FileText, description: 'Update leave dates/status with auto balance sync' },
+    { title: 'Attendance change requests', icon: Clock, description: 'See leave, work-from-home, and punch changes after the manager decides' },
     { title: 'Proxy Leave Report', icon: BarChart3, description: 'HR/manager leaves applied on behalf of employees' },
     { title: 'Assessment Invite', icon: FileCheck, description: 'Send secure 15-minute assessment links and evaluate submissions' },
     { title: 'Update Manager', icon: UserCog, description: 'Change manager assignments' },
@@ -1947,7 +1951,7 @@ export const Hr = () => {
     { title: 'Add Locations', icon: MapPin, description: 'Add office locations' },
     { title: 'Geo Analytics', icon: BarChart3, description: 'Geo monitoring, audit, config tuning, and troubleshooting' },
     { title: 'Offboarding Dashboard', icon: TrendingDown, description: 'Separation requests, NOC clearances, and Admin exit submit' },
-    { title: 'NOC Requests', icon: FileCheck, description: 'Review employee NOC applications and HR department clearances' },
+    { title: 'Employee Letters', icon: FileCheck, description: 'Prepare employee letters and track Admin approval' },
     { title: 'Ex-Employee Document Sharing', icon: Share2, description: 'Send time-limited document links to former staff' },
     { title: 'Leave Accrual Monitor', icon: FileCheck, description: 'Monitor PL/CL scheduler runs' },
     { title: 'Probation Reviews', icon: UserCheck, description: 'Review manager feedback and record probation decisions' },
@@ -2477,6 +2481,8 @@ export const Hr = () => {
       setView('newsfeed');
     } else if (title === 'Leave Application Updation') {
       setView('leave_updation');
+    } else if (title === 'Attendance change requests') {
+      setView('attendance_change_requests');
     } else if (title === 'Proxy Leave Report') {
       setView('proxy_leave_report');
     } else if (title === 'Assessment Invite') {
@@ -2507,7 +2513,7 @@ export const Hr = () => {
   else if (title === 'Add Assets') {
     setView('add_assets');
   }
-  else if (title === 'NOC Requests') {
+  else if (title === 'Employee Letters') {
     setNocRequestsOrigin('updates');
     setView('noc_requests');
   }
@@ -2554,6 +2560,10 @@ if (view === 'ex_employee_doc_share') {
             setLeaveUpdationContext(ctx.leaveContext);
             setView('leave_updation');
             return;
+          }
+          if (targetView === 'separation_detail' && ctx?.resignationId) {
+            setSelectedSeparationId(ctx.resignationId);
+            setSeparationOrigin('hr_inbox');
           }
           if (targetView === 'noc_requests' || targetView === 'noc_application_requests') {
             setNocRequestsOrigin('hr_inbox');
@@ -2663,6 +2673,9 @@ if (view === 'ex_employee_doc_share') {
   if (view === 'newsfeed') {
   return <AddNewsFeed onBack={() => setView('updates')} empTypeOptions={masterOptions.departments} circleOptions={masterOptions.circles} />;
 }
+if (view === 'attendance_change_requests') {
+  return <HrAttendanceChanges onBack={() => setView('updates')} />;
+}
 if (view === 'leave_updation'){
   return (
     <LeaveApplicationUpdation
@@ -2700,24 +2713,25 @@ if (view === 'exit_employee') {
   return <ExitEmployee onBack={() => setView('offboarding_dashboard')} />;
 }
 
-if (view === 'separation_detail') {
+if (view === 'separation_detail' && selectedSeparationId) {
   return (
     <SeparationDetail
       resignationId={selectedSeparationId}
       onBack={() => {
         setSelectedSeparationId(null);
-        setView('offboarding_dashboard');
+        setView(separationOrigin);
       }}
     />
   );
 }
 
-if (view === 'offboarding_dashboard') {
+if (view === 'offboarding_dashboard' || view === 'separation_detail') {
   return (
     <OffboardingDashboard
       onBack={() => setView('updates')}
       onOpenExitEmployee={() => setView('exit_employee')}
       onOpenSeparationDetail={(id) => {
+        setSeparationOrigin('offboarding_dashboard');
         setSelectedSeparationId(id);
         setView('separation_detail');
       }}
@@ -3162,8 +3176,8 @@ if (view === 'noc_requests') {
                       ? counts.inbox_probation
                       : option.title === 'Request History' && (counts.request_history_new || 0) > 0
                         ? counts.request_history_new
-                        : option.title === 'NOC Requests' && ((counts.pending_noc_count || 0) + (counts.pending_noc_application_count || 0)) > 0
-                          ? (counts.pending_noc_count || 0) + (counts.pending_noc_application_count || 0)
+                        : option.title === 'Employee Letters' && (counts.pending_employee_letter_count ?? 0) > 0
+                          ? (counts.pending_employee_letter_count ?? 0)
                         : option.title === 'Offboarding Dashboard' && (counts.separations_attention || 0) > 0
                           ? counts.separations_attention
                           : 0;
@@ -3281,7 +3295,7 @@ if (view === 'noc_requests') {
                   className={`hr-metric-card hr-metric-card--${stat.color}${stat.destination ? ' hr-metric-card--actionable' : ''}`}
                   role={stat.destination ? 'button' : undefined}
                   tabIndex={stat.destination ? 0 : undefined}
-                  aria-label={stat.destination ? `${stat.title}: ${stat.value}. ${stat.notificationCount} ${stat.notificationLabel}. Open ${stat.destination === 'probation_reviews' ? 'probation reviews' : stat.destination === 'noc_requests' ? 'NOC requests' : 'offboarding'}.` : undefined}
+                  aria-label={stat.destination ? `${stat.title}: ${stat.value}. ${stat.notificationCount} ${stat.notificationLabel}. Open ${stat.destination === 'probation_reviews' ? 'probation reviews' : stat.destination === 'noc_requests' ? 'employee letters' : 'offboarding'}.` : undefined}
                   onClick={stat.destination ? () => { if (stat.destination === 'noc_requests') setNocRequestsOrigin('updates'); setView(stat.destination); } : undefined}
                   onKeyDown={stat.destination ? (event) => {
                     if (event.key === 'Enter' || event.key === ' ') {
@@ -3469,8 +3483,8 @@ if (view === 'noc_requests') {
                     ? counts.inbox_probation
                     : option.title === 'Request History' && (counts.request_history_new || 0) > 0
                       ? counts.request_history_new
-                      : option.title === 'NOC Requests' && ((counts.pending_noc_count || 0) + (counts.pending_noc_application_count || 0)) > 0
-                        ? (counts.pending_noc_count || 0) + (counts.pending_noc_application_count || 0)
+                      : option.title === 'Employee Letters' && (counts.pending_employee_letter_count ?? 0) > 0
+                        ? (counts.pending_employee_letter_count ?? 0)
                       : option.title === 'Offboarding Dashboard' && (counts.separations_attention || 0) > 0
                         ? counts.separations_attention
                         : 0;
@@ -3508,8 +3522,8 @@ if (view === 'noc_requests') {
                     ? counts.inbox_probation
                     : option.title === 'Request History' && (counts.request_history_new || 0) > 0
                       ? counts.request_history_new
-                      : option.title === 'NOC Requests' && ((counts.pending_noc_count || 0) + (counts.pending_noc_application_count || 0)) > 0
-                        ? (counts.pending_noc_count || 0) + (counts.pending_noc_application_count || 0)
+                      : option.title === 'Employee Letters' && (counts.pending_employee_letter_count ?? 0) > 0
+                        ? (counts.pending_employee_letter_count ?? 0)
                       : option.title === 'Offboarding Dashboard' && (counts.separations_attention || 0) > 0
                         ? counts.separations_attention
                         : 0;

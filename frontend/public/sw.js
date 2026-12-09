@@ -1,38 +1,87 @@
-const CACHE = 'hrms-shell-v1';
-const SHELL = ['/', '/index.html', '/manifest.webmanifest', '/icon-192.svg', '/icon-512.svg'];
+const CACHE = 'hrms-shell-v2';
+const scope = new URL(self.registration.scope);
+const index = new URL('index.html', scope).href;
+const freshPaths = new Set(['version.json', 'sw.js']);
+const backendPath = /^(?:api|static|select_role)(?:\/|$)/;
+
+async function remember(request, response) {
+  try {
+    const cache = await caches.open(CACHE);
+    await cache.put(request, response.clone());
+  } catch {
+    // Storage limits must not prevent a network response from loading.
+  }
+}
+
+async function cached(request) {
+  try {
+    return await caches.match(request, { cacheName: CACHE });
+  } catch {
+    return undefined;
+  }
+}
+
+function isHtml(response) {
+  return (response.headers.get('content-type') || '').toLowerCase().includes('text/html');
+}
+
+async function navigationResponse(request, isEntryPage) {
+  try {
+    const response = await fetch(request, { cache: 'no-store' });
+    if (isEntryPage && response.ok && !response.redirected && isHtml(response)) {
+      await remember(index, response);
+    }
+    return response;
+  } catch {
+    return (await cached(index)) || new Response('The app is offline. Reconnect and reload.', {
+      status: 503, headers: { 'Content-Type': 'text/plain; charset=utf-8' },
+    });
+  }
+}
+
+async function assetResponse(request) {
+  const existing = await cached(request);
+  if (existing) return existing;
+
+  const response = await fetch(request);
+  if (response.status === 200 && !response.redirected && !isHtml(response)) {
+    await remember(request, response);
+  }
+  return response;
+}
 
 self.addEventListener('install', (event) => {
-  event.waitUntil(
-    caches.open(CACHE).then((cache) => cache.addAll(SHELL)).then(() => self.skipWaiting())
-  );
+  event.waitUntil((async () => {
+    try {
+      const response = await fetch(index, { cache: 'no-store' });
+      if (response.ok && !response.redirected && isHtml(response)) await remember(index, response);
+    } catch {
+      // The worker can still replace the old cache-first policy.
+    }
+    await self.skipWaiting();
+  })());
 });
 
 self.addEventListener('activate', (event) => {
-  event.waitUntil(
-    caches.keys().then((keys) =>
-      Promise.all(keys.filter((k) => k !== CACHE).map((k) => caches.delete(k)))
-    ).then(() => self.clients.claim())
-  );
+  event.waitUntil((async () => {
+    await caches.delete('hrms-shell-v1').catch(() => {});
+    await self.clients.claim();
+  })());
 });
 
 self.addEventListener('fetch', (event) => {
   const { request } = event;
   if (request.method !== 'GET') return;
   const url = new URL(request.url);
-  if (url.origin !== self.location.origin) return;
-  if (url.pathname.startsWith('/api/')) return;
+  if (url.origin !== scope.origin || !url.pathname.startsWith(scope.pathname)) return;
+  const path = url.pathname.slice(scope.pathname.length);
+  if (backendPath.test(path)) return;
 
-  event.respondWith(
-    caches.match(request).then((cached) => {
-      if (cached) return cached;
-      return fetch(request).then((response) => {
-        if (!response || response.status !== 200 || response.type !== 'basic') {
-          return response;
-        }
-        const copy = response.clone();
-        caches.open(CACHE).then((cache) => cache.put(request, copy));
-        return response;
-      }).catch(() => caches.match('/index.html'));
-    })
-  );
+  if (freshPaths.has(path)) {
+    event.respondWith(fetch(request, { cache: 'no-store' }));
+  } else if (request.mode === 'navigate' || path === 'index.html') {
+    event.respondWith(navigationResponse(request, path === '' || path === 'index.html'));
+  } else if (/^assets\/[^/]+-[\w-]{8,}\.[\w.]+$/.test(path)) {
+    event.respondWith(assetResponse(request));
+  }
 });

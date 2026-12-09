@@ -178,6 +178,7 @@ class LeaveApplication(db.Model):
     pending_reminder_sent_at = db.Column(db.DateTime, nullable=True)
     greyed_from_status = db.Column(db.String(20), nullable=True)
     final_approved_at = db.Column(db.DateTime, nullable=True)
+    decision_history = db.Column(db.JSON, nullable=True)
     applied_by_admin_id = db.Column(db.Integer, db.ForeignKey('admins.id'), nullable=True)
     applied_on_behalf = db.Column(db.Boolean, nullable=False, default=False)
 
@@ -203,6 +204,7 @@ class WorkFromHomeApplication(db.Model):
     status = db.Column(db.String(20), nullable=False, default='Pending')
     greyed_from_status = db.Column(db.String(20), nullable=True)
     final_approved_at = db.Column(db.DateTime, nullable=True)
+    decision_history = db.Column(db.JSON, nullable=True)
 
     created_at = db.Column(db.DateTime, nullable=False, default=datetime.now)
 
@@ -238,6 +240,7 @@ class AttendanceChangeRequest(db.Model):
     id = db.Column(db.Integer, primary_key=True)
     admin_id = db.Column(db.Integer, db.ForeignKey("admins.id"), nullable=False, index=True)
     day = db.Column(db.Date, nullable=False)
+    end_day = db.Column(db.Date, nullable=True)
     kind = db.Column(db.String(20), nullable=False)
     source_id = db.Column(db.Integer, nullable=False)
     original = db.Column(db.JSON, nullable=False)

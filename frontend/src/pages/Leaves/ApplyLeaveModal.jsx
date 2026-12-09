@@ -478,13 +478,7 @@ const buildOptionalLeaveReason = (holiday) =>
 
 const OPTIONAL_LEAVE_ACTIVE_STATUSES = ['Pending', 'Approved'];
 
-const hasOptionalLeaveForYear = (requests, year) =>
-    requests.some(
-        (req) =>
-            req.type === 'Optional Leave' &&
-            OPTIONAL_LEAVE_ACTIVE_STATUSES.includes(req.status) &&
-            dayjs(req.from).year() === year
-    ); 
+
 
 // --- Custom Dropdown Component ---
 const CustomDropdown = ({ options, currentValue, onChange, label, disabled = false }) => {
@@ -534,7 +528,7 @@ const CustomDropdown = ({ options, currentValue, onChange, label, disabled = fal
     );
 };
 
-export const ApplyLeaveModal = ({ isOpen, onClose, onSubmit, initialRequests = [] }) => {
+export const ApplyLeaveModal = ({ isOpen, onClose, onSubmit, usage }) => {
     const [leaveType, setLeaveType] = useState('');
     const [casualLeaveDuration, setCasualLeaveDuration] = useState('Full Day'); 
     const [optionalHoliday, setOptionalHoliday] = useState('');
@@ -546,24 +540,10 @@ export const ApplyLeaveModal = ({ isOpen, onClose, onSubmit, initialRequests = [
     const [reason, setReason] = useState('');
     const [compOffHint, setCompOffHint] = useState('');
 
-    // --- Limit Logic ---
-    const currentMonth = dayjs().format('YYYY-MM');
-    
-    // Check Casual Leave Count (Max 2 per month)
-    const casualCount = initialRequests.filter(req => 
-        req.type === 'Casual Leave' && dayjs(req.from).format('YYYY-MM') === currentMonth
-        && !['Cancelled', 'Rejected'].includes(req.status)
-    ).length;
-
-    // Comp Off applications this month (Pending + Approved count toward limit)
-    const compOffCount = initialRequests.filter(req =>
-        req.type === 'Compensatory Leave'
-        && dayjs(req.from).format('YYYY-MM') === currentMonth
-        && !['Cancelled', 'Rejected'].includes(req.status)
-    ).length;
-
     const currentYear = dayjs().year();
-    const hasUsedOptional = hasOptionalLeaveForYear(initialRequests, currentYear);
+    const casualCount = usage?.casual ?? 0;
+    const compOffCount = usage?.comp_off ?? 0;
+    const hasUsedOptional = usage?.optional_used ?? false;
 
     const leaveOptions = [
         { label: 'Casual Leave', value: 'Casual Leave', disabled: casualCount >= 2 },

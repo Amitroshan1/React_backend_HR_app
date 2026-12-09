@@ -2584,6 +2584,7 @@ def create_app():
                     if dialect == "postgresql"
                     else "BOOLEAN NOT NULL DEFAULT 0"
                 ),
+                "decision_history": "JSON NULL",
                 "greyed_from_status": "VARCHAR(20) NULL",
                 "final_approved_at": "TIMESTAMP NULL" if dialect == "postgresql" else "DATETIME NULL",
             }
@@ -2602,12 +2603,10 @@ def create_app():
             wfh_table = WorkFromHomeApplication.__tablename__
             if wfh_table in insp.get_table_names():
                 wfh_existing = {c["name"] for c in insp.get_columns(wfh_table)}
-                for col in ("greyed_from_status", "final_approved_at"):
+                for col in ("greyed_from_status", "final_approved_at", "decision_history"):
                     if col in wfh_existing:
                         continue
-                    col_type = "VARCHAR(20) NULL" if col == "greyed_from_status" else (
-                        "TIMESTAMP NULL" if dialect == "postgresql" else "DATETIME NULL"
-                    )
+                    col_type = additions[col]
                     stmt = text(f"ALTER TABLE {wfh_table} ADD COLUMN {col} {col_type}")
                     if dialect == "postgresql":
                         stmt = text(f'ALTER TABLE "{wfh_table}" ADD COLUMN {col} {col_type}')

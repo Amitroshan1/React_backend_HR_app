@@ -1,8 +1,9 @@
 """Assigned-manager review of emergency changes to dated attendance plans."""
 
+from calendar import monthrange
 from datetime import date, datetime, timedelta
 
-from flask import Blueprint, jsonify, request
+from flask import Blueprint, current_app, jsonify, request
 from flask_jwt_extended import jwt_required
 from sqlalchemy.exc import IntegrityError
 
@@ -12,7 +13,7 @@ from .datetime_utils import IST, utc_now
 from .leave_proxy_service import LeaveProxyError, create_proxy_leave_application
 from .leave_two_step import approver_levels, l1_admin_id, l2_admin_id
 from .models.Admin_models import Admin
-from .models.attendance import AttendanceChangeRequest, LeaveApplication, LeaveBalance, Punch, WorkFromHomeApplication
+from .models.attendance import AttendanceChangeRequest, LeaveApplication, LeaveBalance, Punch, PunchSession, WorkFromHomeApplication
 from .models.notification import Notification
 from .models.query import Query
 from .tenant_context import current_admin, tenant_admin_ids, tenant_id_for_admin
@@ -157,21 +158,69 @@ def retire_open_source_changes(kind, source_id):
         item.revision += 1
 
 
-def _stage(employee, kind, source, day, leave_type, reason):
-    key = _active(employee.id, day)
+def _stage(employee, kind, source, day, leave_type, reason, end=None):
+    end = end or day
+    if leave_type == "Half Day Leave" and end != day:
+        _fail("Half day leave can only cover one date.")
+    key = _active(employee.id, day) if end == day else f"span:{employee.id}:{day.isoformat()}:{end.isoformat()}"
     existing = _find_active(key)
     if existing:
         if existing.kind == kind and existing.source_id == source.id and existing.leave_type == leave_type:
             return existing
         _fail("A change is already awaiting review for this date.", 409)
+    overlap = AttendanceChangeRequest.query.filter(
+        AttendanceChangeRequest.admin_id == employee.id,
+        AttendanceChangeRequest.status.in_(OPEN),
+        AttendanceChangeRequest.day <= end,
+    ).all()
+    if any(day <= (row.end_day or row.day) for row in overlap):
+        _fail("A change is already awaiting review for this date.", 409)
     item = AttendanceChangeRequest(
-        admin_id=employee.id, day=day, kind=kind, source_id=source.id,
+        admin_id=employee.id, day=day, end_day=end, kind=kind, source_id=source.id,
         original=_snapshot(source), leave_type=leave_type, reason=reason, active_key=key,
     )
     db.session.add(item)
     db.session.flush()
     _notify_assignment(employee, item)
+    _change_mail(item, employee, "submitted")
     return item
+
+
+def _change_mail(item, employee, event, actor=None):
+    """Tell the manager, HR, and the employee. A mail failure does not undo the request."""
+    try:
+        from flask import current_app
+
+        from .email import get_department_email, send_email_via_zeptomail
+
+        start, end = _span(item)
+        when = start.isoformat() if start == end else f"{start.isoformat()} to {end.isoformat()}"
+        manager = _manager(employee, second=item.status == "L1 Approved")
+        hr = get_department_email("Human Resource", tenant_id_for_admin(employee)) or ""
+        subject = f"Attendance change {event} · {when}"
+        detail = (
+            f"<p><strong>{_name(employee)}</strong> · {item.leave_type}</p>"
+            f"<p>Dates: {when}<br>Status: {item.status}<br>Reason: {item.reason}</p>"
+        )
+        if item.proposed_times:
+            detail += (
+                f"<p>Requested punch in: {item.proposed_times.get('punch_in')}<br>"
+                f"Requested punch out: {item.proposed_times.get('punch_out')}</p>"
+            )
+        if actor:
+            detail += f"<p>Decision by {_name(actor)}.</p>"
+        sender = (current_app.config.get("ZEPTO_SENDER_EMAIL") or "").strip()
+        if not sender:
+            return
+        if event == "submitted" and manager and manager.email:
+            send_email_via_zeptomail(sender, subject, detail, manager.email, cc_emails=[hr, employee.email])
+        elif event == "decided":
+            copies = [address for address in (hr, getattr(manager, "email", None)) if address]
+            if employee.email:
+                send_email_via_zeptomail(sender, subject, detail, employee.email, cc_emails=copies)
+    except Exception:
+        from flask import current_app
+        current_app.logger.exception("Attendance change email failed for request %s", getattr(item, "id", None))
 
 
 def _notify_assignment(employee, item):
@@ -214,36 +263,48 @@ def _proposed(kind, leave_type):
     return leave_type
 
 
-def _ranges(row, day):
-    if row.start_date < day:
-        yield row.start_date, day - timedelta(days=1)
-    if day < row.end_date:
-        yield day + timedelta(days=1), row.end_date
+def _span(item):
+    end = item.end_day or item.day
+    return item.day, end
 
 
-def _replace_source(item, source, employee):
+def _ranges(row, start, end=None):
+    end = start if end is None else end
+    if row.start_date < start:
+        yield row.start_date, start - timedelta(days=1)
+    if end < row.end_date:
+        yield end + timedelta(days=1), row.end_date
+
+
+def _replace_source(item, source, employee, actor, *, company=False):
     from .Human_resource import _payroll_lock_error_for_leave_range, _reverse_approved_leave_effect
 
-    day = item.day
+    day, end = _span(item)
     proposed = item.leave_type
     if proposed == KEEP:
         if source.status != "Approved":
             _fail("Use the original leave request to approve the full pending request.", 409)
         return "Approved"
-    lock_start, lock_end = (day, day) if item.kind == "wfh" else (source.start_date, source.end_date)
-    if _payroll_lock_error_for_leave_range(employee.id, lock_start, lock_end):
+    lock_start, lock_end = (day, end) if item.kind == "wfh" else (source.start_date, source.end_date)
+    payroll_lock = _payroll_lock_error_for_leave_range(employee.id, lock_start, lock_end)
+    if payroll_lock:
+        if company:
+            _fail(payroll_lock, 409)
         _refer_to_hr(item, "The manager approved this change. Payroll is locked. Review and reconcile the affected period.")
         return "Needs HR"
-    punch = _punch(employee.id, day)
-    if punch and punch.punch_in and proposed in ("Casual Leave", "Privilege Leave"):
-        _fail("Work is recorded for this date. Choose half-day leave or another applicable outcome.", 409)
-    if punch and punch.punch_in and not punch.punch_out:
-        _fail("Wait until the employee punches out before changing leave for this date.", 409)
-    if punch and punch.punch_out and proposed == "Half Day Leave":
-        from .attendance_engine import FULL_DAY_WORK_SECONDS, punch_work_seconds
+    cursor = day
+    while cursor <= end:
+        punch = _punch(employee.id, cursor)
+        if punch and punch.punch_in and proposed in ("Casual Leave", "Privilege Leave"):
+            _fail("Work is recorded for this date. Choose half-day leave or another applicable outcome.", 409)
+        if punch and punch.punch_in and not punch.punch_out:
+            _fail("Wait until the employee punches out before changing leave for this date.", 409)
+        if punch and punch.punch_out and proposed == "Half Day Leave" and cursor == day:
+            from .attendance_engine import FULL_DAY_WORK_SECONDS, punch_work_seconds
 
-        if punch_work_seconds(punch) >= FULL_DAY_WORK_SECONDS:
-            _fail("A full workday is recorded. Choose an outcome without a new leave deduction.", 409)
+            if punch_work_seconds(punch) >= FULL_DAY_WORK_SECONDS:
+                _fail("A full workday is recorded. Choose an outcome without a new leave deduction.", 409)
+        cursor += timedelta(days=1)
 
     if item.kind == "leave":
         legacy_casual = (
@@ -255,27 +316,30 @@ def _replace_source(item, source, employee):
         )
         needs_range_review = source.start_date != source.end_date and source.leave_type not in LEAVE_TYPES[:2]
         if needs_credit_review or needs_range_review:
+            if company:
+                _fail("Reconcile the original leave balance and any credits in HR before applying this change.", 409)
             _refer_to_hr(item, "The manager approved this change. HR must reconcile the original leave balance and any credits.")
             return "Needs HR"
 
-    if item.kind == "wfh" and proposed == "Half Day Leave":
+    if item.kind == "wfh" and proposed == "Half Day Leave" and day == end:
         # The same day's WFH authorization still covers the working portion.
-        create_proxy_leave_application(
+        new_leave, _, _ = create_proxy_leave_application(
             admin_id=employee.id, leave_type=proposed, start_date=day, end_date=day,
             reason=item.reason, status="Approved", ignore_wfh_id=source.id,
-        )[0].final_approved_at = utc_now()
+        )
+        _record_converted_leave(item, new_leave, actor)
         return "Approved"
 
-    ranges = list(_ranges(source, day))
+    ranges = list(_ranges(source, day, end))
     replacement_sources = []
     before_status = source.status
     source.status = "Cancelled"
     if item.kind == "wfh":
-        for start, end in ranges:
+        for piece_start, piece_end in ranges:
             new_source = WorkFromHomeApplication(
-                admin_id=employee.id, start_date=start, end_date=end, reason=source.reason,
+                admin_id=employee.id, start_date=piece_start, end_date=piece_end, reason=source.reason,
                 status="Approved", final_approved_at=source.final_approved_at,
-                created_at=source.created_at,
+                created_at=source.created_at, decision_history=source.decision_history,
             )
             db.session.add(new_source)
             replacement_sources.append(new_source)
@@ -290,34 +354,44 @@ def _replace_source(item, source, employee):
         from .circle_transfer_utils import circle_on_date
         from .leave_attendence import _compute_working_and_sandwich_days
 
-        for start, end in ranges:
+        for piece_start, piece_end in ranges:
             working_days, _ = _compute_working_and_sandwich_days(
-                emp_type=employee.emp_type or "", start_date=start, end_date=end,
-                tenant_id=tenant_id_for_admin(employee), circle=circle_on_date(employee, start),
+                emp_type=employee.emp_type or "", start_date=piece_start, end_date=piece_end,
+                tenant_id=tenant_id_for_admin(employee), circle=circle_on_date(employee, piece_start),
             )
             if working_days == 0:
                 continue
             new_source, _, _ = create_proxy_leave_application(
-                admin_id=employee.id, leave_type=source.leave_type, start_date=start, end_date=end,
+                admin_id=employee.id, leave_type=source.leave_type, start_date=piece_start, end_date=piece_end,
                 reason=source.reason, status="Approved" if before_status == "Approved" else "Pending",
                 applied_by_admin_id=source.applied_by_admin_id, applied_on_behalf=source.applied_on_behalf,
             )
             new_source.final_approved_at = source.final_approved_at if before_status == "Approved" else None
             new_source.created_at = source.created_at
+            new_source.decision_history = source.decision_history
             replacement_sources.append(new_source)
     if proposed != CANCEL:
         new_leave, _, _ = create_proxy_leave_application(
-            admin_id=employee.id, leave_type=proposed, start_date=day, end_date=day,
+            admin_id=employee.id, leave_type=proposed, start_date=day, end_date=end,
             reason=item.reason, status="Approved",
         )
-        new_leave.final_approved_at = utc_now()
+        _record_converted_leave(item, new_leave, actor)
     _rebase_other_changes(item, replacement_sources)
     return "Approved"
 
 
+def _record_converted_leave(item, new_leave, actor):
+    from .leave_two_step import record_request_decision
+
+    new_leave.final_approved_at = utc_now()
+    record_request_decision(new_leave, actor, "approve", "Attendance change", stamp=new_leave.final_approved_at)
+    db.session.flush()
+    item.original = {**item.original, "result_leave_id": new_leave.id}
+
+
 def _rebase_other_changes(item, replacement_sources):
     db.session.flush()
-    siblings = AttendanceChangeRequest.query.filter_by(kind=item.kind, source_id=item.source_id).filter(
+    siblings = AttendanceChangeRequest.query.filter_by(admin_id=item.admin_id, kind=item.kind, source_id=item.source_id).filter(
         AttendanceChangeRequest.id != item.id, AttendanceChangeRequest.status.in_(OPEN),
     )
     for sibling in siblings:
@@ -325,14 +399,90 @@ def _rebase_other_changes(item, replacement_sources):
             (row for row in replacement_sources if row.start_date <= sibling.day <= row.end_date), None,
         )
         if replacement:
+            original_source_id = sibling.original.get("original_source_id", sibling.source_id)
             sibling.source_id = replacement.id
-            sibling.original = _snapshot(replacement)
+            sibling.original = {**_snapshot(replacement), "original_source_id": original_source_id}
             sibling.status = "Pending"
             sibling.first_approver_id = None
         else:
             sibling.status = "Outdated"
             sibling.active_key = None
         sibling.revision += 1
+
+
+def _correction_sessions(punch, *, lock=False):
+    if punch is None:
+        return []
+    query = PunchSession.query.filter_by(punch_id=punch.id).order_by(PunchSession.clock_in, PunchSession.id)
+    return (query.with_for_update() if lock else query).all()
+
+
+def _validate_session_boundaries(employee_id, day, sessions, start, end):
+    intervals = [(start, end)]
+    if len(sessions) > 1:
+        first, last = sessions[0], sessions[-1]
+        if (
+            any(session.clock_out is None for session in sessions[:-1])
+            or start >= first.clock_out
+            or end <= last.clock_in
+            or any(session.clock_out > end for session in sessions[:-1])
+        ):
+            _fail("The new times conflict with other recorded sessions. Ask HR to correct the individual sessions.")
+        intervals = [(start, first.clock_out), (last.clock_in, end)]
+    _validate_other_attendance_dates(employee_id, day, intervals)
+
+
+def _validate_other_attendance_dates(employee_id, day, intervals):
+    for clock_in, clock_out in intervals:
+        other_days = Punch.query.filter(Punch.admin_id == employee_id, Punch.punch_date != day)
+        overlap = other_days.filter(Punch.sessions.any(
+            (PunchSession.clock_in < clock_out)
+            & (PunchSession.clock_out.is_(None) | (PunchSession.clock_out > clock_in))
+        )).first()
+        legacy_overlap = other_days.filter(
+            ~Punch.sessions.any(), Punch.punch_in < clock_out,
+            Punch.punch_out.is_(None) | (Punch.punch_out > clock_in),
+        ).first()
+        if overlap or legacy_overlap:
+            _fail("The corrected times overlap a session on another attendance date.")
+
+
+def _apply_punch_correction(item, employee, *, closed_by="manager"):
+    from .punch_aggregate import recompute_punch_aggregate
+    from .punch_auto_close import SESSION_CAP_SEC
+
+    punch = _punch(employee.id, item.day)
+    sessions = _correction_sessions(punch, lock=True)
+    times = _correction_proposal(item.proposed_times, item.day, employee.id, punch, sessions)
+    if punch is None:
+        punch = Punch(admin_id=employee.id, punch_date=item.day)
+        db.session.add(punch)
+        db.session.flush()
+    if not sessions:
+        session = PunchSession(punch_id=punch.id, clock_in=datetime.fromisoformat(times["punch_in"]))
+        db.session.add(session)
+        sessions = [session]
+
+    if "sessions" in times:
+        edits = zip(sessions, times["sessions"])
+    elif len(sessions) == 1:
+        edits = [(sessions[0], times)]
+    else:
+        edits = [
+            (sessions[0], {**_session_snapshot(sessions[0]), "punch_in": times["punch_in"]}),
+            (sessions[-1], {**_session_snapshot(sessions[-1]), "punch_out": times["punch_out"]}),
+        ]
+    for session, edit in edits:
+        start, finish = (datetime.fromisoformat(edit[key]) for key in ("punch_in", "punch_out"))
+        changed = (session.clock_in, session.clock_out) != (start, finish)
+        if session.clock_out != finish:
+            session.auto_punched_out = False
+            session.closed_by = closed_by
+        if changed:
+            session.clock_in, session.clock_out = start, finish
+            if (finish - start).total_seconds() > SESSION_CAP_SEC:
+                session.extended_hours_reason = item.reason
+    recompute_punch_aggregate(punch)
 
 
 def _second_step(item, employee):
@@ -348,9 +498,11 @@ def _serialize(item, employee, actor):
     manager = _manager(employee, second=second) if item.status in OPEN else None
     punch = _punch(employee.id, item.day)
     ticket = db.session.get(Query, item.support_query_id) if item.support_query_id else None
+    original = item.original if isinstance(item.original, dict) else {}
     return {
         "id": item.id, "employee": _name(employee), "day": item.day.isoformat(),
-        "kind": item.kind, "source_id": item.source_id, "original": item.original,
+        "end_day": (item.end_day or item.day).isoformat(),
+        "kind": item.kind, "source_id": item.source_id, "original": original,
         "leave_type": item.leave_type, "reason": item.reason, "status": item.status,
         "revision": item.revision, "approver": _name(manager) if manager else None,
         "can_act": bool(manager and manager.id == actor.id),
@@ -358,12 +510,126 @@ def _serialize(item, employee, actor):
         "requires_outcome": item.leave_type == REVIEW_WORK,
         "date_fixed": bool(item.kind == "leave" and punch and punch.punch_in),
         "can_withdraw": item.status == "Pending" and not (
-            item.kind == "leave" and item.original["status"] == "Approved" and punch and punch.punch_in
+            item.kind == "leave" and original.get("status") == "Approved" and punch and punch.punch_in
         ),
         "support_query_id": item.support_query_id, "support_status": ticket.status if ticket else None,
         "history": item.history,
-        "proposed_times": item.proposed_times, **_punch_snapshot(punch),
+        "proposed_times": item.proposed_times, **_punch_snapshot(punch, _correction_sessions(punch) if item.kind == "correction" else None),
     }
+
+
+IN_REVIEW = (*OPEN, "Needs HR")
+
+
+def _page_limit():
+    raw = request.args.get("limit")
+    if raw in (None, "", "5"):
+        return 5
+    if raw == "10":
+        return 10
+    _fail("Load 5 or 10 requests at a time.")
+
+
+def _month_bounds():
+    today = date.today()
+    raw_month, raw_year = request.args.get("month"), request.args.get("year")
+    try:
+        month = int(raw_month) if raw_month else today.month
+        year = int(raw_year) if raw_year else today.year
+    except (TypeError, ValueError):
+        _fail("Choose a valid month and year.")
+    if not 1 <= month <= 12 or not 2000 <= year <= 2100:
+        _fail("Choose a valid month and year.")
+    return date(year, month, 1), date(year, month, monthrange(year, month)[1])
+
+
+def _overlapping_month(query, start, end):
+    span_end = db.func.coalesce(AttendanceChangeRequest.end_day, AttendanceChangeRequest.day)
+    return query.filter(AttendanceChangeRequest.day <= end, span_end >= start)
+
+
+def _status_filter(query, status):
+    if status in (None, "", "all"):
+        return query
+    if status == "open":
+        return query.filter(AttendanceChangeRequest.status.in_(IN_REVIEW))
+    if status == "approved":
+        return query.filter(AttendanceChangeRequest.status == "Approved")
+    if status == "rejected":
+        return query.filter(AttendanceChangeRequest.status == "Rejected")
+    _fail("Choose a valid status.")
+
+
+def _month_summary(query):
+    grouped = query.order_by(None).with_entities(
+        AttendanceChangeRequest.status, db.func.count(),
+    ).group_by(AttendanceChangeRequest.status).all()
+    counts = {status: int(count) for status, count in grouped}
+    return {
+        "all": sum(counts.values()),
+        "open": sum(count for status, count in counts.items() if status in IN_REVIEW),
+        "approved": counts.get("Approved", 0),
+        "rejected": counts.get("Rejected", 0),
+    }
+
+
+def _paged(query, actor, *, company_queue=False):
+    rows, page = manager_page(query, AttendanceChangeRequest.id, lambda item: True, page_size=_page_limit())
+    serialized = []
+    approval_role = _company_approval_role(actor) if company_queue else None
+    for item in rows:
+        employee = db.session.get(Admin, item.admin_id)
+        if employee:
+            row = _serialize(item, employee, actor)
+            if company_queue and item.status in IN_REVIEW:
+                block_reason = _company_decision_block(item, actor, approval_role)
+                row["can_company_reject"] = block_reason is None
+                row["can_company_approve"] = block_reason is None and item.leave_type != REVIEW_WORK
+                row["company_decision_block"] = block_reason
+                if block_reason is None and item.leave_type == REVIEW_WORK:
+                    row["company_approval_block"] = "The assigned manager must select a leave outcome before approval."
+            serialized.append(row)
+    return serialized, page
+
+
+def _company_approval_role(actor):
+    from .module_access import operation_allowed, role_default
+    from .plan_features import can_access_hr_operations, is_hr_department
+
+    if not (
+        can_access_hr_operations()
+        and role_default(actor, "hr")
+        and operation_allowed("hr", protected=True)
+    ):
+        return None
+    return "HR" if is_hr_department(actor.emp_type) else "Admin"
+
+
+def _company_decision_block(item, actor, role):
+    if item.admin_id == actor.id:
+        return "Another HR reviewer must decide your own request."
+    if role is None:
+        return "Your HR access is view-only for attendance decisions."
+    if item.status == "Needs HR":
+        return "Resolve this request through its linked HR support query."
+    return None
+
+
+@attendance_changes.get("/company")
+@jwt_required()
+def company_queue():
+    from .plan_features import can_access_hr_operations
+
+    actor = _actor()
+    if not can_access_hr_operations():
+        _fail("Only HR can view attendance change requests.", 403)
+    tenant_id = tenant_id_for_admin(actor)
+    start, end = _month_bounds()
+    base = _overlapping_month(AttendanceChangeRequest.query.filter(
+        AttendanceChangeRequest.admin_id.in_(tenant_admin_ids(tenant_id)),
+    ), start, end)
+    rows, page = _paged(_status_filter(base, request.args.get("status")), actor, company_queue=True)
+    return jsonify(success=True, requests=rows, summary=_month_summary(base), **page)
 
 
 @attendance_changes.errorhandler(LeaveProxyError)
@@ -378,6 +644,17 @@ def _conflict(error):
     return jsonify(success=False, message="The request changed. Refresh and try again."), 409
 
 
+@attendance_changes.errorhandler(Exception)
+def _unexpected(error):
+    from werkzeug.exceptions import HTTPException
+
+    if isinstance(error, HTTPException):
+        return jsonify(success=False, message=error.description or "Request failed."), error.code
+    db.session.rollback()
+    current_app.logger.exception("attendance change request failed")
+    return jsonify(success=False, message="Could not load attendance change requests. Refresh and try again."), 500
+
+
 def _actor():
     actor = current_admin()
     if not actor:
@@ -390,9 +667,11 @@ def _actor():
 def mine():
     actor = _actor()
     if request.method == "GET":
-        items = AttendanceChangeRequest.query.filter_by(admin_id=actor.id).order_by(
-            AttendanceChangeRequest.id.desc()
-        ).limit(100).all()
+        query = AttendanceChangeRequest.query.filter_by(admin_id=actor.id)
+        kind = request.args.get("kind")
+        if kind in ("leave", "wfh"):
+            query = query.filter_by(kind=kind)
+        items = query.order_by(AttendanceChangeRequest.id.desc()).limit(7 if kind in ("leave", "wfh") else 100).all()
         return jsonify(success=True, requests=[_serialize(item, actor, actor) for item in items])
 
     actor = lock_attendance_employee(actor.id)
@@ -403,11 +682,12 @@ def mine():
     day = _day(data)
     source = _source(kind, data["source_id"], actor.id, lock=True)
     valid_states = ("Approved",) if kind == "wfh" else LEAVE_STATES
-    if source is None or source.status not in valid_states or not source.start_date <= day <= source.end_date:
-        _fail("The selected date is outside an eligible request.", 404)
+    end = _day({"day": data.get("end_day")}) if data.get("end_day") else day
+    if end < day or source is None or source.status not in valid_states or not source.start_date <= day <= end <= source.end_date:
+        _fail("The selected dates are outside an eligible request.", 404)
     if kind == "leave" and source.status != "Approved" and data.get("leave_type") == KEEP:
         _fail("Use the original request to keep pending leave.")
-    item = _stage(actor, kind, source, day, _proposed(kind, data.get("leave_type")), _text(data, "reason", 20))
+    item = _stage(actor, kind, source, day, _proposed(kind, data.get("leave_type")), _text(data, "reason", 20), end)
     db.session.commit()
     return jsonify(success=True, request=_serialize(item, actor, actor)), 201
 
@@ -416,11 +696,12 @@ def mine():
 @jwt_required()
 def employee_history():
     actor = _actor()
+    start, end = _month_bounds()
     rows, page = manager_page(
-        AttendanceChangeRequest.query.filter_by(admin_id=actor.id),
+        _overlapping_month(AttendanceChangeRequest.query.filter_by(admin_id=actor.id), start, end),
         AttendanceChangeRequest.id,
         lambda item: True,
-        page_size=5,
+        page_size=_page_limit(),
     )
     return jsonify(success=True, requests=[_serialize(item, actor, actor) for item in rows], **page)
 
@@ -430,29 +711,81 @@ def employee_history():
 def employee_punch_preview():
     actor = _actor()
     day = _day(request.args)
-    return jsonify(success=True, punch=_punch_snapshot(_punch(actor.id, day)))
+    punch = _punch(actor.id, day)
+    return jsonify(success=True, punch=_punch_snapshot(punch, _correction_sessions(punch)))
 
 
-def _punch_snapshot(punch):
+def _session_snapshot(session):
+    return {"id": session.id, "punch_in": session.clock_in.isoformat(),
+            "punch_out": session.clock_out.isoformat() if session.clock_out else None}
+
+
+def _punch_snapshot(punch, sessions=None):
     return {
         "punch_in": punch.punch_in.isoformat() if punch and punch.punch_in else None,
         "punch_out": punch.punch_out.isoformat() if punch and punch.punch_out else None,
         "work_hours": str(punch.today_work or "") if punch else "",
+        **({"sessions": [_session_snapshot(session) for session in sessions]} if sessions is not None else {}),
     }
 
 
-def _correction_times(data, day):
+def _correction_times(data, day, *, infer_overnight=True):
     try:
-        start, end = (datetime.fromisoformat(data.get(field)) for field in ("punch_in", "punch_out"))
+        values = [data.get(field) for field in ("punch_in", "punch_out")]
+        if any(not isinstance(value, str) or "T" not in value for value in values):
+            raise ValueError
+        start, end = map(datetime.fromisoformat, values)
     except (TypeError, ValueError):
-        _fail("Enter the actual punch-in and punch-out date and time.")
-    if (
-        start.tzinfo or end.tzinfo or start.date() != day
-        or not timedelta(0) < end - start <= timedelta(hours=24)
-        or end > datetime.now(IST).replace(tzinfo=None)
-    ):
-        _fail("Punch times must start on the affected date and form a completed session of up to 24 hours.")
+        _fail("Enter both actual punch times in IST.")
+    if start.tzinfo is not None or end.tzinfo is not None:
+        _fail("Enter local IST punch times without a timezone offset.")
+    if start.date() != day:
+        _fail("Punch-in must be on the affected attendance date. For an overnight shift, select the date you started.")
+    if infer_overnight and end.date() == day and end < start and day < date.max:
+        end += timedelta(days=1)
+    if end <= start:
+        _fail("Punch-out must be after punch-in.")
+    if end > datetime.now(IST).replace(tzinfo=None):
+        _fail("Punch times cannot be in the future. Check the punch-out date and time.")
     return {"punch_in": start.isoformat(), "punch_out": end.isoformat()}
+
+
+def _correction_proposal(data, day, employee_id, punch, sessions):
+    if "sessions" not in data:
+        proposal = _correction_times(data, day)
+        _validate_session_boundaries(employee_id, day, sessions, *(
+            datetime.fromisoformat(proposal[key]) for key in ("punch_in", "punch_out")
+        ))
+        return proposal
+
+    proposed = data["sessions"]
+    ids = [session.id for session in sessions] or [None]
+    if not isinstance(proposed, list) or len(proposed) != len(ids) or any(
+        not isinstance(row, dict) or "id" not in row or
+        (row["id"] is not None and type(row["id"]) is not int) or row["id"] != expected_id
+        for row, expected_id in zip(proposed, ids)
+    ):
+        _fail("The recorded sessions changed. Reload the affected date and try again.", 409)
+    edits, intervals = [], []
+    for index, row in enumerate(proposed):
+        times = _correction_times(row, day, infer_overnight=False)
+        start, end = (datetime.fromisoformat(times[key]) for key in ("punch_in", "punch_out"))
+        if not sessions and not (punch and punch.punch_in) and end.date() != day:
+            _fail("For a missing record, both punches must be on the affected date.")
+        if (end.date() - day).days > 1:
+            _fail("Punch-out must be on the affected date or the following day.")
+        if intervals and start <= intervals[-1][1]:
+            _fail(f"Session {index + 1} must start after session {index} ends.")
+        edits.append({"id": row["id"], **times})
+        intervals.append((start, end))
+    _validate_other_attendance_dates(employee_id, day, intervals)
+    from .punch_aggregate import seconds_to_hms_str
+
+    return {
+        "punch_in": edits[0]["punch_in"], "punch_out": edits[-1]["punch_out"],
+        "sessions": edits,
+        "work_hours": seconds_to_hms_str(sum(int((end - start).total_seconds()) for start, end in intervals)),
+    }
 
 
 @attendance_changes.post("/mine/punch-correction")
@@ -461,11 +794,16 @@ def request_punch_correction():
     actor = lock_attendance_employee(_actor().id)
     data = _body()
     day = _day(data)
-    proposed = _correction_times(data, day)
     reason = _text(data, "reason", 20)
     punch = _punch(actor.id, day)
-    original = _punch_snapshot(punch)
-    if all(original[field] == proposed[field] for field in ("punch_in", "punch_out")):
+    sessions = _correction_sessions(punch, lock=True)
+    proposed = _correction_proposal(data, day, actor.id, punch, sessions)
+    original = _punch_snapshot(punch, sessions if "sessions" in proposed else None)
+    unchanged = (
+        original["sessions"] == proposed["sessions"] if sessions and "sessions" in proposed
+        else all(original[field] == proposed[field] for field in ("punch_in", "punch_out"))
+    )
+    if unchanged:
         _fail("These times already match the attendance record.")
     key = _active(actor.id, day, correction=True)
     item = _find_active(key)
@@ -480,6 +818,7 @@ def request_punch_correction():
         db.session.add(item)
         db.session.flush()
         _notify_assignment(actor, item)
+        _change_mail(item, actor, "submitted")
     db.session.commit()
     return jsonify(success=True, request=_serialize(item, actor, actor)), 201
 
@@ -569,7 +908,22 @@ def manager_queue():
 @attendance_changes.post("/manager/<int:change_id>")
 @jwt_required()
 def decide(change_id):
+    return _decide(change_id, _actor())
+
+
+@attendance_changes.post("/company/<int:change_id>/approve", defaults={"action": "approve"})
+@attendance_changes.post("/company/<int:change_id>/reject", defaults={"action": "reject"})
+@jwt_required()
+def company_decide(change_id, action):
     actor = _actor()
+    role = _company_approval_role(actor)
+    if role is None:
+        _fail("Your HR access does not allow attendance decisions.", 403)
+    return _decide(change_id, actor, company_role=role, company_action=action)
+
+
+def _decide(change_id, actor, *, company_role=None, company_action=None):
+    company = company_role is not None
     item = AttendanceChangeRequest.query.filter(
         AttendanceChangeRequest.id == change_id,
         AttendanceChangeRequest.admin_id.in_(tenant_admin_ids(tenant_id_for_admin(actor))),
@@ -578,22 +932,32 @@ def decide(change_id):
         _fail("Request not found.", 404)
     employee = lock_attendance_employee(item.admin_id)
     item = AttendanceChangeRequest.query.filter_by(id=change_id).with_for_update().populate_existing().one()
-    second = _second_step(item, employee)
-    manager = _manager(employee, second=second)
-    if not manager or manager.id != actor.id:
-        _fail("Only the assigned approver for this step can make this decision.", 403)
+    if company:
+        block_reason = _company_decision_block(item, actor, company_role)
+        if block_reason:
+            _fail(block_reason, 403 if employee.id == actor.id else 409)
+    else:
+        second = _second_step(item, employee)
+        manager = _manager(employee, second=second)
+        if not manager or manager.id != actor.id:
+            _fail("Only the assigned approver for this step can make this decision.", 403)
     data = _body()
     if item.status not in OPEN or type(data.get("revision")) is not int or item.revision != data["revision"]:
         _fail("The request has changed. Refresh before deciding.", 409)
-    action = data.get("action")
+    action = company_action if company else data.get("action")
     if action not in ("approve", "amend", "reject", "return"):
         _fail("Choose a valid decision.")
-    if second and action == "amend":
+    if not company and second and action == "amend":
         _fail("Return the request for L1 review to change the proposal.", 409)
 
     correction = item.kind == "correction"
     source = None if correction else _source(item.kind, item.source_id, employee.id, lock=True)
-    current = _punch_snapshot(_punch(employee.id, item.day)) if correction else (_snapshot(source) if source else None)
+    if correction:
+        punch = _punch(employee.id, item.day)
+        sessions = _correction_sessions(punch, lock=True)
+        current = _punch_snapshot(punch, sessions if "sessions" in item.original else None)
+    else:
+        current = _snapshot(source) if source else None
     prior = {"day": item.day.isoformat(), "leave_type": item.leave_type, "status": item.status,
              "proposed_times": item.proposed_times}
     note = "" if action == "approve" else _text(data, "note")
@@ -606,9 +970,13 @@ def decide(change_id):
         item.status = "Returned"
     else:
         if item.leave_type == REVIEW_WORK and action == "approve":
+            if company:
+                _fail("The assigned manager must select an outcome for the recorded work before approval.", 409)
             _fail("Choose Amend and approve to specify how the recorded work affects the leave.", 409)
         if action == "amend" and correction:
-            item.proposed_times = _correction_times(data, item.day)
+            item.proposed_times = _correction_proposal(data, item.day, employee.id, punch, sessions)
+            if "sessions" in item.proposed_times:
+                item.original = _punch_snapshot(punch, sessions)
         elif action == "amend":
             item.leave_type = _proposed(item.kind, data.get("leave_type"))
             if "day" in data:
@@ -619,27 +987,38 @@ def decide(change_id):
                     _fail("Review the date on which the work was recorded.")
                 item.day = day
                 item.active_key = _active(employee.id, day)
-        l1 = _manager(employee)
-        l2 = _manager(employee, second=True)
-        configured_l2 = l2_admin_id(employee)
-        if configured_l2 and configured_l2 != l1.id and not l2:
-            _fail("The assigned second approver is unavailable. Ask HR to correct the assignment.", 409)
-        if not second and l2 and l2.id != actor.id:
+        next_manager = None
+        if not company and not second:
+            manager_l2 = _manager(employee, second=True)
+            configured_l2 = l2_admin_id(employee)
+            if configured_l2 and configured_l2 != manager.id and not manager_l2:
+                _fail("The assigned second approver is unavailable. Ask HR to correct the assignment.", 409)
+            if manager_l2 and manager_l2.id != actor.id:
+                next_manager = manager_l2
+        if next_manager:
             item.status = "L1 Approved"
             item.first_approver_id = actor.id
-            _notify(l2.id, item, "Attendance change awaiting final approval", f"{_name(employee)} · {item.day.isoformat()}")
+            _notify(next_manager.id, item, "Attendance change awaiting final approval", f"{_name(employee)} · {item.day.isoformat()}")
         elif correction:
-            _refer_to_hr(item, "The assigned manager approved these punch times for attendance correction.")
-            item.status = "Needs HR"
+            from .Human_resource import _payroll_lock_error_for_leave_range
+
+            if _payroll_lock_error_for_leave_range(employee.id, item.day, item.day):
+                if company:
+                    _fail("Payroll is locked for this date. The punch correction cannot be applied.", 409)
+                _refer_to_hr(item, "The assigned manager approved these punch times. Payroll is locked, so HR must apply them.")
+                item.status = "Needs HR"
+            else:
+                _apply_punch_correction(item, employee, closed_by="hr" if company else "manager")
+                item.status = "Approved"
         else:
-            item.status = _replace_source(item, source, employee)
+            item.status = _replace_source(item, source, employee, actor, company=company)
 
     if item.status not in (*OPEN, "Needs HR"):
         item.active_key = None
     item.revision += 1
     item.history = [*item.history, {
-        "actor": actor.id, "name": _name(actor), "action": action, "note": note,
-        "previous": prior, "day": item.day.isoformat(), "leave_type": item.leave_type,
+        "actor": actor.id, "name": _name(actor), "actor_role": company_role or "Manager",
+        "action": action, "note": note, "previous": prior, "day": item.day.isoformat(), "leave_type": item.leave_type,
         "proposed_times": item.proposed_times, "status": item.status, "at": utc_now().isoformat(),
     }]
     _notify(employee.id, item, f"Attendance change · {item.status}", note or item.day.isoformat())
@@ -648,5 +1027,9 @@ def decide(change_id):
 
         queue_attendance_updated(employee_admin_id=employee.id, attendance_date=item.day, source="attendance_change")
     db.session.commit()
+    if item.status == "L1 Approved":
+        _change_mail(item, employee, "submitted")
+    elif item.status in ("Approved", "Rejected"):
+        _change_mail(item, employee, "decided", actor)
     return jsonify(success=True, request=_serialize(item, employee, actor))
 

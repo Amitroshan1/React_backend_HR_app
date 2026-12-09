@@ -4,7 +4,6 @@ import { useLocation, useNavigate } from 'react-router-dom';
 import './AdminCustomers.css';
 import { formatDate } from '../../utils/dateFormat';
 import { matchesListQuery } from './adminListQuery';
-import CountryField from './CountryField';
 import { canManageCustomerRegistry } from './customerRegistryAccess';
 import { emptyMailboxes, mailboxFieldsForPlan } from './mailboxPlan';
 import { getAccessToken } from "../../utils/authSession";
@@ -484,7 +483,7 @@ export default function AdminCustomers() {
                 <input
                   value={companyQuery}
                   onChange={(event) => setCompanyQuery(event.target.value)}
-                  placeholder="Company, slug, country, contact, plan"
+                  placeholder="Company, slug, plan"
                 />
               </label>
             </div>
@@ -494,8 +493,6 @@ export default function AdminCustomers() {
                   <tr>
                     <th>Company</th>
                     <th>Plan</th>
-                    <th>Contact</th>
-                    <th>Country</th>
                     <th>Go-live</th>
                     <th>Status</th>
                     <th>KYB</th>
@@ -505,7 +502,7 @@ export default function AdminCustomers() {
                 <tbody>
                   {visibleCustomers.length === 0 && (
                     <tr>
-                      <td colSpan={8} className="cust-panel__empty">No companies match that search.</td>
+                      <td colSpan={6} className="cust-panel__empty">No companies match that search.</td>
                     </tr>
                   )}
                   {visibleCustomers.map((c) => (
@@ -523,10 +520,6 @@ export default function AdminCustomers() {
                           {c.plan_label}
                         </span>
                       </td>
-                      <td className="cust-table__contact">
-                        {c.contact_email || '—'}
-                      </td>
-                      <td>{c.country || '—'}</td>
                       <td>{formatDate(c.go_live_date)}</td>
                       <td>
                         <span className={`cust-status cust-status--${c.status}`}>
@@ -689,16 +682,6 @@ export default function AdminCustomers() {
                     </select>
                   </label>
                   <label className="cust-field">
-                    Contact email
-                    <input
-                      type="email"
-                      value={editForm.contact_email}
-                      onChange={(e) =>
-                        setEditForm((f) => ({ ...f, contact_email: e.target.value }))
-                      }
-                    />
-                  </label>
-                  <label className="cust-field">
                     Go-live date
                     <input
                       type="date"
@@ -708,10 +691,6 @@ export default function AdminCustomers() {
                       }
                     />
                   </label>
-                  <CountryField
-                    value={editForm.country || ''}
-                    onChange={(country) => setEditForm((f) => ({ ...f, country }))}
-                  />
                 </div>
               </section>
 

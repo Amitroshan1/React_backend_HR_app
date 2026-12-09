@@ -159,6 +159,8 @@ def _compute_hr_bucket(resignation: Resignation, admin: Admin, rows=None, noc_ap
 
 
 def _serialize_noc_for_hr(row: NocDepartmentRequest, resignation: Resignation) -> dict:
+    from .offboarding_service import noc_requested_at_is_overdue
+
     dk = (row.department_key or "").strip().upper()
     eff = _effective_noc_row_status(row, resignation)
     has_file = bool(row.file_path)
@@ -173,6 +175,7 @@ def _serialize_noc_for_hr(row: NocDepartmentRequest, resignation: Resignation) -
         "uploaded_at": isoformat_api(row.uploaded_at) if row.uploaded_at else None,
         "can_upload": dk == "HR" and _norm(eff) == "pending",
         "can_download": has_file,
+        "is_overdue": _norm(eff) == "pending" and noc_requested_at_is_overdue(row.requested_at, date.today()),
     }
 
 

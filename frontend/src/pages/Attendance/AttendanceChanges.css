@@ -1,51 +1,263 @@
 .attendance-change-panel {
   display: grid;
-  gap: .8rem;
-  margin-block: 1rem;
+  gap: 14px;
+  margin-top: 20px;
+}
+
+.attendance-change-panel h2 {
+  margin: 0;
+  font-size: 1.25rem;
+  font-weight: 700;
+  color: #111827;
 }
 
 .attendance-change-card,
-.attendance-change-form {
+.attendance-change-panel .attendance-change-form,
+.attendance-change-modal .attendance-change-form {
+  position: relative;
   display: grid;
-  gap: .65rem;
-  padding: .9rem;
-  border: 1px solid color-mix(in srgb, currentColor 22%, transparent);
-  border-radius: .5rem;
+  gap: 14px;
+  padding: 20px 20px 20px 22px;
+  background: #fff;
+  border: 1px solid #e5e7eb;
+  border-radius: 12px;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.06);
+  overflow: hidden;
 }
 
-.attendance-change-card p,
-.attendance-change-card h3,
-.attendance-change-panel h2 {
+.attendance-change-card::before,
+.attendance-change-panel .attendance-change-form::before,
+.attendance-change-modal .attendance-change-form::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  width: 4px;
+  background: linear-gradient(180deg, #4f46e5 0%, #6366f1 100%);
+}
+
+.attendance-change-panel .attendance-change-form,
+.attendance-change-modal .attendance-change-form {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  column-gap: 16px;
+}
+
+.attendance-change-modal {
+  position: fixed;
+  top: var(--header-height, 80px);
+  right: 0;
+  bottom: 0;
+  left: 0;
+  z-index: 80;
+  display: grid;
+  align-items: start;
+  justify-items: center;
+  padding: 24px;
+  overflow: auto;
+  background: rgba(17, 24, 39, 0.45);
+}
+
+.attendance-change-modal .attendance-change-form {
+  width: min(640px, 100%);
+  max-height: min(90vh, 760px);
+  overflow: auto;
+}
+
+.attendance-change-outcome {
+  grid-column: 1 / -1;
   margin: 0;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: #eef2ff;
+  color: #3730a3;
+  font-size: 0.95rem;
+  font-weight: 600;
+}
+
+.attendance-change-form h3,
+.attendance-change-card h3 {
+  margin: 0;
+  font-size: 1rem;
+  font-weight: 700;
+  color: #111827;
+}
+
+.attendance-change-form h3,
+.attendance-change-form label:has(textarea),
+.attendance-change-form .attendance-change-actions,
+.attendance-change-form .attendance-change-alert,
+.attendance-change-form .acr-recorded {
+  grid-column: 1 / -1;
+}
+
+.attendance-change-card p {
+  margin: 0;
+  color: #111827;
+  line-height: 1.45;
+}
+
+.attendance-change-card__head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.attendance-change-meta,
+.attendance-change-empty {
+  margin: 0;
+  color: #6b7280;
+  font-size: 0.9rem;
 }
 
 .attendance-change-form label {
   display: grid;
-  gap: .3rem;
+  gap: 6px;
+  color: #6b7280;
+  font-size: 0.75rem;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
 }
 
 .attendance-change-form :is(input, select, textarea) {
-  width: min(100%, 28rem);
-  padding: .45rem;
-  border: 1px solid color-mix(in srgb, currentColor 32%, transparent);
-  border-radius: .3rem;
+  width: 100%;
+  box-sizing: border-box;
+  padding: 10px 12px;
+  border: 1px solid #e5e7eb;
+  border-radius: 8px;
+  background: #fff;
+  color: #111827;
   font: inherit;
+  font-size: 0.95rem;
+  font-weight: 500;
+  letter-spacing: 0;
+  text-transform: none;
+}
+
+.attendance-change-form :is(input, select, textarea):focus {
+  outline: 2px solid #4f46e5;
+  outline-offset: 1px;
+  border-color: #c7d2fe;
 }
 
 .attendance-change-form textarea {
-  min-height: 4rem;
+  min-height: 96px;
+  resize: vertical;
 }
 
 .attendance-change-actions {
   display: flex;
   flex-wrap: wrap;
-  gap: .5rem;
+  gap: 10px;
 }
 
-.attendance-change-panel button {
-  justify-self: start;
-  padding: .4rem .7rem;
-  border: 1px solid currentColor;
-  border-radius: .35rem;
+.attendance-change-btn {
+  padding: 10px 16px;
+  border-radius: 8px;
+  font: inherit;
+  font-size: 0.9rem;
+  font-weight: 600;
+  cursor: pointer;
 }
 
+.attendance-change-btn:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+.attendance-change-btn--primary {
+  border: none;
+  color: #fff;
+  background: linear-gradient(to right, #4f46e5, #3b82f6, #10b981);
+}
+
+.attendance-change-btn--primary:hover:not(:disabled) {
+  transform: translateY(-1px);
+  box-shadow: 0 6px 16px rgba(79, 70, 229, 0.28);
+}
+
+.attendance-change-btn--ghost {
+  border: 1px solid #d1d5db;
+  background: #fff;
+  color: #374151;
+}
+
+.attendance-change-btn--ghost:hover:not(:disabled) {
+  background: #f9fafb;
+  border-color: #9ca3af;
+}
+
+.attendance-change-alert {
+  margin: 0;
+  padding: 10px 14px;
+  border-radius: 8px;
+  font-size: 0.9rem;
+}
+
+.attendance-change-alert--ok {
+  background: rgba(16, 185, 129, 0.12);
+  color: #047857;
+}
+
+.attendance-change-alert--error {
+  background: #fef2f2;
+  color: #b91c1c;
+}
+
+.attendance-change-status {
+  flex-shrink: 0;
+  padding: 5px 12px;
+  border-radius: 50px;
+  font-size: 0.75rem;
+  font-weight: 600;
+}
+
+.attendance-change-status--wait {
+  background: rgba(245, 158, 11, 0.15);
+  color: #b45309;
+}
+
+.attendance-change-status--info {
+  background: rgba(37, 99, 235, 0.12);
+  color: #1d4ed8;
+}
+
+.attendance-change-status--ok {
+  background: rgba(16, 185, 129, 0.12);
+  color: #059669;
+}
+
+.attendance-change-status--bad {
+  background: rgba(239, 68, 68, 0.12);
+  color: #b91c1c;
+}
+
+.attendance-change-status--muted {
+  background: #f3f4f6;
+  color: #6b7280;
+}
+
+.attendance-change-card .attendance-change-form {
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+  background: transparent;
+}
+
+.attendance-change-card .attendance-change-form::before {
+  content: none;
+}
+
+@media (max-width: 720px) {
+  .attendance-change-panel .attendance-change-form,
+  .attendance-change-modal .attendance-change-form {
+    grid-template-columns: 1fr;
+  }
+
+  .attendance-change-card__head {
+    flex-direction: column;
+  }
+}

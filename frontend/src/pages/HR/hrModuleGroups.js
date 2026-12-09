@@ -30,7 +30,7 @@ export const HR_MODULE_DISPLAY_NAMES = {
   'Leave Accrual Monitor': 'Leave accrual monitor',
   'Circle Transfer History': 'Circle transfers',
   'Offboarding Dashboard': 'Offboarding',
-  'NOC Requests': 'NOC requests',
+  'Employee Letters': 'Employee letters',
   'Workforce Planning': 'Workforce planning',
   'Assessment Invite': 'Assessment invite',
   'Probation Reviews': 'Probation reviews',
@@ -104,6 +104,7 @@ export const HR_MODULE_GROUPS = [
     description: 'Leave balances, applications, accrual jobs, and holidays',
     titles: [
       'Leave Application Updation',
+      'Attendance change requests',
       'Leave Accrual Monitor',
       'Holiday Calendar',
       'Biometric Attendance',
@@ -124,7 +125,7 @@ export const HR_MODULE_GROUPS = [
     description: 'Separation requests, NOC clearances, exit handling, and ex-employee docs',
     titles: [
       'Offboarding Dashboard',
-      'NOC Requests',
+      'Employee Letters',
       'Ex-Employee Document Sharing',
     ],
   },

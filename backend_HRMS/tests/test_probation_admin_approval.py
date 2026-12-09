@@ -15,11 +15,12 @@ for _mod in pkgutil.iter_modules(models_pkg.__path__):
     if _mod.name != "confirmation_request":
         importlib.import_module(f"website.models.{_mod.name}")
 
-from website.models.Admin_models import Admin  # noqa: E402
+from website.models.Admin_models import Admin, AuditLog  # noqa: E402
 from website.models.employee_profile_change import EmployeeProfileChangeRequest  # noqa: E402
 from website.models.probation import ProbationReview  # noqa: E402
 from website.models.tenant import Tenant  # noqa: E402
 from website.probation_utils import (  # noqa: E402
+    STATUS_HR_CLOSED,
     STATUS_MANAGER_SUBMITTED,
     STATUS_PENDING_ADMIN,
     STATUS_HR_CONFIRMED,
@@ -308,3 +309,56 @@ def test_probation_cycle_sync_preserves_review_waiting_for_admin(app, review_sta
     assert result["review"].id == review.id
     assert review.status == STATUS_PENDING_ADMIN
     assert review.reminder_sent_at is None
+
+
+@pytest.mark.parametrize(
+    "endpoint",
+    [
+        "/api/HumanResource/probation-reviews/{}/close",
+        "/api/probation/hr/reviews/{}/close",
+    ],
+)
+def test_hr_can_close_only_an_overdue_probation_review(app, review_states, endpoint):
+    client = app.test_client()
+    headers = {**_hr_headers(app), "Content-Type": "application/json"}
+    employee = db.session.get(Admin, 5)
+    assert employee.employment_status == "probation"
+
+    for review_id in (10, 14, 16, 17):
+        refused = client.post(endpoint.format(review_id), data="{}", headers=headers)
+        assert refused.status_code == 409, refused.get_json()
+
+    missing = client.post(endpoint.format(18), data="{}", headers=headers)
+    assert missing.status_code == 404
+
+    closed = client.post(endpoint.format(15), data="{}", headers=headers)
+    assert closed.status_code == 200, closed.get_json()
+    body = closed.get_json()
+    assert body["success"] is True
+    assert body["overdue_count"] == 0
+    assert body["review"]["status"] == STATUS_HR_CLOSED
+    assert body["review"]["hr_decision"] is None
+
+    again = client.post(endpoint.format(15), data="{}", headers=headers)
+    assert again.status_code == 200, again.get_json()
+    assert again.get_json()["already_closed"] is True
+
+    review = db.session.get(ProbationReview, 15)
+    assert review.status == STATUS_HR_CLOSED
+    assert review.hr_decision is None
+    assert db.session.get(Admin, 5).employment_status == "probation"
+    assert AuditLog.query.filter_by(action="PROBATION_OVERDUE_CLOSED_BY_HR").count() == 1
+
+    overdue = client.get("/api/HumanResource/probation-reviews?status=overdue", headers=headers)
+    assert overdue.status_code == 200
+    overdue_body = overdue.get_json()
+    assert overdue_body["summary"]["overdue"] == 0
+    assert overdue_body["summary"]["pending_manager"] == 1
+    assert overdue_body["reviews"] == []
+    closed_list = client.get("/api/HumanResource/probation-reviews?status=closed", headers=headers).get_json()
+    assert {row["id"] for row in closed_list["reviews"]} == {15, 17}
+
+    from website.commands.probation import sync_probation_for_admin
+
+    sync_probation_for_admin(db.session.get(Admin, 5), send_notifications=False)
+    assert db.session.get(ProbationReview, 15).status == STATUS_HR_CLOSED

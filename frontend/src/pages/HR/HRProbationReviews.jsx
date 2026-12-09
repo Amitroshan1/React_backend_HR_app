@@ -91,6 +91,7 @@ export const HRProbationReviews = ({ onBack }) => {
   const [extendedUntil, setExtendedUntil] = useState("");
   const [notes, setNotes] = useState("");
   const [submitting, setSubmitting] = useState(false);
+  const [closingId, setClosingId] = useState(null);
 
   const load = useCallback(async () => {
     const requestId = ++latestRequest.current;
@@ -186,6 +187,36 @@ export const HRProbationReviews = ({ onBack }) => {
       setError(err.message || "Failed to submit decision");
     } finally {
       setSubmitting(false);
+    }
+  };
+
+  const closeOverdue = async (review) => {
+    const confirmed = window.confirm(
+      `Close the overdue probation review for ${review.employee_name}? It will leave the overdue list. Employment status will not change.`
+    );
+    if (!confirmed) return;
+    setClosingId(review.id);
+    setError("");
+    setSuccess("");
+    try {
+      const res = await fetch(`${API_BASE}/probation-reviews/${review.id}/close`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          ...authHeaders(),
+        },
+        body: "{}",
+      });
+      const data = await parseApiJson(res);
+      if (!res.ok || !data.success) {
+        throw new Error(data.message || "Could not close this overdue probation review.");
+      }
+      setSuccess(data.message || "Overdue probation review closed.");
+      setReloadVersion((version) => version + 1);
+    } catch (err) {
+      setError(err.message || "Could not close this overdue probation review.");
+    } finally {
+      setClosingId(null);
     }
   };
 
@@ -348,7 +379,7 @@ export const HRProbationReviews = ({ onBack }) => {
                     {r.emp_id ? ` · ID: ${r.emp_id}` : ""}
                   </div>
                   <div className="hr-probation-meta">
-                    Status: {r.status || "—"}
+                    Status: {r.status === "hr_closed" ? "Closed by HR" : (r.status || "—")}
                   </div>
                   {r.rating && (
                     <div className="hr-probation-meta">
@@ -370,6 +401,11 @@ export const HRProbationReviews = ({ onBack }) => {
                       {r.extended_until ? ` · Extended until ${formatDate(r.extended_until)}` : ""}
                     </div>
                   )}
+                  {r.status === "hr_closed" && !r.hr_decision ? (
+                    <div className="hr-probation-meta">
+                      Closed from the overdue list. Employment status was not changed.
+                    </div>
+                  ) : null}
                   {r.hr_decision === "confirmed" && (
                     <button
                       type="button"
@@ -431,6 +467,15 @@ export const HRProbationReviews = ({ onBack }) => {
                   ) : r.awaiting_hr_decision ? (
                     <button type="button" className="hr-probation-decide-btn" onClick={() => openDecision(r)}>
                       Record decision
+                    </button>
+                  ) : r.overdue ? (
+                    <button
+                      type="button"
+                      className="hr-probation-close-btn"
+                      onClick={() => closeOverdue(r)}
+                      disabled={closingId === r.id}
+                    >
+                      {closingId === r.id ? "Closing…" : "Close overdue"}
                     </button>
                   ) : null}
                 </div>

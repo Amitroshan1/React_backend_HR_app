@@ -14,10 +14,9 @@ import {
   FileText,
   Inbox,
   LayoutDashboard,
-  Mail,
   Monitor,
   Package,
-  ShieldCheck,
+  Settings,
   UserCheck,
   UserMinus,
   UserPlus,
@@ -53,8 +52,7 @@ const groups = [
       { id: 'customers', to: '/admin/customers', label: 'Customers', icon: Building2 },
       { id: 'kyb', to: '/admin/kyb', label: 'KYB', icon: FileText },
       { id: 'register', to: '/admin/customers/register', label: 'Register company', icon: UserPlus },
-      { id: 'mailboxes', to: '/admin/mailboxes', label: 'Company settings', icon: Mail },
-      { id: 'approval-settings', to: '/admin/approval-settings', label: 'Approval settings', icon: ShieldCheck },
+      { id: 'mailboxes', to: '/admin/mailboxes', label: 'Company policy', icon: Settings },
     ],
   },
   {
@@ -91,7 +89,11 @@ const groups = [
 ];
 
 function linkIsActive(item, pathname, isActive) {
-  if (item.id === 'mailboxes') return isActive || ['/admin/module-access', '/admin/document-branding'].includes(pathname);
+  if (item.id === 'mailboxes') {
+    return isActive
+      || pathname.startsWith('/admin/approval-settings')
+      || ['/admin/module-access', '/admin/document-branding'].includes(pathname);
+  }
   if (item.id === 'customers') return pathname === '/admin/customers';
   if (item.id === 'kyb') {
     return pathname === '/admin/kyb' || /\/admin\/customers\/\d+\/kyb$/.test(pathname);

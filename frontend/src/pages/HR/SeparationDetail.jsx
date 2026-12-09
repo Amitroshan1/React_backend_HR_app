@@ -39,6 +39,7 @@ export default function SeparationDetail({ resignationId, onBack }) {
   const [remarks, setRemarks] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [uploading, setUploading] = useState(false);
+  const [closingId, setClosingId] = useState(null);
 
   const load = useCallback(async () => {
     if (!resignationId) return;
@@ -65,6 +66,29 @@ export default function SeparationDetail({ resignationId, onBack }) {
   useRefreshOnNavigate(() => {
     load();
   });
+
+  const closeClearance = async (noc) => {
+    if (closingId !== null || !window.confirm(
+      `Mark the ${noc.department_label} clearance as cleared? It will no longer block exit.`
+    )) return;
+    setClosingId(noc.id);
+    setError('');
+    setNotice('');
+    try {
+      const response = await fetch(`${HR_API_BASE}/offboarding/noc-sla/${noc.id}/close`, {
+        method: 'POST',
+        headers: authHeaders(),
+      });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok || !data.success) throw new Error(data.message || 'Could not close the clearance.');
+      await load();
+      setNotice(data.message || 'Clearance closed.');
+    } catch (failure) {
+      setError(failure.message);
+    } finally {
+      setClosingId(null);
+    }
+  };
 
   const downloadNoc = async (nocReqId, filename) => {
     try {
@@ -229,10 +253,10 @@ export default function SeparationDetail({ resignationId, onBack }) {
 
           <section className="obx-panel">
             <div className="obx-panel-head">
-              <h2>NOC clearances</h2>
+              <h2>Exit clearance</h2>
               <span className="obx-muted">
                 {detail.noc_applied
-                  ? `${detail.noc_uploaded}/${detail.noc_total} uploaded`
+                  ? `${detail.noc_uploaded} of ${detail.noc_total} cleared`
                   : 'Not applied'}
               </span>
             </div>
@@ -265,6 +289,7 @@ export default function SeparationDetail({ resignationId, onBack }) {
                         <td>{noc.department_label}</td>
                         <td>
                           <span className={`obx-pill ${statusClass(noc.status)}`}>{noc.status}</span>
+                          {noc.is_overdue && <span className="obx-sub">Overdue</span>}
                         </td>
                         <td>{noc.filename || '—'}</td>
                         <td>
@@ -291,7 +316,13 @@ export default function SeparationDetail({ resignationId, onBack }) {
                                 />
                               </label>
                             ) : null}
-                            {!noc.can_download && !(noc.can_upload && !detail.is_exited && !detail.pending_admin_exit) ? (
+                            {noc.is_overdue && (
+                              <button type="button" className="obx-link" disabled={closingId !== null}
+                                onClick={() => closeClearance(noc)}>
+                                {closingId === noc.id ? 'Closing…' : 'Close overdue clearance'}
+                              </button>
+                            )}
+                            {!noc.is_overdue && !noc.can_download && !(noc.can_upload && !detail.is_exited && !detail.pending_admin_exit) ? (
                               <span className="obx-muted">Waiting</span>
                             ) : null}
                           </div>

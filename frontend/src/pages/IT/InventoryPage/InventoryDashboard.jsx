@@ -1,5 +1,5 @@
 // InventoryDashboard.jsx
-import { useState, useRef, useEffect, useCallback, useMemo } from "react";
+import { lazy, Suspense, useState, useRef, useEffect, useCallback, useMemo } from "react";
 import { Routes, Route, Navigate, useNavigate, useLocation, useSearchParams } from "react-router-dom";
 import { toast } from "react-toastify";
 import ClickableImage from "../../../components/ClickableImage";
@@ -45,19 +45,21 @@ import { isItamFlagEnabled } from "../../../utils/itamFlags";
 import { unitCustodyLabel, unitStatusLabel } from "../itam/lifecycleUi";
 
 import InventoryLayout from "./InventoryLayout";
-import InventoryPurchase from "./InventoryPurchase";
-import InventoryNocRequests from "./InventoryNocRequests";
-import AssetDetailPage, { inventoryAssetPath } from "./AssetDetailPage";
-import AddNewAssets    from "./AddnewAssets";
-import NotWorking      from "./NotWorking";
-import InRepair        from "./InRepair";
-import RemovedAssets   from "./RemovedAssets";
-import RemovedITAssets from "./RemovedITAssets";
-import Parcel          from "./Parcel/ParcelDashboard";
-import AddImported     from "./Parcel/AddImportedAssets";
-import ReadyExport     from "./Parcel/ExportedAssets";
-import ActivityLogPage from "../itam/ActivityLogPage";
-import RepairBills from "./RepairBills";
+import { inventoryAssetPath } from "./AssetDetailPage";
+
+const InventoryPurchase = lazy(() => import("./InventoryPurchase"));
+const InventoryNocRequests = lazy(() => import("./InventoryNocRequests"));
+const AssetDetailPage = lazy(() => import("./AssetDetailPage"));
+const AddNewAssets = lazy(() => import("./AddnewAssets"));
+const NotWorking = lazy(() => import("./NotWorking"));
+const InRepair = lazy(() => import("./InRepair"));
+const RemovedAssets = lazy(() => import("./RemovedAssets"));
+const RemovedITAssets = lazy(() => import("./RemovedITAssets"));
+const Parcel = lazy(() => import("./Parcel/ParcelDashboard"));
+const AddImported = lazy(() => import("./Parcel/AddImportedAssets"));
+const ReadyExport = lazy(() => import("./Parcel/ExportedAssets"));
+const ActivityLogPage = lazy(() => import("../itam/ActivityLogPage"));
+const RepairBills = lazy(() => import("./RepairBills"));
 import {
   deletedLogBelongsToInventoryCategory,
   filterInventoryByCategory,
@@ -2964,6 +2966,7 @@ function InventoryRoot() {
 }
 
 const InventoryDashboard = () => (
+  <Suspense fallback={<p className="route-loading">Loading…</p>}>
   <Routes>
     <Route element={<InventoryLayout />}>
       <Route path="activity-log" element={<ActivityLogPage defaultScope="inventory" />} />
@@ -2980,6 +2983,7 @@ const InventoryDashboard = () => (
       <Route path="/*"           element={<InventoryRoot />} />
     </Route>
   </Routes>
+  </Suspense>
 );
 
 export default InventoryDashboard;

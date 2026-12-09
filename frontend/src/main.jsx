@@ -9,6 +9,12 @@ async function boot() {
   installAccessTokenMemory()
   installSessionFetchGuard()
 
+  if ('serviceWorker' in navigator && import.meta.env.PROD) {
+    navigator.serviceWorker.register(`${import.meta.env.BASE_URL}sw.js`, {
+      updateViaCache: 'none',
+    }).catch(() => {})
+  }
+
   if (!getAccessToken() && window.location.pathname !== "/") {
     await hydrateAccessTokenFromCookie()
   }
@@ -18,12 +24,6 @@ async function boot() {
       <App />
     </StrictMode>,
   )
-
-  if ('serviceWorker' in navigator && import.meta.env.PROD) {
-    window.addEventListener('load', () => {
-      navigator.serviceWorker.register('/sw.js').catch(() => {});
-    });
-  }
 }
 
 void boot()

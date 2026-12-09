@@ -361,12 +361,6 @@
   font-weight: 600;
 }
 
-.leave-requests-table .reason-col {
-  max-width: 200px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
 
 /* Status badges */
 .status-badge {
@@ -399,7 +393,7 @@
 }
 
 .leave-actions-col {
-  white-space: nowrap;
+  white-space: normal;
 }
 
 .leave-cancel-btn {
@@ -575,9 +569,6 @@
   .leave-requests-table th,
   .leave-requests-table td {
     padding: 8px 8px;
-  }
-  .leave-requests-table .reason-col {
-    max-width: 120px;
   }
 }
 

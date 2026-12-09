@@ -374,17 +374,26 @@ def _admin_display_name(admin) -> str:
 NOC_SLA_DAYS = 5
 
 
+def noc_sla_cutoff(today: date) -> datetime:
+    from datetime import time as dt_time
+
+    return datetime.combine(today - timedelta(days=NOC_SLA_DAYS), dt_time.max)
+
+
+def noc_requested_at_is_overdue(requested_at, today: date) -> bool:
+    return bool(requested_at and requested_at <= noc_sla_cutoff(today))
+
+
 def get_noc_sla_overdue_items(
     run_date: Optional[date] = None, *, tenant_id: Optional[int] = None
 ) -> list[dict]:
     """Department NOC requests pending longer than NOC_SLA_DAYS (all tenants when tenant_id is None)."""
-    from datetime import time as dt_time
     from . import db
     from .models.seperation import NocDepartmentRequest
     from .tenant_context import tenant_admin_ids
 
     today = run_date or date.today()
-    cutoff = datetime.combine(today - timedelta(days=NOC_SLA_DAYS), dt_time.max)
+    cutoff = noc_sla_cutoff(today)
     q = NocDepartmentRequest.query
     if tenant_id is not None:
         q = q.filter(NocDepartmentRequest.admin_id.in_(tenant_admin_ids(tenant_id)))
@@ -412,6 +421,7 @@ def get_noc_sla_overdue_items(
         out.append(
             {
                 "noc_id": row.id,
+                "resignation_id": row.resignation_id,
                 "department_key": (row.department_key or "").strip().upper(),
                 "employee_name": _admin_display_name(emp),
                 "employee_email": getattr(emp, "email", None),
@@ -420,6 +430,46 @@ def get_noc_sla_overdue_items(
             }
         )
     return out
+
+
+def close_overdue_noc(actor, noc_id: int) -> tuple[dict, int]:
+    """HR closes one overdue department clearance so it no longer blocks exit."""
+    from . import db
+    from .models.Admin_models import AuditLog
+    from .models.seperation import NocDepartmentRequest
+    from .tenant_context import admin_id_in_tenant, tenant_id_for_admin
+
+    row = db.session.get(NocDepartmentRequest, noc_id)
+    if not row or not admin_id_in_tenant(row.admin_id, tenant_id_for_admin(actor)):
+        return {"success": False, "message": "NOC request not found."}, 404
+    resignation = row.resignation
+    effective = noc_row_effective_status(row.status, getattr(resignation, "status", None))
+    if noc_row_is_cleared(effective):
+        return {"success": True, "message": "This clearance is already closed.", "already_closed": True}, 200
+    if not noc_row_is_pending(effective):
+        return {"success": False, "message": "This clearance can no longer be closed."}, 409
+    today = date.today()
+    if not noc_requested_at_is_overdue(row.requested_at, today):
+        return {"success": False, "message": "Only an overdue clearance can be closed from this list."}, 409
+
+    row.status = "Cleared"
+    row.uploaded_at = datetime.now()
+    row.uploaded_by_admin_id = actor.id
+    employee = row.employee
+    db.session.add(AuditLog(
+        action="NOC_SLA_CLOSED_BY_HR",
+        performed_by=((getattr(actor, "email", None) or "")[:120] or "hr"),
+        target_email=((getattr(employee, "email", None) or "")[:120] or None),
+    ))
+    db.session.commit()
+    remaining = len(get_noc_sla_overdue_items(today, tenant_id=tenant_id_for_admin(actor)))
+    department = (row.department_key or "").strip().upper() or "NOC"
+    return {
+        "success": True,
+        "message": f"{department} clearance closed.",
+        "noc_id": row.id,
+        "noc_sla_overdue_count": remaining,
+    }, 200
 
 
 def build_exit_analytics(*, months: int = 12, tenant_id: Optional[int] = None) -> dict:
@@ -592,7 +642,7 @@ def build_offboarding_dashboard(*, tenant_id: int) -> dict:
         "analytics": analytics,
         "sla": {
             "noc_pending_days_threshold": NOC_SLA_DAYS,
-            "noc_overdue": sla_items[:25],
+            "noc_overdue": sla_items[:200],
         },
     }
 

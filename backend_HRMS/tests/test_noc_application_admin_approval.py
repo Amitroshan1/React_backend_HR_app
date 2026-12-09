@@ -285,3 +285,60 @@ def test_employee_noc_list_returns_clear_message_instead_of_500(app):
     assert listed.get("requests") == []
     assert "previous NOC requests" in (listed.get("history_error") or listed.get("message") or "")
     assert "Internal server error" not in str(listed).lower()
+
+def test_employee_letters_exclude_exit_clearances_but_offboarding_keeps_them(app):
+    from datetime import datetime, timedelta
+
+    from website.models.seperation import NocDepartmentRequest, Resignation
+
+    today = date.today()
+    db.session.add_all([
+        Resignation(id=90, admin_id=3, resignation_date=today, reason="Leaving the company.", status="Approved"),
+        Resignation(id=91, admin_id=3, resignation_date=today, reason="Previous separation.", status="Approved"),
+    ])
+    db.session.flush()
+    db.session.add_all([
+        NocApplicationRequest(id=72, admin_id=3, separation_id=90, request_type="exit_no_dues",
+                              details="Return assigned equipment.", status="Pending"),
+        NocDepartmentRequest(id=92, admin_id=3, resignation_id=90, department_key="IT", noc_date=today,
+                             status="Pending", requested_at=datetime.now() - timedelta(days=7)),
+        NocDepartmentRequest(id=93, admin_id=3, resignation_id=91, department_key="HR", noc_date=today,
+                             status="Pending"),
+    ])
+    db.session.commit()
+    client = app.test_client()
+    headers = _hr(app)
+    base = "/api/HumanResource"
+    with patch("website.plan_features.can_access_hr_operations", return_value=True):
+        letters = client.get(f"{base}/noc-applications?scope=letters", headers=headers)
+        assert letters.status_code == 200, letters.json
+        assert {row["id"] for row in letters.json["requests"]} == {70, 71}
+        old_queue = client.get(f"{base}/noc-applications", headers=headers)
+        assert {row["id"] for row in old_queue.json["requests"]} == {70, 71, 72, "legacy-separation-91"}
+        dashboard = client.get(f"{base}/dashboard", headers=headers)
+        assert dashboard.status_code == 200, dashboard.json
+        assert dashboard.json["counts"]["pending_employee_letter_count"] == 2
+
+        inbox = client.get(f"{base}/inbox", headers=headers)
+        assert inbox.status_code == 200, inbox.json
+        clearance = next(row for row in inbox.json["items"] if row["id"] == "noc-93")
+        assert clearance["deep_link_view"] == "separation_detail" and clearance["resignation_id"] == 91
+        letter = next(row for row in inbox.json["items"] if row["id"] == "noc-application-70")
+        assert letter["deep_link_view"] == "noc_application_requests"
+
+        offboarding = client.get(f"{base}/offboarding/dashboard", headers=headers)
+        assert offboarding.status_code == 200, offboarding.json
+        assert any(row["noc_id"] == 92 and row["resignation_id"] == 90
+                   for row in offboarding.json["sla"]["noc_overdue"])
+        detail = client.get(f"{base}/separations/90", headers=headers).json["separation"]
+        assert detail["noc_items"][0]["is_overdue"] is True
+        assert detail["can_submit_to_admin"] is False
+        close = client.post(f"{base}/offboarding/noc-sla/92/close", headers=headers)
+        assert close.status_code == 200, close.json
+        detail = client.get(f"{base}/separations/90", headers=headers).json["separation"]
+        assert detail["noc_items"][0]["status"] == "Cleared"
+        assert detail["can_submit_to_admin"] is True
+
+        legacy = client.get(f"{base}/separations/91", headers=headers).json["separation"]
+        assert legacy["noc_items"][0]["id"] == 93
+        assert legacy["can_submit_to_admin"] is False

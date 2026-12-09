@@ -159,7 +159,11 @@ export default function AdminApprovalSettings() {
     <div className="aps-page">
       <div className="aps-shell">
         <AdminBreadcrumb
-          items={[commandCenterCrumbItem(), { label: 'Approval settings' }]}
+          items={[
+            commandCenterCrumbItem(),
+            { label: 'Company policy', to: '/admin/mailboxes' },
+            { label: 'Approval settings' },
+          ]}
         />
 
         <header className="aps-hero">

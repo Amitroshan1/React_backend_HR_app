@@ -1,8 +1,8 @@
-import React, { useState, useMemo, useCallback, useEffect } from 'react';
-import { useNavigate } from 'react-router-dom';
+import React, { useState, useMemo, useCallback, useEffect, useRef } from 'react';
+import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { FiSun, FiStar, FiRefreshCw, FiPlus } from 'react-icons/fi';
 import { ApplyLeaveModal } from './ApplyLeaveModal';
-import { AttendanceChanges } from '../Attendance/AttendanceChanges';
+import { AttendanceChanges, ChangeRequestDialog } from '../Attendance/AttendanceChanges';
 import './Leaves.css';
 import { useUser } from '../../components/layout/UserContext';
 import { useRefreshOnNavigate } from '../../hooks/useRefreshOnNavigate';
@@ -12,7 +12,6 @@ import { formatLeaveDays, isLikelyNetworkError, parseLeaveDays } from "../../uti
 import { useNetworkOnline } from "../../hooks/useNetworkOnline";
 
 const API_BASE_URL = "/api/leave";
-const RECENT_HISTORY_LIMIT = 10;
 
 const MONTH_OPTIONS = [
     { value: 1, label: "January" },
@@ -29,30 +28,6 @@ const MONTH_OPTIONS = [
     { value: 12, label: "December" },
 ];
 
-const padMonth = (month) => String(month).padStart(2, "0");
-
-const monthBounds = (year, month) => {
-    const lastDay = new Date(year, month, 0).getDate();
-    return {
-        start: `${year}-${padMonth(month)}-01`,
-        end: `${year}-${padMonth(month)}-${String(lastDay).padStart(2, "0")}`,
-    };
-};
-
-const leaveOverlapsRange = (request, rangeStart, rangeEnd) => {
-    if (!request?.from || !request?.to) return false;
-    return request.from <= rangeEnd && request.to >= rangeStart;
-};
-
-const leaveMatchesFilter = (request, filterYear, filterMonth) => {
-    if (!filterYear) return true;
-    if (filterMonth) {
-        const { start, end } = monthBounds(filterYear, filterMonth);
-        return leaveOverlapsRange(request, start, end);
-    }
-    return leaveOverlapsRange(request, `${filterYear}-01-01`, `${filterYear}-12-31`);
-};
-
 export const Leaves= () => {
     const navigate = useNavigate();
     const { userData, refreshUserData, shellStatus } = useUser();
@@ -60,73 +35,25 @@ export const Leaves= () => {
     const [requests, setRequests] = useState([]);
     const [isModalOpen, setIsModalOpen] = useState(false);
     const [loadingRequests, setLoadingRequests] = useState(true);
-    const [filterYear, setFilterYear] = useState("");
-    const [filterMonth, setFilterMonth] = useState("");
+    const [period, setPeriod] = useSearchParams();
+    const filterYear = period.get("year") || "";
+    const filterMonth = period.get("month") || "";
+    const [yearBounds, setYearBounds] = useState(null);
+    const [usage, setUsage] = useState(null);
+    const [requestsError, setRequestsError] = useState(false);
     const [cancellingId, setCancellingId] = useState(null);
     const [changeSource, setChangeSource] = useState(null);
+    const requestController = useRef(null);
+    const currentYear = new Date().getFullYear();
+    const [firstYear, lastYear] = yearBounds || [currentYear, currentYear];
+    const yearOptions = Array.from({ length: lastYear - firstYear + 1 }, (_, index) => lastYear - index);
 
-    const isFilterActive = Boolean(filterYear);
-
-    const yearOptions = useMemo(() => {
-        const currentYear = new Date().getFullYear();
-        const yearsFromData = requests.flatMap((req) => {
-            const fromYear = req.from ? Number(req.from.slice(0, 4)) : NaN;
-            const toYear = req.to ? Number(req.to.slice(0, 4)) : NaN;
-            return [fromYear, toYear].filter((y) => Number.isFinite(y));
-        });
-        const minYear = yearsFromData.length
-            ? Math.min(...yearsFromData, currentYear)
-            : currentYear;
-        const options = [];
-        for (let y = currentYear; y >= minYear; y -= 1) {
-            options.push(y);
-        }
-        return options;
-    }, [requests]);
-
-    const filteredRequests = useMemo(() => {
-        if (!isFilterActive) return requests;
-        return requests.filter((req) => leaveMatchesFilter(req, Number(filterYear), filterMonth ? Number(filterMonth) : null));
-    }, [requests, isFilterActive, filterYear, filterMonth]);
-
-    const visibleRequests = useMemo(() => {
-        if (!isFilterActive) return requests.slice(0, RECENT_HISTORY_LIMIT);
-        return filteredRequests;
-    }, [requests, isFilterActive, filteredRequests]);
-
-    const historySummary = useMemo(() => {
-        const total = requests.length;
-        if (!total) return "";
-
-        if (!isFilterActive) {
-            const shown = Math.min(total, RECENT_HISTORY_LIMIT);
-            if (total <= RECENT_HISTORY_LIMIT) {
-                return `Showing all ${total} request${total === 1 ? "" : "s"}.`;
-            }
-            return `Showing ${shown} most recent of ${total} total. Use month/year filters to view older requests.`;
-        }
-
-        const monthLabel = filterMonth
-            ? MONTH_OPTIONS.find((m) => m.value === Number(filterMonth))?.label
-            : null;
-        const periodLabel = monthLabel
-            ? `${monthLabel} ${filterYear}`
-            : String(filterYear);
-
-        if (!filteredRequests.length) {
-            return `No leave requests in ${periodLabel}.`;
-        }
-        return `Showing ${filteredRequests.length} request${filteredRequests.length === 1 ? "" : "s"} for ${periodLabel} (${total} total).`;
-    }, [requests.length, isFilterActive, filterYear, filterMonth, filteredRequests.length]);
-
-    const handleFilterYearChange = (value) => {
-        setFilterYear(value);
-        if (!value) setFilterMonth("");
+    const handleFilterYearChange = (year) => {
+        setPeriod(year ? { year } : {}, { replace: true });
     };
 
     const clearHistoryFilters = () => {
-        setFilterYear("");
-        setFilterMonth("");
+        setPeriod({}, { replace: true });
     };
 
     const stats = useMemo(() => {
@@ -184,59 +111,39 @@ export const Leaves= () => {
         ];
     }, [userData.leave_balance, navigate, shellStatus]);
 
-    // Fetch leave requests from backend
-    const fetchLeaveRequests = async () => {
-        const token = getAccessToken();
-        if (!token) {
-            setLoadingRequests(false);
-            return;
-        }
-
+    const fetchLeaveRequests = useCallback(async () => {
+        requestController.current?.abort();
+        const controller = new AbortController();
+        requestController.current = controller;
+        setLoadingRequests(true);
+        setRequestsError(false);
         try {
-            const response = await fetch(`${API_BASE_URL}/LeaveDetails`, {
-                method: 'GET',
-                headers: { 'Authorization': `Bearer ${token}` }
+            const token = getAccessToken();
+            const response = await fetch(`${API_BASE_URL}/LeaveDetails?${period}`, {
+                headers: token ? { Authorization: `Bearer ${token}` } : {},
+                signal: controller.signal,
             });
-
-            if (!response.ok) {
-                const errorText = await response.text();
-                console.error("API Error Response:", errorText);
-                throw new Error(`Failed to fetch leave requests: ${response.status}`);
-            }
-
+            if (!response.ok) throw new Error("Leave history could not be loaded");
             const result = await response.json();
-            console.log("Leave Details API Response:", result); // Debug log
-
-            if (result.success) {
-                if (result.applications && Array.isArray(result.applications)) {
-                    // Transform backend format to frontend format
-                    const formattedRequests = result.applications.map(app => ({
-                        id: app.id,
-                        type: app.leave_type || 'Unknown',
-                        from: app.start_date || '',
-                        to: app.end_date || '',
-                        paidDays: app.deducted_days ?? 0,
-                        unpaidDays: app.extra_days ?? 0,
-                        reason: app.reason || '',
-                        status: app.status || 'Pending'
-                    }));
-                    console.log("Formatted Requests:", formattedRequests); // Debug log
-                    setRequests(formattedRequests);
-                } else {
-                    console.warn("No applications array in response:", result);
-                    setRequests([]);
-                }
-            } else {
-                console.error("API returned success=false:", result.message);
+            if (controller.signal.aborted) return;
+            setRequests(result.applications.map(app => ({
+                id: app.id, type: app.leave_type, from: app.start_date, to: app.end_date,
+                paidDays: app.deducted_days ?? 0, unpaidDays: app.extra_days ?? 0,
+                status: app.status || "Pending", reason: app.reason || "",
+            })));
+            setYearBounds(result.history_year_bounds);
+            setUsage(result.usage);
+        } catch {
+            if (!controller.signal.aborted) {
                 setRequests([]);
+                setRequestsError(true);
             }
-        } catch (err) {
-            console.error("Error fetching leave requests:", err);
-            setRequests([]);
         } finally {
-            setLoadingRequests(false);
+            if (!controller.signal.aborted) setLoadingRequests(false);
         }
-    };
+    }, [period]);
+
+    useEffect(() => () => requestController.current?.abort(), []);
 
     useRefreshOnNavigate(() => {
         fetchLeaveRequests();
@@ -254,7 +161,7 @@ export const Leaves= () => {
             window.removeEventListener('leaveApplied', onLeaveDataChanged);
             window.removeEventListener('leaveDataUpdated', onLeaveDataChanged);
         };
-    }, [refreshUserData]);
+    }, [fetchLeaveRequests, refreshUserData]);
 
     useEffect(() => {
         const onFocus = () => refreshUserData({ force: false });
@@ -432,7 +339,7 @@ export const Leaves= () => {
                             <select
                                 className="leave-history-filter-select"
                                 value={filterMonth}
-                                onChange={(e) => setFilterMonth(e.target.value)}
+                                onChange={(e) => setPeriod(e.target.value ? { year: filterYear, month: e.target.value } : { year: filterYear }, { replace: true })}
                                 disabled={!filterYear}
                                 aria-label="Filter by month"
                             >
@@ -441,7 +348,7 @@ export const Leaves= () => {
                                     <option key={month.value} value={month.value}>{month.label}</option>
                                 ))}
                             </select>
-                            {isFilterActive && (
+                            {filterYear && (
                                 <button
                                     type="button"
                                     className="leave-history-filter-clear"
@@ -461,20 +368,16 @@ export const Leaves= () => {
                         </button>
                     </div>
                 </div>
-                {!loadingRequests && historySummary && (
-                    <p className="leave-history-summary">{historySummary}</p>
+                {!loadingRequests && requests.length > 0 && (
+                    <p className="leave-history-summary">Showing the {requests.length} most recent {requests.length === 1 ? "request" : "requests"}{filterYear ? " for the selected period" : ""}.</p>
                 )}
                 <div className="leave-table-container">
                     {loadingRequests ? (
-                        <p style={{ textAlign: 'center', padding: '20px' }}>Loading leave requests...</p>
+                        <p role="status">Loading requests…</p>
+                    ) : requestsError ? (
+                        <p role="alert">Leave history could not be loaded. <button type="button" onClick={fetchLeaveRequests}>Retry</button></p>
                     ) : requests.length === 0 ? (
-                        <p style={{ textAlign: 'center', padding: '20px', color: '#666' }}>
-                            No leave requests found. Click "Apply Leave" to submit a new request.
-                        </p>
-                    ) : visibleRequests.length === 0 ? (
-                        <p style={{ textAlign: 'center', padding: '20px', color: '#666' }}>
-                            No leave requests match the selected period.
-                        </p>
+                        <p>No leave requests found{filterYear ? " for the selected period" : ""}.</p>
                     ) : (
                         <table className="leave-requests-table">
                             <thead>
@@ -484,28 +387,25 @@ export const Leaves= () => {
                                     <th>TO</th>
                                     <th>PAID DAYS</th>
                                     <th>UNPAID LEAVE DAYS</th>
-                                    <th>REASON</th>
                                     <th>STATUS</th>
                                     <th>ACTIONS</th>
                                 </tr>
                             </thead>
                             <tbody>
-                                {visibleRequests.map((request) => (
+                                {requests.map((request) => (
                                     <tr key={request.id}>
                                         <td>{request.type}</td>
                                         <td>{formatDate(request.from)}</td>
                                         <td>{formatDate(request.to)}</td>
                                         <td className="days-col paid-days-col">{formatLeaveDays(request.paidDays)}</td>
                                         <td className="days-col unpaid-days-col">{formatLeaveDays(request.unpaidDays)}</td>
-                                        <td className="reason-col" title={request.reason}>
-                                            {request.reason}
-                                        </td>
                                         <td>
                                             <span className={`status-badge status-${request.status.toLowerCase()}`}>
                                                 {request.status}
                                             </span>
                                         </td>
                                         <td className="leave-actions-col">
+                                            <Link className="request-details-link" to={`/leaves/${request.id}?${period}`}>View details</Link>
                                             {request.status === "Pending" ? (
                                                 <button
                                                     type="button"
@@ -531,13 +431,19 @@ export const Leaves= () => {
                 </div>
             </div>
             
-            <AttendanceChanges kind="leave" source={changeSource} onClose={() => setChangeSource(null)}
-                onUpdated={fetchLeaveRequests} />
+            {changeSource && (
+                <ChangeRequestDialog
+                    source={changeSource}
+                    onClose={() => setChangeSource(null)}
+                    onSubmitted={() => { setChangeSource(null); fetchLeaveRequests(); }}
+                />
+            )}
+            <AttendanceChanges kind="leave" onUpdated={fetchLeaveRequests} />
             <ApplyLeaveModal
                 isOpen={isModalOpen}
                 onClose={() => setIsModalOpen(false)}
                 onSubmit={handleLeaveSubmit}
-                initialRequests={requests}
+                usage={usage}
             />
         </div>
     );

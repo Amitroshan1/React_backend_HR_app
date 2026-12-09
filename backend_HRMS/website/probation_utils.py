@@ -22,6 +22,7 @@ STATUS_PENDING_ADMIN = "pending_admin"
 STATUS_HR_CONFIRMED = "hr_confirmed"
 STATUS_HR_EXTENDED = "hr_extended"
 STATUS_HR_FAILED = "hr_failed"
+STATUS_HR_CLOSED = "hr_closed"
 
 MANAGER_REC_CONFIRM = "confirm"
 MANAGER_REC_EXTEND = "extend"
@@ -37,7 +38,12 @@ HR_DECISION_EXTENDED = "extended"
 HR_DECISION_FAILED = "failed"
 HR_DECISIONS = {HR_DECISION_CONFIRMED, HR_DECISION_EXTENDED, HR_DECISION_FAILED}
 
-TERMINAL_STATUSES = {STATUS_HR_CONFIRMED, STATUS_HR_EXTENDED, STATUS_HR_FAILED}
+TERMINAL_STATUSES = {
+    STATUS_HR_CONFIRMED,
+    STATUS_HR_EXTENDED,
+    STATUS_HR_FAILED,
+    STATUS_HR_CLOSED,
+}
 
 EMPLOYEE_STATUS_LABELS = {
     "on_probation": "On probation",
@@ -245,6 +251,8 @@ def is_manager_submitted_review_visible(row, admin, run_date=None):
 def manager_probation_status_label(row):
     """Human-readable status for manager probation list."""
     status = infer_status_from_row(row)
+    if status == STATUS_HR_CLOSED:
+        return "Closed by HR"
     if not row or not row.reviewed_at:
         return "Pending manager review"
     if status == STATUS_PENDING_ADMIN and not row.hr_decision:
@@ -346,6 +354,8 @@ def build_employee_probation_status(admin, run_date=None):
     days_remaining = max((effective_end - run_date).days, 0) if effective_end and run_date <= effective_end else 0
     cycle = _current_cycle_review(admin, effective_end)
     cycle_status = infer_status_from_row(cycle)
+    if cycle_status == STATUS_HR_CLOSED:
+        return {"applicable": False, "show_on_dashboard": False}
 
     if cycle_status == STATUS_PENDING_ADMIN and cycle and not cycle.hr_decision:
         employee_status = "awaiting_hr"

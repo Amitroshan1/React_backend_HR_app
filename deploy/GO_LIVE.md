@@ -62,13 +62,26 @@ gunicorn -c gunicorn.conf.py wsgi:app
 
 Frontend: serve `frontend/dist` with nginx; reverse-proxy `/api` → gunicorn.
 
+### Frontend release caching
+
+- Serve `index.html` and SPA route responses with `Cache-Control: no-cache`.
+  Serve `version.json` and `sw.js` with `Cache-Control: no-store`. Apply these
+  rules at any CDN in front of nginx as well.
+- Serve hashed files under `/assets/` with
+  `Cache-Control: public, max-age=31536000, immutable`. A missing asset should
+  return 404 so the SPA's route fallback can handle it.
+- Publish each build's assets before switching to its HTML and version manifest,
+  or switch the whole release atomically. Retain the previous build's hashed
+  assets for open tabs. A user's open tab checks for updates and can reload
+  when its work is saved.
+
 ## 4. Smoke check after go-live
 
 1. Login (OTP).
 2. Admin → Employees (paged list).
 3. IT → Inventory overview / Total assets.
 4. HR → Leave application updation.
-5. Admin → Approval settings (toggles default on).
+5. Admin → Company policy → Approval settings (toggles default on).
 6. Optional: `GET /api/accounts/compliance/pf-ecr?...&async=1` then poll `/api/jobs/<id>`.
 
 ## 5. Localhost (this laptop)

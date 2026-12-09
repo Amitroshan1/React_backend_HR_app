@@ -1,4 +1,4 @@
-import { useCallback, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { ArrowLeft, RefreshCw, Eye } from 'lucide-react';
 import { useRefreshOnNavigate } from '../../hooks/useRefreshOnNavigate';
 import { formatDateDDMMYYYY } from '../../utils/dateFormat';
@@ -12,7 +12,7 @@ const FILTERS = [
   { value: 'all', label: 'All' },
   { value: 'pending_manager', label: 'Pending manager' },
   { value: 'manager_approved', label: 'Manager approved' },
-  { value: 'noc_pending', label: 'NOC pending' },
+  { value: 'noc_pending', label: 'Clearance pending' },
   { value: 'ready_for_admin', label: 'Ready for Admin' },
   { value: 'pending_admin', label: 'Pending Admin' },
   { value: 'manager_rejected', label: 'Manager rejected' },
@@ -22,7 +22,7 @@ const FILTERS = [
 
 const BUCKET_LABELS = {
   pending_manager: 'Pending manager',
-  noc_pending: 'NOC pending',
+  noc_pending: 'Clearance pending',
   ready_for_admin: 'Ready for Admin',
   pending_admin: 'Pending Admin',
   manager_rejected: 'Manager rejected',
@@ -48,7 +48,7 @@ function bucketPillClass(bucket) {
  * HR list of separation requests with filters.
  * onOpenDetail(resignationId) opens the detail page.
  */
-export default function SeparationRequests({ onBack, onOpenDetail, embedded = false }) {
+export default function SeparationRequests({ onBack, onOpenDetail, embedded = false, reloadToken = 0, overdueClearances = [], onRefresh }) {
   const [rows, setRows] = useState([]);
   const [summary, setSummary] = useState({});
   const [filter, setFilter] = useState('needs_attention');
@@ -86,6 +86,17 @@ export default function SeparationRequests({ onBack, onOpenDetail, embedded = fa
     load(filter);
   });
 
+  useEffect(() => {
+    if (!reloadToken) return;
+    void load(filter);
+  }, [reloadToken, filter, load]);
+
+  const overdueIds = new Set(overdueClearances.map((clearance) => clearance.resignation_id));
+  const refresh = () => {
+    void load(filter);
+    onRefresh?.();
+  };
+
   const handleFilter = async (value) => {
     setFilter(value);
     await load(value);
@@ -101,17 +112,17 @@ export default function SeparationRequests({ onBack, onOpenDetail, embedded = fa
               Back
             </button>
             <h1>Separation requests</h1>
-            <p>Review resignations, NOC clearances, and submit ready exits to Admin.</p>
+            <p>Review resignations, exit clearances, and submit ready exits to Admin.</p>
           </div>
           <div className="obx-actions">
-            <button type="button" className="obx-btn" onClick={() => load(filter)} disabled={loading}>
+            <button type="button" className="obx-btn" onClick={refresh} disabled={loading}>
               <RefreshCw size={16} /> Refresh
             </button>
           </div>
         </header>
       ) : (
         <div className="obx-sep-embed-toolbar">
-          <button type="button" className="obx-btn" onClick={() => load(filter)} disabled={loading}>
+          <button type="button" className="obx-btn" onClick={refresh} disabled={loading}>
             <RefreshCw size={14} /> Refresh
           </button>
         </div>
@@ -120,7 +131,7 @@ export default function SeparationRequests({ onBack, onOpenDetail, embedded = fa
       <div className="obx-sep-summary">
         <span>Attention: {summary.needs_attention ?? 0}</span>
         <span>Ready for Admin: {summary.ready_for_admin ?? 0}</span>
-        <span>NOC pending: {summary.noc_pending ?? 0}</span>
+        <span>Clearance pending: {summary.noc_pending ?? 0}</span>
         <span>Pending manager: {summary.pending_manager ?? 0}</span>
       </div>
 
@@ -157,7 +168,7 @@ export default function SeparationRequests({ onBack, onOpenDetail, embedded = fa
                 <th className="obx-sep-table__employee">Employee</th>
                 <th>Resignation date</th>
                 <th>Manager</th>
-                <th>NOC</th>
+                <th>Exit clearance</th>
                 <th>Status</th>
                 <th />
               </tr>
@@ -184,8 +195,11 @@ export default function SeparationRequests({ onBack, onOpenDetail, embedded = fa
                       {row.noc_applied === false
                         ? 'Not applied'
                         : row.noc_total > 0
-                          ? `${row.noc_uploaded}/${row.noc_total}`
+                          ? `${row.noc_uploaded} of ${row.noc_total} cleared`
                           : '—'}
+                      {overdueIds.has(row.resignation_id) && (
+                        <span className="obx-sub">Overdue clearance</span>
+                      )}
                     </td>
                     <td>
                       <span className={`obx-pill ${bucketPillClass(row.bucket)}`}>

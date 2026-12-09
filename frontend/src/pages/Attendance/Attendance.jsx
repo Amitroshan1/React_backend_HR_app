@@ -264,7 +264,7 @@ import { Link, useSearchParams } from "react-router-dom";
 
 import React, { useState, useMemo, useEffect, useRef, useCallback } from 'react';
 import { MdOutlineWatchLater } from 'react-icons/md';
-import { FiArrowRight, FiDownload, FiChevronDown, FiCalendar, FiRefreshCw } from 'react-icons/fi';
+import { FiArrowRight, FiChevronDown, FiCalendar, FiRefreshCw } from 'react-icons/fi';
 
 import './Attendance.css';
 import { useRefreshOnNavigate } from '../../hooks/useRefreshOnNavigate';
@@ -525,7 +525,6 @@ export const Attendance = () => {
     const [data, setData] = useState(INITIAL_ATTENDANCE_DATA);
     const [loading, setLoading] = useState(true);
     const [error, setError] = useState(null);
-    const [downloadingExcel, setDownloadingExcel] = useState(false);
     const [params] = useSearchParams();
     const [currentMonth, setCurrentMonth] = useState(() => MONTH_NAMES[Number(params.get("month")) - 1] || MONTH_NAMES[new Date().getMonth()]);
     const [currentYear, setCurrentYear] = useState(() => /^(19|20)\d{2}$/.test(params.get("year") || "") ? params.get("year") : String(new Date().getFullYear()));
@@ -599,59 +598,6 @@ export const Attendance = () => {
     fetchAttendance();
   }, [monthNum, yearNum]);
 
-    const handleDownloadExcel = async () => {
-        const token = getAccessToken();
-        if (!token) {
-            setError('Please login again to download attendance.');
-            return;
-        }
-        setDownloadingExcel(true);
-        try {
-            const monthParam = `${yearNum}-${String(monthNum).padStart(2, '0')}`;
-            const res = await fetch(
-                `${API_BASE_URL}/attendance/download?month=${monthParam}`,
-                {
-                    method: 'GET',
-                    headers: { Authorization: `Bearer ${token}` },
-                }
-            );
-            if (!res.ok) {
-                let message = 'Download failed';
-                try {
-                    const errData = await res.json();
-                    message = errData.message || message;
-                } catch (_) {
-                    // ignore parse failure
-                }
-                throw new Error(message);
-            }
-
-            const blob = await res.blob();
-            const contentDisposition = res.headers.get('content-disposition') || '';
-            let backendFileName = '';
-            const utf8Match = contentDisposition.match(/filename\*=UTF-8''([^;]+)/i);
-            const asciiMatch = contentDisposition.match(/filename="?([^"]+)"?/i);
-            if (utf8Match && utf8Match[1]) {
-                backendFileName = decodeURIComponent(utf8Match[1].trim());
-            } else if (asciiMatch && asciiMatch[1]) {
-                backendFileName = asciiMatch[1].trim();
-            }
-
-            const url = window.URL.createObjectURL(blob);
-            const a = document.createElement('a');
-            a.href = url;
-            a.download = backendFileName || `Attendance_${currentMonth}_${currentYear}.xlsx`;
-            document.body.appendChild(a);
-            a.click();
-            a.remove();
-            window.URL.revokeObjectURL(url);
-        } catch (err) {
-            setError(err.message || 'Download failed');
-        } finally {
-            setDownloadingExcel(false);
-        }
-    };
-
   useEffect(() => {
     const handleLeaveApplied = () => {
       fetchAttendance();
@@ -712,7 +658,7 @@ export const Attendance = () => {
             <div className="attendance-calendar-card">
                 <div className="calendar-header-row">
                     <h2 className="attendance-section-title">Attendance Calendar</h2>
-                    <div className='title-subtext'>View and export monthly attendance records.</div>
+                    <div className='title-subtext'>View monthly attendance records.</div>
 
                     <div className="calendar-controls">
                         <MonthYearSelector 
@@ -731,18 +677,9 @@ export const Attendance = () => {
                             <FiRefreshCw className="icon-white" />
                             Refresh
                         </button>
-                        <button
-                            type="button"
-                            className="attendance-btn attendance-btn-download"
-                            onClick={handleDownloadExcel}
-                            disabled={downloadingExcel}
-                        >
-                            <FiDownload className="icon-white" />
-                            {downloadingExcel ? 'Downloading...' : 'Print to Excel'}
-                        </button>
                         <Link className="attendance-btn attendance-btn-change"
                             to={`/attendance/change-requests?month=${monthNum}&year=${yearNum}`}>
-                            Attendance Change Request
+                            Attendance change request
                         </Link>
                     </div>
                 </div>
@@ -780,7 +717,6 @@ export const Attendance = () => {
                     </div>
                 </div>
             </div>
-            
         </div>
     );
 };

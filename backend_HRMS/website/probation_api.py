@@ -15,6 +15,7 @@ from .probation_utils import (
     HR_DECISION_CONFIRMED,
     HR_DECISION_EXTENDED,
     HR_DECISION_FAILED,
+    STATUS_HR_CLOSED,
     STATUS_HR_CONFIRMED,
     STATUS_HR_EXTENDED,
     STATUS_HR_FAILED,
@@ -559,6 +560,85 @@ def apply_hr_probation_decision(hr_admin, data):
     ), 200
 
 
+def close_overdue_probation_review(hr_admin, review_id):
+    """Dismiss one overdue manager review. Employment status is left unchanged."""
+    try:
+        review_id = int(review_id)
+        if review_id <= 0:
+            raise ValueError
+    except (TypeError, ValueError):
+        return jsonify({"success": False, "message": "A valid probation review is required."}), 400
+
+    row = (
+        ProbationReview.query.filter(
+            ProbationReview.id == review_id,
+            ProbationReview.admin_id.in_(tenant_admin_ids(tenant_id_for_admin(hr_admin))),
+        )
+        .with_for_update()
+        .first()
+    )
+    if not row:
+        return jsonify({"success": False, "message": "Probation review not found."}), 404
+
+    status = infer_status_from_row(row)
+    if status == STATUS_HR_CLOSED:
+        return jsonify({
+            "success": True,
+            "message": "This overdue probation review is already closed.",
+            "already_closed": True,
+            "review": _serialize_probation_review(row, run_date=date.today()),
+        }), 200
+    if status in TERMINAL_STATUSES or status in (STATUS_PENDING_ADMIN, STATUS_MANAGER_SUBMITTED) or row.reviewed_at:
+        return jsonify({
+            "success": False,
+            "message": "This probation review can no longer be closed from the overdue list.",
+        }), 409
+
+    today = date.today()
+    employee = row.admin or Admin.query.get(row.admin_id)
+    pending_manager = is_pending_manager_review(row, status)
+    overdue = bool(
+        pending_manager
+        and row.probation_end_date
+        and row.probation_end_date < today
+        and is_probation_review_row_active(row, employee, today)
+    )
+    if not overdue:
+        return jsonify({
+            "success": False,
+            "message": "Only an overdue probation review can be closed from this list.",
+        }), 409
+
+    row.status = STATUS_HR_CLOSED
+    row.hr_decided_at = utc_now()
+    row.hr_decided_by_admin_id = hr_admin.id
+    if not (row.hr_notes or "").strip():
+        row.hr_notes = "Closed from the overdue list. Employment status was not changed."
+    from .models.Admin_models import AuditLog
+
+    db.session.add(AuditLog(
+        action="PROBATION_OVERDUE_CLOSED_BY_HR",
+        performed_by=((getattr(hr_admin, "email", None) or "")[:120] or "hr"),
+        target_email=((getattr(employee, "email", None) or "")[:120] or None),
+    ))
+    try:
+        db.session.commit()
+    except Exception as exc:
+        db.session.rollback()
+        return jsonify({"success": False, "message": str(exc)}), 500
+
+    listed = list_hr_probation_reviews(hr_admin, "overdue")
+    body = listed[0].get_json(silent=True) or {}
+    overdue_count = (body.get("summary") or {}).get("overdue")
+    return jsonify({
+        "success": True,
+        "message": "Overdue probation review closed. Employment status was not changed.",
+        "review_id": row.id,
+        "overdue_count": overdue_count,
+        "review": _serialize_probation_review(row, run_date=today),
+    }), 200
+
+
 @probation_api.route("/self", methods=["GET"])
 @jwt_required()
 def employee_probation_status():
@@ -589,3 +669,14 @@ def hr_probation_decision():
     if err:
         return err
     return apply_hr_probation_decision(admin, request.get_json(silent=True))
+
+
+@probation_api.route("/hr/reviews/<int:review_id>/close", methods=["POST"])
+@jwt_required()
+def hr_close_overdue_probation(review_id):
+    """HR closes one overdue probation review without an employment decision."""
+    admin, err = _ensure_hr_access()
+    if err:
+        return err
+    request.get_json(silent=True, force=True)
+    return close_overdue_probation_review(admin, review_id)

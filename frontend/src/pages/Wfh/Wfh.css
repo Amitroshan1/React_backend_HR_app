@@ -277,7 +277,7 @@
 }
 
 .wfh-actions-col {
-  white-space: nowrap;
+  white-space: normal;
 }
 
 .wfh-cancel-btn {
@@ -302,12 +302,6 @@
   cursor: not-allowed;
 }
 
-/* Reason column – prevent overflow */
-.wfh-results-table td:nth-child(3) {
-  max-width: 200px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
 
 /* --- FULLY RESPONSIVE (match Dashboard/Leaves breakpoints) --- */
 

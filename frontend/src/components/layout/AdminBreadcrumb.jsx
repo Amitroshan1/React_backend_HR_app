@@ -108,10 +108,14 @@ export function crumbsForAdminPath(pathname, search = '') {
     return [commandCenterCrumbItem(), { label: 'Resignations' }];
   }
   if (p.startsWith('/admin/mailboxes')) {
-    return [commandCenterCrumbItem(), { label: 'Company settings' }];
+    return [commandCenterCrumbItem(), { label: 'Company policy' }];
   }
   if (p.startsWith('/admin/approval-settings')) {
-    return [commandCenterCrumbItem(), { label: 'Approval settings' }];
+    return [
+      commandCenterCrumbItem(),
+      { label: 'Company policy', to: '/admin/mailboxes' },
+      { label: 'Approval settings' },
+    ];
   }
   if (p.startsWith('/admin/analytics')) {
     return [commandCenterCrumbItem(), { label: 'Platform Analytics' }];

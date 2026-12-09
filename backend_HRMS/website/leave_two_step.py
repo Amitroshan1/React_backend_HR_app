@@ -97,28 +97,42 @@ def decide_request(row, approver, action: str) -> str:
     if status not in OPEN_STATUSES:
         raise ApprovalError("Only open requests can be updated.")
 
-    levels = approver_levels(approver, row.admin)
-    if status == STATUS_PENDING:
-        if "l1" not in levels:
-            raise ApprovalError("Waiting for the L1 manager.")
-        if action == "reject":
-            row.status = STATUS_REJECTED
-            return "rejected"
-        if has_distinct_l2(row.admin):
-            row.status = STATUS_L1
-            return "l1_approved"
-        row.status = STATUS_APPROVED
-        row.final_approved_at = utc_now()
-        return "approved"
+    level = "l1" if status == STATUS_PENDING else "l2"
+    if level not in approver_levels(approver, row.admin):
+        raise ApprovalError(f"Waiting for the {level.upper()} manager.")
 
-    if "l2" not in levels:
-        raise ApprovalError("Waiting for the L2 manager.")
     if action == "reject":
-        row.status = STATUS_REJECTED
-        return "rejected"
-    row.status = STATUS_APPROVED
-    row.final_approved_at = utc_now()
-    return "approved"
+        row.status, outcome = STATUS_REJECTED, "rejected"
+    elif level == "l1" and has_distinct_l2(row.admin):
+        row.status, outcome = STATUS_L1, "l1_approved"
+    else:
+        row.status, outcome = STATUS_APPROVED, "approved"
+        row.final_approved_at = utc_now()
+
+    record_request_decision(row, approver, action, level.upper(), stamp=row.final_approved_at if outcome == "approved" else None)
+    return outcome
+
+
+def record_request_decision(row, actor, action, step, *, stamp=None, previous=None):
+    from .datetime_utils import isoformat_api
+
+    name = actor if isinstance(actor, str) else " ".join(filter(None, [getattr(actor, "first_name", None), getattr(actor, "last_name", None)]))
+    row.decision_history = [*(row.decision_history or []), {
+        "name": name or getattr(actor, "email", None), "action": action, "step": step,
+        "status": row.status, "at": isoformat_api(stamp or utc_now()),
+        **({"previous": previous, "start_date": row.start_date.isoformat(),
+            "end_date": row.end_date.isoformat(), "leave_type": getattr(row, "leave_type", None)} if previous else {}),
+    }]
+
+
+def record_hr_request_update(row, actor, previous, approved_by=None):
+    if row.status != previous["status"] and row.status in ("Approved", "Rejected"):
+        action = "approve" if row.status == "Approved" else "reject"
+    else:
+        action = "update"
+    record_request_decision(row, approved_by or actor, action, "HR update", previous={
+        key: previous.get(key) for key in ("status", "start_date", "end_date", "leave_type")
+    })
 
 
 def actionable_for(approver, rows):

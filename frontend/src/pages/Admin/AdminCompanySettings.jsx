@@ -14,6 +14,7 @@ const CARDS = [
   { title: 'Module Access', description: 'Grant or revoke employee access to company modules.', to: '/admin/module-access', icon: ShieldCheck, color: 'blue', companyAdminOnly: true },
   { title: 'Document Branding', description: 'Customize the logo, watermark, and signature on company PDFs.', to: '/admin/document-branding', icon: FileText, color: 'violet', companyAdminOnly: true },
   { title: 'Work Schedule', description: 'Set which departments work on Saturdays and when the schedule starts.', to: `${SETTINGS_PATH}/work-schedule`, icon: CalendarRange, color: 'teal', companyAdminOnly: true },
+  { title: 'Approval settings', description: 'Choose whether HR waits for Admin before applying a change.', to: '/admin/approval-settings', icon: ShieldCheck, color: 'blue' },
 ];
 
 async function requestSetting(endpoint, options = {}) {
@@ -83,7 +84,7 @@ function SettingsPage({ title, description, back = true, children }) {
   return (
     <main className="mbox-page">
       <div className="mbox-shell">
-        {back && <Link className="mbox-back" to={SETTINGS_PATH}><ArrowLeft size={16} aria-hidden /> Company settings</Link>}
+        {back && <Link className="mbox-back" to={SETTINGS_PATH}><ArrowLeft size={16} aria-hidden /> Company policy</Link>}
         <header className="mbox-hero">
           <h1>{title}</h1>
           {description && <p>{description}</p>}
@@ -112,8 +113,8 @@ export function AdminCompanySettings() {
   const companyAdmin = isCompanyAdmin(viewer) || isPlatformSuperAdmin(viewer);
 
   return (
-    <SettingsPage title="Company Settings" back={false}>
-      <nav className="company-settings-grid" aria-label="Company settings">
+    <SettingsPage title="Company policy" back={false}>
+      <nav className="company-settings-grid" aria-label="Company policy">
         {CARDS.filter((card) => !card.companyAdminOnly || companyAdmin).map(({ title, description, to, icon, color }) => (
           <Link className={`company-settings-card company-settings-card--${color}`} to={to} key={to}>
             <span className="company-settings-card__icon">{createElement(icon, { size: 22, 'aria-hidden': true })}</span>

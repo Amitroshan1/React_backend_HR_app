@@ -1,10 +1,10 @@
 import { useState } from "react";
 import { Link, useLocation } from "react-router-dom";
-import { ArrowLeft, CalendarClock, ChevronDown } from "lucide-react";
+import { ArrowLeft, ArrowUpRight, CalendarClock, ChevronDown, History, PencilLine } from "lucide-react";
 import { useManagerPage } from "../Manager/useManagerPage";
-import { ChangeRequestForm, PunchCorrectionForm } from "./AttendanceChanges";
-import { changeRequest, formatPunch } from "./attendanceChangeApi";
-import { formatDateDDMMYYYY } from "../../utils/dateFormat";
+import { ChangeRequestForm, PunchCorrectionForm, PunchSessionSummary } from "./AttendanceChanges";
+import { changeRequest } from "./attendanceChangeApi";
+import { formatDateDDMMYYYY, formatDateTimeIST } from "../../utils/dateFormat";
 import "./AttendanceChangeRequests.css";
 
 const KIND_LABEL = {
@@ -20,15 +20,12 @@ function RequestDetails({ item }) {
       <div className="acr-compare">
         <div>
           <strong>Original record</strong>
-          <p>{correction
-            ? formatPunch(item.original?.punch_in) + " to " + formatPunch(item.original?.punch_out)
-            : (item.original?.leave_type || "Work from home") + " (" + (item.original?.status || "—") + ")"}</p>
+          {correction ? <PunchSessionSummary punch={item.original} />
+            : <p>{item.original?.leave_type || "Work from home"} ({item.original?.status || "—"})</p>}
         </div>
         <div>
           <strong>Requested change</strong>
-          <p>{correction
-            ? formatPunch(item.proposed_times?.punch_in) + " to " + formatPunch(item.proposed_times?.punch_out)
-            : item.leave_type}</p>
+          {correction ? <PunchSessionSummary punch={item.proposed_times} /> : <p>{item.leave_type}</p>}
         </div>
       </div>
       <p><strong>Reason</strong> {item.reason}</p>
@@ -36,7 +33,7 @@ function RequestDetails({ item }) {
       {item.history?.length > 0 && (
         <ul className="acr-decisions" aria-label="Review history">
           {item.history.map((step, index) => (
-            <li key={index}>{[step.name, step.status, step.note].filter(Boolean).join(" · ")}</li>
+            <li key={index}>{[step.name, step.actor_role, step.status, step.at && formatDateTimeIST(step.at), step.note].filter(Boolean).join(" · ")}</li>
           ))}
         </ul>
       )}
@@ -44,10 +41,35 @@ function RequestDetails({ item }) {
   );
 }
 
+const MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+
+function periodFromSearch(search) {
+  const params = new URLSearchParams(search);
+  const now = new Date();
+  const month = Number(params.get("month"));
+  const year = Number(params.get("year"));
+  return {
+    month: Number.isInteger(month) && month >= 1 && month <= 12 ? month : now.getMonth() + 1,
+    year: Number.isInteger(year) && year >= 2000 && year <= 2100 ? year : now.getFullYear(),
+  };
+}
+
 function RequestHistory() {
-  const page = useManagerPage("employee-attendance-history", async ({ before }) => {
-    const query = before === null ? "" : "?" + new URLSearchParams({ before });
-    const result = await changeRequest("/mine/history" + query);
+  const { search } = useLocation();
+  const initial = periodFromSearch(search);
+  const [month, setMonth] = useState(initial.month);
+  const [year, setYear] = useState(initial.year);
+  const years = [new Date().getFullYear() - 1, new Date().getFullYear(), new Date().getFullYear() + 1];
+  if (!years.includes(year)) years.push(year);
+  const period = `${MONTHS[month - 1]} ${year}`;
+  const page = useManagerPage(`${month}:${year}`, async ({ before }) => {
+    const params = new URLSearchParams({
+      month: String(month),
+      year: String(year),
+      limit: before === null ? "5" : "10",
+    });
+    if (before !== null) params.set("before", String(before));
+    const result = await changeRequest("/mine/history?" + params);
     return { items: result.requests, next_cursor: result.next_cursor };
   });
   const [editing, setEditing] = useState(null);
@@ -71,12 +93,27 @@ function RequestHistory() {
 
   return (
     <section className="acr-card" aria-labelledby="acr-history-heading">
-      <h2 id="acr-history-heading">Request history</h2>
-      <p className="acr-muted">Newest requests first. Expand a request to see its details and review notes.</p>
+      <div className="acr-history-header">
+        <h2 id="acr-history-heading">Request history</h2>
+        <div className="acr-period">
+        <label>Month
+          <select value={month} onChange={(event) => setMonth(Number(event.target.value))}>
+            {MONTHS.map((name, index) => <option key={name} value={index + 1}>{name}</option>)}
+          </select>
+        </label>
+        <label>Year
+          <select value={year} onChange={(event) => setYear(Number(event.target.value))}>
+            {years.map((value) => <option key={value} value={value}>{value}</option>)}
+          </select>
+        </label>
+        </div>
+      </div>
       {notice && <p className="acr-notice" role="status">{notice}</p>}
       {actionError && <p className="acr-error" role="alert">{actionError}</p>}
       {page.loading && <p role="status">Loading requests…</p>}
-      {!page.loading && !page.error && !page.requests.length && <p className="acr-muted">No attendance change requests yet.</p>}
+      {!page.loading && !page.error && !page.requests.length && (
+        <div className="acr-empty"><History size={22} aria-hidden="true" /><p>No requests for {period}.</p></div>
+      )}
       <div className="acr-history">
         {page.requests.map(item => (
           <details className="acr-row" key={item.id}>
@@ -111,7 +148,7 @@ function RequestHistory() {
       {page.error && <p className="acr-error" role="alert">{page.error}</p>}
       {page.cursor !== null && (
         <button className="acr-more" type="button" disabled={page.loadingMore} onClick={page.loadMore}>
-          {page.loadingMore ? "Loading…" : page.error ? "Retry loading more" : "Load 5 more"}
+          {page.loadingMore ? "Loading…" : page.error ? "Retry loading more" : "Load 10 more"}
         </button>
       )}
       {page.error && page.cursor === null && (
@@ -129,25 +166,31 @@ export default function AttendanceChangeRequests() {
 
   return (
     <main className="acr-page">
-      <Link className="acr-back" to={"/attendance" + search}><ArrowLeft size={17} aria-hidden="true" /> Back to Attendance</Link>
       <header className="acr-header">
-        <span className="acr-icon"><CalendarClock size={24} aria-hidden="true" /></span>
-        <div><h1>Attendance Change Request</h1><p>Correct a missed or incorrect punch and follow your request through review.</p></div>
+        <Link className="acr-back" to={"/attendance" + search}><ArrowLeft size={16} aria-hidden="true" /> Back to Attendance</Link>
+        <div className="acr-title">
+          <span className="acr-icon"><CalendarClock size={26} aria-hidden="true" /></span>
+          <div><h1>Attendance Change Request</h1><p>Correct a missed or incorrect punch and track its review.</p></div>
+        </div>
       </header>
       <nav className="acr-nav" aria-label="Attendance request views">
-        <button type="button" aria-pressed={!historyOpen} onClick={() => setHistoryOpen(false)}>New request</button>
-        <button type="button" aria-pressed={historyOpen} onClick={() => setHistoryOpen(true)}>Request history</button>
+        <button type="button" aria-pressed={!historyOpen} onClick={() => setHistoryOpen(false)}><PencilLine size={17} aria-hidden="true" /> New request</button>
+        <button type="button" aria-pressed={historyOpen} onClick={() => setHistoryOpen(true)}><History size={17} aria-hidden="true" /> Request history</button>
       </nav>
       {notice && <p className="acr-notice" role="status">{notice}</p>}
       {historyOpen ? <RequestHistory /> : (
         <section className="acr-card" aria-labelledby="acr-form-heading">
           <h2 id="acr-form-heading">Request a punch correction</h2>
-          <PunchCorrectionForm key={formKey} onSubmitted={item => {
+          <PunchCorrectionForm key={formKey} workspace onSubmitted={item => {
             setNotice(item.approver ? "Request sent to " + item.approver + ". Status is " + item.status + "."
               : "Request saved. HR has been asked to resolve the manager assignment.");
             setFormKey(value => value + 1);
           }} />
-          <p className="acr-related">To change an existing request, open it in <Link to="/leaves">Leave</Link> or <Link to="/wfh">Work From Home</Link>.</p>
+          <div className="acr-related">
+            <span>Changing an existing request?</span>
+            <Link to="/leaves">Leave <ArrowUpRight size={14} aria-hidden="true" /></Link>
+            <Link to="/wfh">Work From Home <ArrowUpRight size={14} aria-hidden="true" /></Link>
+          </div>
         </section>
       )}
     </main>

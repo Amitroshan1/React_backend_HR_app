@@ -91,19 +91,19 @@ def build_hr_inbox(*, hr_admin) -> dict:
                 "id": f"noc-{row.get('id')}",
                 "ref_id": row.get("id"),
                 "admin_id": row.get("admin_id"),
-                "title": f"NOC clearance — {row.get('employee_name') or 'Employee'}",
+                "title": f"Exit clearance — {row.get('employee_name') or 'Employee'}",
                 "subtitle": row.get("department_key") or "HR",
                 "employee_name": row.get("employee_name"),
                 "emp_id": row.get("emp_id"),
                 "due_at": row.get("requested_at"),
                 "priority": "high" if row.get("sla_overdue") else "normal",
-                "deep_link_view": "noc_requests",
+                "deep_link_view": "separation_detail" if row.get("resignation_id") else "offboarding_dashboard",
+                "resignation_id": row.get("resignation_id"),
                 "created_at": row.get("requested_at"),
             }
         )
 
-    # Employee NOC / bonafide applications addressed to HR. No-dues applications
-    # appear here only when HR was one of the employee's selected departments.
+    # Standalone employee letters awaiting HR.
     noc_application_rows = (
         NocApplicationRequest.query.filter(NocApplicationRequest.admin_id.in_(tenant_ids))
         .filter(db.func.lower(NocApplicationRequest.status) == "pending")
