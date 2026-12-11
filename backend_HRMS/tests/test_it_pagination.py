@@ -117,9 +117,9 @@ def test_pages_add_up_to_the_full_list(on, path, key, id_field):
     if path.endswith("/deployments"):
         # Old order has no tie-break on equal created_at; paging adds id.
         key_of = lambda row: row[id_field]  # noqa: E731
-        assert sorted(collected, key=key_of) == sorted(expected, key=key_of)
-    else:
-        assert collected == expected
+        collected = sorted(collected, key=key_of)
+        expected = sorted(expected, key=key_of)
+    assert normalize(collected) == normalize(expected)
 
 
 @pytest.mark.parametrize("path,key,_id", PAGED)
@@ -201,10 +201,11 @@ def test_summary_rows_drop_only_media(on, path, key, dropped):
     _, full = _get(on, path)
     _, light = _get(on, _with(path, "fields=summary"))
     assert len(light[key]) == len(full[key])
+    optional_media = {"displayPhotos"} if path == "/api/it/units" else set()
     for big, small in zip(full[key], light[key]):
         assert dropped <= set(big)
-        assert not dropped & set(small)
-        assert {k: v for k, v in big.items() if k not in dropped} == small
+        assert not (dropped | optional_media) & set(small)
+        assert normalize({k: v for k, v in big.items() if k not in dropped | optional_media}) == normalize(small)
 
 
 def test_unknown_employee_filter_still_returns_pagination(on):

@@ -157,62 +157,31 @@
 
 
 
-import React, { useState, useEffect } from 'react';
+import React, { useState } from 'react';
 import { Toast } from './ui/Toast';
 import { Link } from 'react-router-dom';
 import './Wfh.css';
-import { useRefreshOnNavigate } from '../../hooks/useRefreshOnNavigate';
 import { formatDate } from '../../utils/dateFormat';
 import { errorFromApiResponse, getApiErrorMessage } from '../../utils/apiError';
 import { AttendanceChanges, ChangeRequestDialog } from "../Attendance/AttendanceChanges";
 import { notifyApiFailure } from '../../utils/notify';
 import { getAccessToken } from "../../utils/authSession";
+import { useEmployeeRequestHistory } from "../Leaves/useEmployeeRequestHistory";
+import { RequestHistoryMore } from "../Leaves/RequestHistoryMore";
 
 const API_BASE_URL = "/api/leave";
 
 export const Wfh = () => {
   const [changeSource, setChangeSource] = useState(null);
-  const [requests, setRequests] = useState([]);
+  const history = useEmployeeRequestHistory(`${API_BASE_URL}/wfh`);
+  const { requests, loading, reload: fetchWfhRequests } = history;
   const [form, setForm] = useState({ from: '', to: '', reason: '' });
   const [toast, setToast] = useState({ show: false, message: '', type: 'success' });
-  const [loading, setLoading] = useState(true);
   const [submitting, setSubmitting] = useState(false);
   const [cancellingId, setCancellingId] = useState(null);
 
   const today = new Date().toISOString().split('T')[0];
   const isFormValid = form.from !== '' && form.to !== '' && form.reason.trim().length > 0;
-
-  const fetchWfhRequests = async () => {
-    const token = getAccessToken();
-    if (!token) {
-      setLoading(false);
-      return;
-    }
-    try {
-      const res = await fetch(`${API_BASE_URL}/wfh`, {
-        headers: { Authorization: `Bearer ${token}` },
-      });
-      let json = {};
-      try {
-        json = await res.json();
-      } catch {
-        throw new Error('Invalid response from server');
-      }
-      if (json.success && json.applications) {
-        setRequests(json.applications);
-      } else {
-        setToast({ show: true, message: json.message || 'Failed to load WFH requests', type: 'error' });
-      }
-    } catch (err) {
-      setToast({ show: true, message: err.message || 'Network error', type: 'error' });
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  useRefreshOnNavigate(() => {
-    fetchWfhRequests();
-  });
 
   const handleFromChange = (e) => {
     const selectedFrom = e.target.value;
@@ -384,6 +353,12 @@ export const Wfh = () => {
                 <tr>
                   <td colSpan="5" className="wfh-empty-state">Loading...</td>
                 </tr>
+              ) : history.error && !history.hasMore ? (
+                <tr>
+                  <td colSpan="5" className="wfh-empty-state" role="alert">
+                    WFH history could not be loaded. <button type="button" onClick={fetchWfhRequests}>Retry</button>
+                  </td>
+                </tr>
               ) : requests.length === 0 ? (
                 <tr>
                   <td colSpan="5" className="wfh-empty-state">No WFH requests found.</td>
@@ -424,6 +399,7 @@ export const Wfh = () => {
             </tbody>
           </table>
         </div>
+        <RequestHistoryMore history={history} />
       </div>
       {changeSource && (
         <ChangeRequestDialog

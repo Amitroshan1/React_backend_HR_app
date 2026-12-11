@@ -26,7 +26,7 @@ from ..models.daily_checkout import (
     EmployeeSignature,
 )
 from ..models.it_models import ITAssetUnit
-from ..models.notification import Notification
+from ..notification_service import record_notification, resolve_reminders
 from ..itam.tenancy import it_get, it_query, it_tenant_clause
 from ..plan_features import is_inventory_department, is_it_department
 from ..tenant_context import tenant_admin_query, tenant_id_for_admin
@@ -182,19 +182,19 @@ def _request_tenant_id(request_id):
     return tenant_id_for_admin(requester) if requester else None
 
 
-def notify_it_staff(title, body, entity_id):
+def notify_it_staff(title, body, entity_id, *, event):
     """``entity_id`` is the Day-use request id; only IT staff in its company are notified."""
     for admin in _it_staff_admins(_request_tenant_id(entity_id)):
-        db.session.add(
-            Notification(
-                recipient_admin_id=admin.id,
-                notif_type="daily_checkout",
-                title=title,
-                body=body,
-                entity_type="daily_checkout",
-                entity_id=entity_id,
-            )
-        )
+        record_notification(admin.id, "daily_checkout", title, body, entity_id, event=event, reminder=event)
+
+
+def _resolve_loan_reminders(request_id, *events):
+    titles = {
+        "requested": ("Loan assets request", "Day-use request"),
+        "overdue": ("Loan assets overdue", "Day-use overdue"),
+        "return_requested": ("Loan assets return", "Day-use return"),
+    }
+    resolve_reminders("daily_checkout", request_id, events, legacy_titles=[title for event in events for title in titles[event]])
 
 
 def snapshot_managers(admin):
@@ -489,7 +489,7 @@ def create_request(admin, *, hw_type=None, notes=None, items=None, expected_retu
     notify_it_staff(
         "Loan assets request",
         f"{row.requester_name_snapshot or 'Employee'} requested {summary or primary_hw} ({row.request_code})",
-        row.id,
+        row.id, event="requested",
     )
     db.session.commit()
     flush_outbox(request_id=row.id)
@@ -519,7 +519,7 @@ def _release_unit_hold(request_row):
 
 
 def cancel_request(admin, request_id, reason=None):
-    row = it_get(DailyCheckoutRequest, request_id)
+    row = it_get(DailyCheckoutRequest, request_id, for_update=True)
     if not row:
         raise DailyCheckoutError("Request not found", 404)
     if int(row.requester_admin_id) != int(admin.id):
@@ -535,12 +535,13 @@ def cancel_request(admin, request_id, reason=None):
     row.cancelled_reason = (reason or "").strip() or None
     _release_employee_hold(row)
     _add_event(row.id, "CANCELLED", actor=admin, role="employee", from_status=prev, to_status="cancelled")
+    _resolve_loan_reminders(row.id, "requested")
     db.session.commit()
     return row
 
 
 def approve_request(actor, request_id):
-    row = it_get(DailyCheckoutRequest, request_id)
+    row = it_get(DailyCheckoutRequest, request_id, for_update=True)
     if not row:
         raise DailyCheckoutError("Request not found", 404)
     if not can_transition(row.status, "approved"):
@@ -548,6 +549,7 @@ def approve_request(actor, request_id):
     prev = row.status
     row.status = "approved"
     _add_event(row.id, "APPROVED", actor=actor, role="it", from_status=prev, to_status="approved")
+    _resolve_loan_reminders(row.id, "requested")
     db.session.commit()
     return row
 
@@ -556,7 +558,7 @@ def reject_request(actor, request_id, reason):
     reason = (reason or "").strip()
     if len(reason) < 5:
         raise DailyCheckoutError("Rejection reason is required")
-    row = it_get(DailyCheckoutRequest, request_id)
+    row = it_get(DailyCheckoutRequest, request_id, for_update=True)
     if not row:
         raise DailyCheckoutError("Request not found", 404)
     if not can_transition(row.status, "rejected"):
@@ -575,6 +577,7 @@ def reject_request(actor, request_id, reason):
         payload={"reason": reason},
     )
     _enqueue_email(row, "REJECTED", {"reason": reason, "request_code": row.request_code})
+    _resolve_loan_reminders(row.id, "requested")
     db.session.commit()
     flush_outbox(request_id=row.id)
     return row
@@ -930,7 +933,7 @@ def acknowledge_acceptance(actor, request_id):
 
 
 def request_return(admin, request_id):
-    row = it_get(DailyCheckoutRequest, request_id)
+    row = it_get(DailyCheckoutRequest, request_id, for_update=True)
     if not row:
         raise DailyCheckoutError("Request not found", 404)
     if int(row.requester_admin_id) != int(admin.id):
@@ -957,10 +960,11 @@ def request_return(admin, request_id):
         to_status="return_requested",
     )
     _enqueue_email(row, "RETURN_REQUESTED", {"request_code": row.request_code})
+    _resolve_loan_reminders(row.id, "overdue")
     notify_it_staff(
         "Loan assets return",
         f"{row.requester_name_snapshot or 'Employee'} requested return of {row.request_code}",
-        row.id,
+        row.id, event="return_requested",
     )
     db.session.commit()
     flush_outbox(request_id=row.id)
@@ -968,7 +972,7 @@ def request_return(admin, request_id):
 
 
 def complete_return(actor, request_id, *, condition_in=None, remarks=None, walk_up=False):
-    row = it_get(DailyCheckoutRequest, request_id)
+    row = it_get(DailyCheckoutRequest, request_id, for_update=True)
     if not row:
         raise DailyCheckoutError("Request not found", 404)
     if row.status not in IT_COMPLETE_RETURN_FROM:
@@ -1003,6 +1007,7 @@ def complete_return(actor, request_id, *, condition_in=None, remarks=None, walk_
         payload={"walk_up": bool(walk_up), "condition_in": ret.condition_in},
     )
     _enqueue_email(row, "RETURNED", {"request_code": row.request_code, "walk_up": bool(walk_up)})
+    _resolve_loan_reminders(row.id, "requested", "overdue", "return_requested")
     db.session.commit()
 
     from .pdf_service import generate_document
@@ -1035,7 +1040,7 @@ def mark_overdue_and_notify():
     rows = DailyCheckoutRequest.query.filter(
         DailyCheckoutRequest.status == "assigned",
         DailyCheckoutRequest.expected_return_at <= now,
-    ).all()
+    ).order_by(DailyCheckoutRequest.id).with_for_update().all()
     n = 0
     for row in rows:
         if not can_transition("assigned", "overdue"):
@@ -1047,7 +1052,7 @@ def mark_overdue_and_notify():
         notify_it_staff(
             "Loan assets overdue",
             f"{row.request_code} is overdue for return",
-            row.id,
+            row.id, event="overdue",
         )
         n += 1
     if n:

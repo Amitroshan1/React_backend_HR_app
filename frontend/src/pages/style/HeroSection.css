@@ -52,6 +52,15 @@
   filter: blur(3xl);
 }
 
+.landing-workspace-status {
+  margin: 4rem auto 6rem;
+  max-width: 28rem;
+  text-align: center;
+  color: #334155;
+  font-size: 1.05rem;
+  font-weight: 600;
+}
+
 /* Main Content – scroll area starts below header, so normal padding */
 .main-content {
  background: radial-gradient(

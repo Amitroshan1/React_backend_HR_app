@@ -1,6 +1,6 @@
 
 import { useState, useMemo, useCallback, useEffect } from "react";
-import { useNavigate } from "react-router-dom";
+import { useInventoryNavigation, useInventoryQuery } from "../inventoryNavigation";
 import { toast as rtToast } from "react-toastify";
 import { useRefreshOnNavigate } from "../../../../hooks/useRefreshOnNavigate";
 import {
@@ -14,7 +14,7 @@ import {
   saveInventoryToStorage,
 } from "../../Data";
 import { encodeInventoryFiles, isUploadAbort, useInventoryUpload } from "../InventoryUploadLock";
-import ClickableImage from "../../../../components/ClickableImage";
+import InventoryPhoto from "../InventoryPhoto";
 import { openFirstImageInNewTab } from "../../../../utils/openImageInNewTab";
 import {
   formatParcelBrandModel,
@@ -157,7 +157,7 @@ function getAvailableAssetsFromStorage() {
           unitCode: u.assetId || u.unitCode || "",
           projectCode: u.projectCode || "",
           purchaseDate: u.purchaseDate || inv?.purchaseDate || null,
-          photos: u.photos || [],
+          photos: u.photos?.length ? u.photos : (u.displayPhotos || []),
           availableQty: 1,
           exportQty: 1,
           _bulk: false,
@@ -206,14 +206,6 @@ function getAvailableAssetsFromStorage() {
   } catch {
     return [];
   }
-}
-
-function firstAssetPhoto(value) {
-  if (typeof value === "string" && value.trim() && value !== "true") return value;
-  if (Array.isArray(value)) {
-    return value.find((item) => typeof item === "string" && item.trim() && item !== "true") || null;
-  }
-  return null;
 }
 
 /** Expand selected rows into API payload lines (bulk stock → N inventory lines). */
@@ -315,7 +307,7 @@ function ParcelPhotoStrip({ photos, onRemove }) {
       <div className="re-parcel-thumbs">
         {photos.slice(0, 4).map((src, i) => (
           <div key={i} className="re-parcel-thumb-wrap">
-            <ClickableImage src={src} alt={`parcel-${i}`} className="re-parcel-thumb" />
+            <InventoryPhoto src={src} alt={`parcel-${i}`} className="re-parcel-thumb" />
             <button
               type="button"
               className="re-parcel-thumb-remove"
@@ -343,7 +335,7 @@ function ModalAssetRow({ asset, individualPhoto }) {
       <div className="re-modal-asset-thumb">
         {individualPhoto
           ? (
-            <ClickableImage
+            <InventoryPhoto
               src={individualPhoto}
               alt={asset.serialNo}
               className="re-modal-thumb-img"
@@ -539,7 +531,7 @@ function AssetPhotoCell({ asset, photo, onUpload }) {
   if (photo) {
     return (
       <div className="re-indiv-photo-wrap">
-        <ClickableImage src={photo} alt="asset" className="re-indiv-thumb" />
+        <InventoryPhoto src={photo} alt="asset" className="re-indiv-thumb" />
         <label className="re-indiv-change-btn" title="Change photo">
           <input type="file" accept="image/*" style={{ display: "none" }} onChange={handleChange} />
           ✎
@@ -559,12 +551,13 @@ function AssetPhotoCell({ asset, photo, onUpload }) {
 
 // ─── Main Component ───────────────────────────────────────────────────────────
 export default function ReadyForExport() {
-  const navigate = useNavigate();
+  const { back } = useInventoryNavigation();
+  const [params, update] = useInventoryQuery();
   const { runUpload, busy } = useInventoryUpload();
 
   const [allAssets,        setAllAssets]        = useState([]);
-  const [activeCat,        setActiveCat]        = useState(ASSET_CATEGORIES[0]);
-  const [search,           setSearch]           = useState("");
+  const activeCat = ASSET_CATEGORIES.includes(params.get("cat")) ? params.get("cat") : ASSET_CATEGORIES[0];
+  const search = params.get("q") || "";
   const [selectedIds,      setSelectedIds]      = useState(new Set());
   const [individualPhotos, setIndividualPhotos] = useState({});
   const [showModal,        setShowModal]        = useState(false);
@@ -599,7 +592,7 @@ export default function ReadyForExport() {
     loadAssets();
   }, [loadAssets]);
 
-  useRefreshOnNavigate(bootstrapExportAssets);
+  useRefreshOnNavigate(bootstrapExportAssets, [], { includeSearch: false });
 
   useEffect(() => {
     window.addEventListener("inventory-updated", loadAssets);
@@ -716,8 +709,7 @@ export default function ReadyForExport() {
   }, [filteredAssets, selectedIds]);
 
   const handleCategoryChange = useCallback((cat) => {
-    setActiveCat(cat);
-    setSearch("");
+    update({ cat, q: null });
     setSelectedIds(new Set());
   }, []);
 
@@ -753,7 +745,6 @@ export default function ReadyForExport() {
             individualPhoto:
               individualPhotos[a.id]
               || (a._source === "inventory" ? individualPhotos[`inv-bulk-${a.inventoryId}`] : null)
-              || firstAssetPhoto(a.photos)
               || null,
           })),
         });
@@ -793,7 +784,7 @@ export default function ReadyForExport() {
       {toast && <div className="re-toast" role="status">{toast}</div>}
 
       <div className="re-topbar">
-        <button type="button" className="re-back-btn" onClick={() => navigate(BACK_PATH)}>
+        <button type="button" className="re-back-btn" onClick={() => back(BACK_PATH)}>
           ← Back to Import/Export
         </button>
         <div>
@@ -822,11 +813,11 @@ export default function ReadyForExport() {
             className="re-search-input"
             placeholder="Search by name, serial, brand, model, laptop code or IMEI..."
             value={search}
-            onChange={(e) => setSearch(e.target.value)}
+            onChange={(e) => update({ q: e.target.value })}
             aria-label="Search assets"
           />
           {search && (
-            <button type="button" className="re-search-clear" onClick={() => setSearch("")} aria-label="Clear search">
+            <button type="button" className="re-search-clear" onClick={() => update({ q: null })} aria-label="Clear search">
               ×
             </button>
           )}

@@ -70,6 +70,15 @@ def _require_invite(raw_token: str, *, allow_submitted: bool = False) -> TenantK
     if invite is None:
         raise KybError(INVALID_LINK_MESSAGE, status_code=404)
     now = utc_now()
+    from .models.subscription import CompanySubscription
+    from .subscription_service import setup_overdue
+
+    subscription = db.session.get(CompanySubscription, invite.tenant_id)
+    if subscription and invite.status in EDITABLE_STATUSES:
+        if _tenant(invite).status != "provisioning":
+            raise KybError("This company is no longer taking verification submissions.", status_code=409)
+        if setup_overdue(subscription, now):
+            raise KybError("The setup deadline has passed. Contact your account administrator for an extension.", status_code=409)
     if invite.status in ("cancelled", "expired"):
         raise KybError(INVALID_LINK_MESSAGE, status_code=404)
     if invite.expires_at and invite.expires_at < now and invite.status not in ("submitted", "verified"):
@@ -118,13 +127,38 @@ def _identifier_taken(*, field: str, value: str | None, tenant_id: int) -> bool:
     return False
 
 
-def issue_kyb_invite(*, tenant: Tenant, to_email: str, actor_id=None) -> tuple[TenantKybInvite, str]:
-    email = (to_email or "").strip().lower()
-    if not email or "@" not in email or len(email) > 200:
-        raise KybError("A valid onboarding email is required")
+def issue_kyb_invite(*, tenant: Tenant, to_email: str | None, actor_id=None, resend=False) -> tuple[TenantKybInvite, str]:
+    from .subscription_service import locked_subscription, setup_overdue
+
+    subscription = locked_subscription(db.session, tenant.id)
+    if subscription is not None:
+        db.session.refresh(tenant, with_for_update=True)
+        if tenant.status != "provisioning":
+            raise KybError("Reopen provisioning before sending another verification link.", status_code=409)
     kyc = (tenant.kyc_status or "").strip().lower()
     if kyc in ("submitted", "verified"):
         raise KybError("KYB is already submitted or verified", status_code=409)
+    if setup_overdue(subscription):
+        raise KybError("Extend the setup deadline before sending another verification link.", status_code=409)
+    latest = _latest_invite(tenant.id, lock=True) if resend else None
+    if resend and not to_email:
+        to_email = latest.sent_to_email if latest else tenant.contact_email
+    email = (to_email or "").strip().lower()
+    if not email or "@" not in email or len(email) > 200:
+        raise KybError("A valid onboarding email is required")
+    expires_at = (subscription.setup_due_at if subscription and subscription.setup_due_at
+                  else utc_now() + timedelta(days=INVITE_TTL_DAYS))
+    if latest and latest.status in (*EDITABLE_STATUSES, "expired"):
+        raw = secrets.token_urlsafe(32)
+        latest.token_hash = _hash_token(raw)
+        latest.sent_to_email = email
+        latest.sent_by_admin_id = actor_id
+        latest.opened_at = None
+        latest.expires_at = expires_at
+        latest.revision = int(latest.revision or 1) + 1
+        latest.status = {"needs_fix": "needs_fix", "in_progress": "in_progress"}.get(kyc, "sent")
+        db.session.flush()
+        return latest, raw
     live = (
         TenantKybInvite.query.filter_by(tenant_id=tenant.id)
         .filter(TenantKybInvite.status.in_(tuple(LIVE_STATUSES)))
@@ -145,7 +179,7 @@ def issue_kyb_invite(*, tenant: Tenant, to_email: str, actor_id=None) -> tuple[T
         sent_by_admin_id=int(actor_id) if actor_id not in (None, "") else None,
         status="sent",
         revision=revision,
-        expires_at=utc_now() + timedelta(days=INVITE_TTL_DAYS),
+        expires_at=expires_at,
     )
     db.session.add(invite)
     tenant.kyc_status = "invite_sent"
@@ -154,6 +188,8 @@ def issue_kyb_invite(*, tenant: Tenant, to_email: str, actor_id=None) -> tuple[T
 
 
 def public_context(raw_token: str) -> dict:
+    from .models.subscription import CompanySubscription
+
     invite = _require_invite(raw_token, allow_submitted=True)
     tenant = _tenant(invite)
     if invite.opened_at is None:
@@ -184,6 +220,7 @@ def public_context(raw_token: str) -> dict:
             "country": tenant.country or "",
         },
         "countries": ["India", "USA", "Uganda", "UAE", "Dubai", "China"],
+        "country_locked": bool(tenant.country and db.session.get(CompanySubscription, tenant.id)),
         "read_only": read_only,
         "already_submitted": invite.status in ("submitted", "verified"),
         "invite": invite.to_public_meta(),
@@ -232,7 +269,11 @@ def _apply_company_shell(tenant: Tenant, payload: dict) -> None:
             raise KybError("Contact email is invalid")
         tenant.contact_email = email or None
     if payload.get("country") is not None:
+        from .models.subscription import CompanySubscription
+
         country = str(payload.get("country") or "").strip()[:100]
+        if tenant.country and country.casefold() != tenant.country.casefold() and db.session.get(CompanySubscription, tenant.id):
+            raise KybError("Contact the platform administrator to correct the company country.", status_code=409)
         tenant.country = country or None
     _sync_customer_shell(tenant)
 
@@ -389,8 +430,17 @@ def delete_document(raw_token: str, doc_id: int) -> dict:
     return public_context(raw_token)
 
 
-def _auto_check(profile: TenantKybProfile, docs: list[TenantKybDocument]) -> dict:
+def _auto_check(profile: TenantKybProfile, docs: list[TenantKybDocument], *, country=None) -> dict:
     present = {d.doc_type for d in docs}
+    if (country or "").strip().casefold() not in ("", "india", "in", "ind", "republic of india"):
+        required = ["coi", "authorization"]
+        return {
+            "review_mode": "local_documents",
+            "identity_ok": True,
+            "identity_error": "",
+            "required_docs": required,
+            "missing_docs": [doc_type for doc_type in required if doc_type not in present],
+        }
     has_gstin = bool(profile.gstin)
     required = []
     missing = []
@@ -453,7 +503,7 @@ def submit_kyb(raw_token: str) -> dict:
     if _identifier_taken(field="pan", value=profile.pan, tenant_id=tenant.id):
         raise KybError("This company PAN is already registered", status_code=409)
     docs = TenantKybDocument.query.filter_by(tenant_id=tenant.id, invite_id=invite.id).all()
-    checks = _auto_check(profile, docs)
+    checks = _auto_check(profile, docs, country=tenant.country)
     if not checks["identity_ok"]:
         raise KybError(checks["identity_error"] or "Government IDs are incomplete")
     if checks["missing_docs"]:
@@ -467,12 +517,9 @@ def submit_kyb(raw_token: str) -> dict:
     return public_context(raw_token)
 
 
-def _latest_invite(tenant_id: int) -> TenantKybInvite | None:
-    return (
-        TenantKybInvite.query.filter_by(tenant_id=tenant_id)
-        .order_by(TenantKybInvite.id.desc())
-        .first()
-    )
+def _latest_invite(tenant_id: int, *, lock=False) -> TenantKybInvite | None:
+    query = TenantKybInvite.query.filter_by(tenant_id=tenant_id).order_by(TenantKybInvite.id.desc())
+    return (query.with_for_update().populate_existing() if lock else query).first()
 
 
 def registry_manager_admins():
@@ -498,33 +545,14 @@ def registry_manager_admins():
 
 def notify_kyb_submitted(tenant: Tenant, invite: TenantKybInvite) -> None:
     from flask import current_app
-
-    from .models.notification import Notification
+    from .notification_service import record_notification
 
     title = f"KYB submitted: {tenant.name}"
     body = "Company documents are ready for review."
-    for admin in registry_manager_admins():
-        existing = Notification.query.filter_by(
-            recipient_admin_id=admin.id,
-            notif_type="tenant_kyb",
-            entity_type="tenant",
-            entity_id=tenant.id,
-            is_read=False,
-        ).first()
-        if existing:
-            existing.title = title
-            existing.body = body
-            existing.created_at = utc_now()
-            continue
-        db.session.add(Notification(
-            recipient_admin_id=admin.id,
-            notif_type="tenant_kyb",
-            title=title,
-            body=body,
-            entity_type="tenant",
-            entity_id=tenant.id,
-        ))
     try:
+        for admin in registry_manager_admins():
+            record_notification(admin.id, "tenant_kyb", title, body, tenant.id,
+                                event=f"submitted:{invite.id}:{invite.revision}", reminder="review", entity_type="tenant")
         db.session.commit()
     except Exception:
         db.session.rollback()
@@ -543,18 +571,25 @@ def notify_kyb_submitted(tenant: Tenant, invite: TenantKybInvite) -> None:
         current_app.logger.warning("KYB ops email failed", exc_info=True)
 
 
-def _mark_kyb_notifications_read(tenant_id: int) -> None:
+def _resolve_kyb_notifications(tenant_id: int) -> None:
     from .models.notification import Notification
+    from .notification_service import notification_state_ready, resolve_reminders
+
+    if notification_state_ready():
+        resolve_reminders("tenant_kyb", tenant_id, ("review",), legacy_prefix="KYB submitted:")
+        return
 
     Notification.query.filter_by(
-        notif_type="tenant_kyb",
-        entity_type="tenant",
-        entity_id=int(tenant_id),
-        is_read=False,
+        notif_type="tenant_kyb", entity_type="tenant", entity_id=tenant_id, is_read=False,
     ).update({"is_read": True}, synchronize_session=False)
 
 
 def kyb_review_payload(tenant: Tenant) -> dict:
+    from .models.subscription import CompanySubscription
+    from .subscription_service import setup_overdue, subscription_payload
+
+    subscription = db.session.get(CompanySubscription, tenant.id)
+    review_open = subscription is None or (tenant.status == "provisioning" and not setup_overdue(subscription))
     invite = _latest_invite(tenant.id)
     profile = TenantKybProfile.query.filter_by(tenant_id=tenant.id).first()
     docs = []
@@ -571,29 +606,37 @@ def kyb_review_payload(tenant: Tenant) -> dict:
             except (TypeError, ValueError):
                 checks = {}
         if not checks and profile:
-            checks = _auto_check(profile, docs)
+            checks = _auto_check(profile, docs, country=tenant.country)
     return {
         "success": True,
         "tenant": tenant.to_dict(),
+        "subscription": subscription_payload(subscription, tenant.status),
         "invite": invite.to_public_meta() if invite else None,
         "review_note": (invite.review_note if invite else "") or "",
         "profile": profile.to_public_dict() if profile else {},
         "documents": [d.to_public_dict() for d in docs],
         "auto_check": checks or {},
-        "can_approve": (tenant.kyc_status or "") == "submitted" and (invite.status if invite else "") == "submitted",
-        "can_request_changes": (tenant.kyc_status or "") in ("submitted", "needs_fix"),
+        "can_approve": review_open and tenant.kyc_status == "submitted" and bool(invite and invite.status == "submitted"),
+        "can_request_changes": review_open and tenant.kyc_status in ("submitted", "needs_fix"),
     }
 
 
 def approve_kyb(*, tenant: Tenant, actor_id=None) -> dict:
+    from .subscription_service import locked_subscription, open_subscription, setup_overdue
+
+    subscription = locked_subscription(db.session, tenant.id)
+    if subscription is not None:
+        db.session.refresh(tenant, with_for_update=True)
     invite = _latest_invite(tenant.id)
     if (tenant.kyc_status or "") == "verified" and (tenant.status or "") == "active":
         return kyb_review_payload(tenant)
+    if subscription is not None and (tenant.status != "provisioning" or setup_overdue(subscription)):
+        raise KybError("The company must be provisioning with an open setup deadline before approval.", status_code=409)
     if invite is None or invite.status != "submitted" or (tenant.kyc_status or "") != "submitted":
         raise KybError("Nothing to approve. The company must submit KYB first.", status_code=409)
     profile = TenantKybProfile.query.filter_by(tenant_id=tenant.id).first()
     docs = TenantKybDocument.query.filter_by(tenant_id=tenant.id, invite_id=invite.id).all()
-    checks = _auto_check(profile, docs) if profile else {}
+    checks = _auto_check(profile, docs, country=tenant.country) if profile else {}
     if not checks.get("identity_ok") or checks.get("missing_docs"):
         raise KybError(
             checks.get("identity_error") or "Documents or IDs are incomplete. Request changes instead."
@@ -603,12 +646,13 @@ def approve_kyb(*, tenant: Tenant, actor_id=None) -> dict:
     invite.reviewed_at = utc_now()
     tenant.kyc_status = "verified"
     tenant.status = "active"
+    open_subscription(subscription)
     from .models.deployed_customer import DeployedCustomer
 
     customer = DeployedCustomer.query.filter_by(slug=tenant.slug).first()
     if customer is not None:
         customer.status = "active"
-    _mark_kyb_notifications_read(tenant.id)
+    _resolve_kyb_notifications(tenant.id)
     db.session.commit()
     return kyb_review_payload(tenant)
 
@@ -617,6 +661,13 @@ def request_kyb_changes(*, tenant: Tenant, note: str, actor_id=None) -> tuple[di
     text = (note or "").strip()
     if len(text) < 8:
         raise KybError("Explain what to fix (at least 8 characters).")
+    from .subscription_service import locked_subscription, setup_overdue
+
+    subscription = locked_subscription(db.session, tenant.id)
+    if subscription is not None:
+        db.session.refresh(tenant, with_for_update=True)
+        if tenant.status != "provisioning" or setup_overdue(subscription):
+            raise KybError("Extend or reopen provisioning before requesting verification changes.", status_code=409)
     invite = _latest_invite(tenant.id)
     if invite is None or invite.status not in ("submitted", "needs_fix"):
         raise KybError("KYB is not waiting for review.", status_code=409)
@@ -626,7 +677,8 @@ def request_kyb_changes(*, tenant: Tenant, note: str, actor_id=None) -> tuple[di
     invite.review_note = text[:2000]
     invite.reviewer_admin_id = int(actor_id) if actor_id not in (None, "") else None
     invite.reviewed_at = utc_now()
-    invite.expires_at = utc_now() + timedelta(days=INVITE_TTL_DAYS)
+    invite.expires_at = (subscription.setup_due_at if subscription and subscription.setup_due_at
+                         else utc_now() + timedelta(days=INVITE_TTL_DAYS))
     invite.revision = int(invite.revision or 1) + 1
     tenant.kyc_status = "needs_fix"
     tenant.status = "provisioning"
@@ -635,12 +687,12 @@ def request_kyb_changes(*, tenant: Tenant, note: str, actor_id=None) -> tuple[di
     customer = DeployedCustomer.query.filter_by(slug=tenant.slug).first()
     if customer is not None:
         customer.status = "provisioning"
-    _mark_kyb_notifications_read(tenant.id)
+    _resolve_kyb_notifications(tenant.id)
     db.session.commit()
     try:
         from .email import send_company_kyb_changes_email
 
-        send_company_kyb_changes_email(
+        sent, email_error = send_company_kyb_changes_email(
             to_email=invite.sent_to_email,
             company_name=tenant.name,
             raw_token=raw,
@@ -650,8 +702,15 @@ def request_kyb_changes(*, tenant: Tenant, note: str, actor_id=None) -> tuple[di
         from flask import current_app
 
         current_app.logger.warning("KYB changes email failed", exc_info=True)
+        sent, email_error = False, "Could not send the verification email."
     payload = kyb_review_payload(tenant)
     payload["invite_url"] = kyb_link(raw)
+    payload["kyb"] = {
+        "invite_url": payload["invite_url"],
+        "email": invite.sent_to_email,
+        "email_sent": bool(sent),
+        "email_error": email_error or "",
+    }
     return payload, raw
 
 

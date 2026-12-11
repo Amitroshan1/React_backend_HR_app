@@ -208,6 +208,17 @@ def handle_attlog_ingest(
             notes=[f"rejected:{err or 'unknown_device'}"],
         )
 
+    from ..subscription_service import workspace_accepts_changes
+    from .tenancy import device_tenant_id
+
+    if not workspace_accepts_changes(device_tenant_id(device)):
+        return IngestResult(
+            response_body="Workspace not accepting attendance\n",
+            http_status=403,
+            command="attlog",
+            device_sn=device.serial_number,
+            notes=["workspace_write_blocked"],
+        )
     touch_device_seen(device)
     logger.info(
         "BIOMETRIC_LOG_RECEIVED sn=%s bytes=%s",

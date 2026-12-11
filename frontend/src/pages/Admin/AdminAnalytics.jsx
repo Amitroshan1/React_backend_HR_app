@@ -3,6 +3,7 @@ import { useRefreshOnNavigate } from '../../hooks/useRefreshOnNavigate';
 import './AdminAnalytics.css';
 import { canManageCustomerRegistry } from './customerRegistryAccess';
 import { getAccessToken, hasSignedInHint } from "../../utils/authSession";
+import { subscriptionStatus } from './subscriptionCatalog';
 
 const API_CUSTOMERS = '/api/admin/customers';
 
@@ -15,6 +16,9 @@ const PLAN_COLORS = {
 const STATUS_COLORS = {
   active: '#208c67',
   provisioning: '#4778dc',
+  trial: '#13877f',
+  trial_expired: '#c16324',
+  setup_overdue: '#a56a16',
   suspended: '#dc5252',
   cancelled: '#667895',
 };
@@ -236,10 +240,16 @@ export default function AdminAnalytics() {
         { id: 'suspended', label: 'Suspended' },
         { id: 'cancelled', label: 'Cancelled' },
       ];
-    return catalog.map((status) => ({
+    const accessStatuses = [
+      ...catalog,
+      { id: 'trial', label: 'Trial' },
+      { id: 'trial_expired', label: 'Trial expired' },
+      { id: 'setup_overdue', label: 'Setup overdue' },
+    ];
+    return accessStatuses.map((status) => ({
       id: status.id,
       name: status.label || status.id,
-      value: customers.filter((row) => String(row.status || '').toLowerCase() === status.id).length,
+      value: customers.filter((row) => subscriptionStatus(row)[0] === status.id).length,
       color: STATUS_COLORS[status.id] || '#667895',
     }));
   }, [customers, statuses]);
@@ -290,7 +300,7 @@ export default function AdminAnalytics() {
           </article>
           <article className="admin-analytics__card">
             <h2>Company status</h2>
-            <p>Active, provisioning, suspended, and cancelled companies.</p>
+            <p>Company access, trials, and provisioning deadlines.</p>
             {loading ? <div className="admin-analytics__skeleton" /> : (
               <Donut slices={statusSlices} caption="Companies by status" />
             )}

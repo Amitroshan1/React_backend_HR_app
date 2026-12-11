@@ -70,13 +70,17 @@ export const Manager = () => {
   }, []);
 
   useEffect(() => {
+    if (location.state?.notificationTab === "attendance-changes") {
+      setActiveTab("attendance-changes");
+      setStatusFilter("All");
+    }
     if (location.state?.updatedId && location.state?.newStatus) {
       setUpdateSignal({
         id: location.state.updatedId,
         status: location.state.newStatus,
       });
     }
-  }, [location.state]);
+  }, [location.state, setActiveTab]);
 
   useRefreshOnNavigate(() => {
     reloadCounts();

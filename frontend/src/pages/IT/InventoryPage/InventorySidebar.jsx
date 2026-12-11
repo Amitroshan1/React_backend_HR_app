@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { NavLink, useLocation, useSearchParams } from 'react-router-dom';
+import { inventoryReturnState } from './inventoryNavigation';
 import {
   Building2,
   ChevronDown,
@@ -36,9 +37,10 @@ export default function InventorySidebar({ onNavigate }) {
   const [collapsed, setCollapsed] = useState({});
   const [nocCount, setNocCount] = useState(0);
   const [purchaseCount, setPurchaseCount] = useState(0);
-  const { pathname } = useLocation();
+  const location = useLocation();
+  const { pathname } = location;
   const [searchParams] = useSearchParams();
-  const currentCat = searchParams.get('cat') || 'IT Assets';
+  const currentCat = searchParams.get('cat') || searchParams.get('inv') || 'IT Assets';
 
   useEffect(() => {
     let cancelled = false;
@@ -142,11 +144,16 @@ export default function InventorySidebar({ onNavigate }) {
                   <NavLink
                     key={item.id}
                     to={item.to}
+                    state={['add', 'parcels', 'log'].includes(item.id) && !linkIsActive(item, false) ? inventoryReturnState(location) : undefined}
                     end={item.end}
                     className={({ isActive }) => (
                       `admin-side__link${linkIsActive(item, isActive) ? ' admin-side__link--active' : ''}`
                     )}
-                    onClick={() => onNavigate?.()}
+                    onClick={(event) => {
+                      if (item.id === 'add' && pathname === `${BASE}/add-assets` &&
+                          !event.ctrlKey && !event.metaKey && !event.shiftKey && !event.altKey) event.preventDefault();
+                      onNavigate?.();
+                    }}
                   >
                     <Icon size={16} aria-hidden />
                     <span className="admin-side__link-text">{item.label}</span>

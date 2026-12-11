@@ -42,6 +42,7 @@ def app():
         JWT_SECRET_KEY="official-email-secret-key-32bytes!!",
         TESTING=True,
         ZEPTO_SENDER_EMAIL="noreply@test.com",
+        PLATFORM_SUPER_ADMIN_IDS="1",
     )
     db.init_app(app)
     register_tenant_guards(app, JWTManager(app))
@@ -167,6 +168,15 @@ def test_it_generates_email_and_hr_can_signup(app):
     assert rows[0]["generated_email"] == "rahul.sharma@one.com"
     assert rows[0]["can_signup"] is True
     assert hr_list.get_json()["summary"]["generated"] == 1
+
+    from website.models.notification import Notification, NotificationState
+
+    with app.app_context():
+        pending = Notification.query.filter_by(entity_id=req_id, title="New generate email ID request").all()
+        assert pending and all(not notice.is_read for notice in pending)
+        assert all(db.session.get(NotificationState, notice.id).resolved_at for notice in pending)
+        result = Notification.query.filter_by(entity_id=req_id, title="Email ID generated").one()
+        assert db.session.get(NotificationState, result.id).resolved_at is None
 
 
 def test_hr_cannot_open_it_official_email_queue(app):

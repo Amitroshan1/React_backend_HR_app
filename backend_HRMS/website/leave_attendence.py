@@ -5,8 +5,8 @@
 # https://www.saffopeople.com/api/leave
 # https://solviotec.com/api/leave
 
-from flask import Blueprint, request, current_app, jsonify, json, send_file
-from .models.attendance import AttendanceChangeRequest, Punch, WorkFromHomeApplication, LeaveApplication, LeaveBalance, LEAVE_REASON_MAX_LEN
+from flask import Blueprint, abort, request, current_app, jsonify, json, send_file
+from .models.attendance import Punch, WorkFromHomeApplication, LeaveApplication, LeaveBalance, LEAVE_REASON_MAX_LEN
 from flask_jwt_extended import jwt_required, get_jwt, get_jwt_identity
 from .models.expense import ExpenseClaimHeader, ExpenseLineItem
 from .models.Admin_models import Admin
@@ -16,7 +16,7 @@ from .models.holiday_calendar import HolidayCalendar
 from .master_data_tenancy import holiday_query, holiday_scope_clause
 from .circle_transfer_utils import circle_on_date
 from .models.manager_model import ManagerContact
-from sqlalchemy import and_, or_, func
+from sqlalchemy import or_, func
 from .email import send_wfh_approval_email_to_managers,send_claim_submission_email,send_resignation_email,send_resignation_revoked_email,send_leave_applied_email,send_noc_request_email,send_noc_application_department_email
 from .manager_utils import find_manager_contact
 from .upload_tenancy import tenant_upload_path
@@ -635,6 +635,30 @@ def download_my_attendance_excel():
 
 
 
+def _employee_history_page(query, model):
+    page_size = 7
+    before = request.args.get("before")
+    if before is not None:
+        try:
+            timestamp, row_id = before.split("|", 1)
+            created_at = datetime.fromisoformat(timestamp)
+            row_id = int(row_id)
+            if created_at.tzinfo is not None or not 0 < row_id < 2**63:
+                raise ValueError
+        except ValueError:
+            abort(400, "Invalid request history cursor.")
+        query = query.filter(or_(
+            model.created_at < created_at,
+            (model.created_at == created_at) & (model.id < row_id),
+        ))
+    rows = query.order_by(model.created_at.desc(), model.id.desc()).limit(page_size + 1).all()
+    next_cursor = None
+    if len(rows) > page_size:
+        last = rows[page_size - 1]
+        next_cursor = f"{last.created_at.isoformat()}|{last.id}"
+    return rows[:page_size], next_cursor
+
+
 @leave.route("/LeaveDetails", methods=["GET"])
 @jwt_required()
 def leave_page_summary():
@@ -675,7 +699,7 @@ def leave_page_summary():
         start = date(year, month or 1, 1)
         end = date(year, month, calendar.monthrange(year, month)[1]) if month else date(year, 12, 31)
         history = history.filter(model.start_date <= end, model.end_date >= start)
-    leave_applications = history.order_by(model.created_at.desc(), model.id.desc()).limit(7).all()
+    leave_applications, next_cursor = _employee_history_page(history, model)
 
     applications = []
 
@@ -700,6 +724,7 @@ def leave_page_summary():
             "COMPOFF": total_compoff
         },
         "applications": applications,
+        "next_cursor": next_cursor,
         "history_year_bounds": [min(today.year, earliest.year if earliest else today.year),
                                 max(today.year, latest.year if latest else today.year)],
         "usage": {
@@ -1277,11 +1302,8 @@ def get_wfh_applications():
             "message": "Employee not found"
         }), 404
 
-    applications = WorkFromHomeApplication.query.filter_by(
-        admin_id=admin.id
-    ).order_by(
-        WorkFromHomeApplication.created_at.desc(), WorkFromHomeApplication.id.desc()
-    ).limit(7).all()
+    history = WorkFromHomeApplication.query.filter_by(admin_id=admin.id)
+    applications, next_cursor = _employee_history_page(history, WorkFromHomeApplication)
 
     def _iso(d):
         return d.isoformat() if d and hasattr(d, 'isoformat') else str(d)
@@ -1298,7 +1320,8 @@ def get_wfh_applications():
                 "created_at": _iso(w.created_at)
             }
             for w in applications
-        ]
+        ],
+        "next_cursor": next_cursor,
     }), 200
 
 
@@ -1311,19 +1334,6 @@ def employee_request_details(kind, request_id):
     if row is None:
         return jsonify(success=False, message="Request not found."), 404
 
-    change_model = AttendanceChangeRequest
-    linked = and_(change_model.kind == kind, or_(
-        change_model.source_id == row.id,
-        change_model.original["original_source_id"].as_integer() == row.id,
-    ))
-    if kind == "leave":
-        linked = or_(linked, and_(
-            change_model.kind.in_(("leave", "wfh")),
-            change_model.original["result_leave_id"].as_integer() == row.id,
-        ))
-    changes = change_model.query.filter(change_model.admin_id == admin.id, linked).order_by(
-        change_model.created_at.desc(), change_model.id.desc(),
-    ).all()
     return jsonify(success=True, request={
         "id": row.id,
         "type": row.leave_type if kind == "leave" else "Work From Home",
@@ -1336,19 +1346,6 @@ def employee_request_details(kind, request_id):
         "paid_days": row.deducted_days if kind == "leave" else None,
         "unpaid_days": row.extra_days if kind == "leave" else None,
         "decisions": row.decision_history or [],
-        "changes": [{
-            "id": change.id,
-            "start_date": change.day.isoformat(),
-            "end_date": (change.end_day or change.day).isoformat(),
-            "created_at": isoformat_api(change.created_at),
-            "original_type": (change.original or {}).get("leave_type") or
-                             ("Work From Home" if change.kind == "wfh" else row.leave_type),
-            "original_status": (change.original or {}).get("status"),
-            "outcome": change.leave_type,
-            "reason": change.reason,
-            "status": change.status,
-            "decisions": change.history or [],
-        } for change in changes],
     })
 
 
@@ -2219,22 +2216,23 @@ def employee_noc_applications():
 
     notification_admins = {}
     try:
-        from .models.notification import Notification
+        from .notification_service import record_notification
         for department_key in department_keys:
             recipients = _noc_application_department_admins(admin, department_key)
             notification_admins[department_key] = recipients
             for recipient in recipients:
-                db.session.add(Notification(
-                    recipient_admin_id=recipient.id,
-                    notif_type="noc_application",
+                record_notification(
+                    recipient_id=recipient.id,
+                    kind="noc_application",
                     title=f"New {NOC_APPLICATION_TYPES[request_type]} request",
                     body=(
                         f"{admin.first_name or admin.email} ({admin.emp_id or 'no employee ID'}; "
                         f"{admin.email or 'no email'}) submitted a request for {_NOC_KEY_LABELS.get(department_key, department_key)}: {details[:180]}"
                     ),
-                    entity_type="noc_application",
                     entity_id=row.id,
-                ))
+                    event="submitted",
+                    reminder="pending",
+                )
         if any(notification_admins.values()):
             db.session.commit()
     except Exception:

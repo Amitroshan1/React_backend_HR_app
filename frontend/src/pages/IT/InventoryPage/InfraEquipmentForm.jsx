@@ -1,5 +1,5 @@
 import { useState, useCallback } from "react";
-import { useNavigate } from "react-router-dom";
+import { useInventoryNavigation } from "./inventoryNavigation";
 import { toast } from "react-toastify";
 import {
   createHardwareUnitsAPI,
@@ -8,6 +8,9 @@ import {
   syncITDataFromAPI,
 } from "../Data";
 import { encodeInventoryFiles, isUploadAbort, useInventoryUpload } from "./InventoryUploadLock";
+import InventoryBulkUpload from "./InventoryBulkUpload";
+import { InventoryRowInput } from "./InventoryRowInput";
+import { InventoryFormActions } from "./InventoryFormActions";
 import {
   getFieldMeta,
   InventoryFileCell,
@@ -42,23 +45,8 @@ function validateRow(row) {
   return errors;
 }
 
-function CellInput({ value, onChange, placeholder, error, type = "text", className = "" }) {
-  return (
-    <td>
-      <input
-        type={type}
-        className={`ana-cell-input ${className} ${error ? "err" : ""}`}
-        value={value}
-        placeholder={placeholder}
-        onChange={onChange}
-      />
-      {error && <span className="ana-cell-err">{error}</span>}
-    </td>
-  );
-}
-
 export default function InfraEquipmentForm({ equipmentType }) {
-  const navigate = useNavigate();
+  const { back } = useInventoryNavigation();
   const { runUpload } = useInventoryUpload();
   const effectiveType = equipmentType || "Equipment";
   const [rows, setRows] = useState([blankRow()]);
@@ -189,38 +177,26 @@ export default function InfraEquipmentForm({ equipmentType }) {
 
   return (
     <>
-      <section className="ana-section ana-section-table">
+      <InventoryBulkUpload key={effectiveType} inventoryCategory={INV_CAT} category="Equipment" assetType={effectiveType} />
+      <section className="ana-section">
         <div className="ana-section-head">
           <span className="ana-section-num">02</span>
           <h2>Installed equipment — {effectiveType}</h2>
+          <span className="ana-row-count">{rows.length} row{rows.length !== 1 ? "s" : ""}</span>
         </div>
-        <div className="ana-table-wrap">
-          <table className="ana-table">
-            <thead>
-              <tr>
-                <th className="ana-th-idx">#</th>
-                <th>Asset name <span className="req">*</span></th>
-                <th>Site / location <span className="req">*</span></th>
-                <th>Asset tag / ID <span className="req">*</span></th>
-                <th>Make</th>
-                <th>Model</th>
-                <th>Vendor</th>
-                <th>Purchase date <span className="req">*</span></th>
-                <th>Photos</th>
-                <th className="ana-th-action" />
-              </tr>
-            </thead>
+        <div className="ana-table-wrap ana-table-wrap--responsive">
+          <table className="ana-table" aria-label="Equipment rows">
             <tbody>
               {rows.map((row, idx) => (
                 <tr key={row.id} className={Object.keys(row._errors).length ? "row-invalid" : ""}>
-                  <td className="ana-td-idx">{idx + 1}</td>
-                  <CellInput value={row.assetName} error={row._errors.assetName} placeholder="e.g. Core switch" onChange={(e) => updateRow(row.id, "assetName", e.target.value)} />
-                  <CellInput value={row.location} error={row._errors.location} placeholder="Server room A" onChange={(e) => updateRow(row.id, "location", e.target.value)} />
-                  <CellInput value={row.assetTag} error={row._errors.assetTag} placeholder="INF-001" className="mono" onChange={(e) => updateRow(row.id, "assetTag", e.target.value)} />
-                  <CellInput value={row.make} placeholder="Cisco" onChange={(e) => updateRow(row.id, "make", e.target.value)} />
-                  <CellInput value={row.model} placeholder="2960" onChange={(e) => updateRow(row.id, "model", e.target.value)} />
-                  <CellInput value={row.vendor} placeholder="Supplier" onChange={(e) => updateRow(row.id, "vendor", e.target.value)} />
-                  <CellInput value={row.purchaseDate} error={row._errors.purchaseDate} type="date" onChange={(e) => updateRow(row.id, "purchaseDate", e.target.value)} />
+                  <td className="ana-td-idx" data-row-kind="Equipment" data-label={idx + 1}>{idx + 1}</td>
+                  <InventoryRowInput label="Asset name" required value={row.assetName} error={row._errors.assetName} placeholder="e.g. Core switch" onChange={(e) => updateRow(row.id, "assetName", e.target.value)} />
+                  <InventoryRowInput label="Site / location" required value={row.location} error={row._errors.location} placeholder="Server room A" onChange={(e) => updateRow(row.id, "location", e.target.value)} />
+                  <InventoryRowInput label="Asset tag / ID" required value={row.assetTag} error={row._errors.assetTag} placeholder="INF-001" className="mono" onChange={(e) => updateRow(row.id, "assetTag", e.target.value)} />
+                  <InventoryRowInput label="Make" value={row.make} placeholder="Cisco" onChange={(e) => updateRow(row.id, "make", e.target.value)} />
+                  <InventoryRowInput label="Model" value={row.model} placeholder="2960" onChange={(e) => updateRow(row.id, "model", e.target.value)} />
+                  <InventoryRowInput label="Vendor" value={row.vendor} placeholder="Supplier" onChange={(e) => updateRow(row.id, "vendor", e.target.value)} />
+                  <InventoryRowInput label="Purchase date" required value={row.purchaseDate} error={row._errors.purchaseDate} type="date" onChange={(e) => updateRow(row.id, "purchaseDate", e.target.value)} />
                   <InventoryFileCell
                     row={row}
                     field="photos"
@@ -230,7 +206,7 @@ export default function InfraEquipmentForm({ equipmentType }) {
                     onUpload={uploadFiles}
                   />
                   <td className="ana-td-action">
-                    <button type="button" className="ana-btn-rm-row" onClick={() => setRows((p) => (p.length > 1 ? p.filter((r) => r.id !== row.id) : p))} disabled={rows.length === 1}>✕</button>
+                    <button type="button" className="ana-btn-rm-row" onClick={() => setRows((p) => (p.length > 1 ? p.filter((r) => r.id !== row.id) : p))} disabled={rows.length === 1} aria-label={`Remove equipment ${idx + 1}`}>✕</button>
                   </td>
                 </tr>
               ))}
@@ -238,17 +214,13 @@ export default function InfraEquipmentForm({ equipmentType }) {
           </table>
         </div>
         <button type="button" className="ana-btn-add-row" onClick={() => setRows((p) => [...p, blankRow()])}>+ Add Row</button>
+        <InventoryFormActions
+          onCancel={() => back(`${BASE}?cat=${encodeURIComponent(INV_CAT)}`)}
+          onSave={handleSubmit}
+          saving={saving}
+          notice={successMsg}
+        />
       </section>
-
-      <div className="ana-footer">
-        <div className="ana-footer-info">{successMsg && <span className="ana-footer-success">{successMsg}</span>}</div>
-        <div className="ana-footer-actions">
-          <button type="button" className="ana-btn-cancel" onClick={() => navigate(`${BASE}?cat=${encodeURIComponent(INV_CAT)}`)}>Cancel</button>
-          <button type="button" className="ana-btn-submit" onClick={handleSubmit} disabled={saving}>
-            {saving ? "Saving…" : "Save to Inventory"}
-          </button>
-        </div>
-      </div>
     </>
   );
 }

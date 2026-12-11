@@ -15,6 +15,7 @@ export function ScrollToTop() {
   }, []);
 
   useEffect(() => {
+    if (pathname === "/it/inventory" || pathname.startsWith("/it/inventory/")) return undefined;
     scrollAppToTop();
 
     const raf = requestAnimationFrame(() => scrollAppToTop());

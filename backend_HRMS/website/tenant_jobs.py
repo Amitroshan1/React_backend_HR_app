@@ -25,9 +25,18 @@ def job_tenant_ids() -> list[int]:
     """Tenants the daily jobs run for: the default tenant plus every active one."""
     ids = {DEFAULT_TENANT_ID}
     try:
+        from .datetime_utils import utc_now
+        from .models.subscription import CompanySubscription
         from .models.tenant import Tenant
 
-        for tid, status in Tenant.query.with_entities(Tenant.id, Tenant.status).all():
+        rows = Tenant.query.outerjoin(
+            CompanySubscription, Tenant.id == CompanySubscription.tenant_id
+        ).filter(
+            (CompanySubscription.trial_ends_at.is_(None))
+            | (CompanySubscription.paid_at.is_not(None))
+            | (CompanySubscription.trial_ends_at > utc_now())
+        ).with_entities(Tenant.id, Tenant.status)
+        for tid, status in rows:
             if (status or "active").strip().lower() not in BLOCKED_TENANT_STATUSES:
                 ids.add(int(tid))
     except Exception:

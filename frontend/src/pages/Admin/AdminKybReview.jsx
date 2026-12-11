@@ -87,7 +87,7 @@ export default function AdminKybReview() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [load]);
 
-  const profile = detail?.profile || {};
+  const profile = useMemo(() => detail?.profile || {}, [detail?.profile]);
   const auto = detail?.auto_check || {};
   const docs = detail?.documents || [];
   const status = (detail?.tenant?.kyc_status || '').replace(/_/g, ' ');
@@ -157,9 +157,10 @@ export default function AdminKybReview() {
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok || !data.success) throw new Error(data.message || 'Approve failed');
+      const access = { trial: 'trial started', trial_expired: 'trial expired', paid: 'paid access is active' }[data.subscription?.state];
       navigate('/admin/kyb', {
         replace: true,
-        state: { message: `${companyName || 'Company'} KYB approved — company is active` },
+        state: { message: `${companyName || 'Company'} verified. ${access ? access.charAt(0).toUpperCase() + access.slice(1) : 'Workspace is active'}.` },
       });
     } catch (err) {
       setError(err.message || 'Approve failed');
@@ -185,6 +186,13 @@ export default function AdminKybReview() {
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok || !data.success) throw new Error(data.message || 'Could not request changes');
+      if (data.kyb?.invite_url && !data.kyb.email_sent) {
+        navigate('/admin/customers', {
+          replace: true,
+          state: { message: 'Verification corrections requested.', verificationLink: data.kyb },
+        });
+        return;
+      }
       navigate('/admin/kyb', {
         replace: true,
         state: { message: `Asked ${companyName || 'the company'} to update documents` },
@@ -219,6 +227,13 @@ export default function AdminKybReview() {
 
       {!loading && detail ? (
         <>
+          {detail.subscription?.state === 'setup_overdue' && (
+            <p className="kyb-page__error" role="status">
+              The setup deadline has passed. <button type="button" className="kyb-page__btn" onClick={() => navigate('/admin/customers')}>
+                Open Customers to extend it
+              </button>
+            </p>
+          )}
           <section className="kyb-page__card">
             <h2>Company identity</h2>
             <div className="kyb-page__grid">
@@ -235,12 +250,13 @@ export default function AdminKybReview() {
             <h2>Auto-check</h2>
             <ul className="kyb-page__checks">
               <li>
-                {auto.identity_ok ? 'IDs look valid.' : `IDs: ${auto.identity_error || 'incomplete'}`}
+                {auto.review_mode === 'local_documents' ? 'Review the local registration and signatory documents.' :
+                  auto.identity_ok ? 'IDs look valid.' : `IDs: ${auto.identity_error || 'incomplete'}`}
                 {(auto.missing_docs || []).length
                   ? ` Missing ${auto.missing_docs.join(', ')}.`
                   : ' Required files are present.'}
               </li>
-              <li>
+              {auto.review_mode !== 'local_documents' && <><li>
                 GST: {gst.checksum_ok ? 'check digit valid' : 'check digit failed or blank'}
                 {gst.live_status ? ` — registry ${gst.live_status}` : ' — live GST status not queried (no paid API)'}
               </li>
@@ -250,7 +266,7 @@ export default function AdminKybReview() {
               </li>
               {auto.registry?.pan_matches_gstin != null ? (
                 <li>PAN vs GSTIN: {auto.registry.pan_matches_gstin ? 'match' : 'mismatch'}</li>
-              ) : null}
+              ) : null}</>}
             </ul>
           </section>
 

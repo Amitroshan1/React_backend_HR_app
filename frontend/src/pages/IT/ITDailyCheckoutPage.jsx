@@ -13,6 +13,7 @@ import {
 } from "./Data";
 import { formatDateTimeDDMMYYYY } from "../../utils/dateFormat";
 import { dayUseItRemark, dayUseItemsLabel, dayUseTimeline } from "./dayUseDisplay";
+import { useNotificationRequest } from "../Notifications/useNotificationRequest";
 import "./DailyAssets.css";
 
 const STATUS_LABEL = {
@@ -70,11 +71,12 @@ function TimelineCell({ row }) {
 
 export default function ITDailyCheckoutPage() {
   const navigate = useNavigate();
+  const { requestId, clearRequest } = useNotificationRequest();
   const [status, setStatus] = useState("");
   const [busyId, setBusyId] = useState(null);
   const list = usePagedList({
     fetchList: fetchLaptopLoanPageAPI, select: body => body.requests || [],
-    filters: { status }, append: true, perPage: 10,
+    filters: requestId ? { request_id: requestId } : { status }, append: true, perPage: 10,
   });
   const { rows, loading, reload: loadInbox } = list;
 
@@ -106,7 +108,7 @@ export default function ITDailyCheckoutPage() {
 
         <div className="da-toolbar">
           <div className="da-filters">
-            {FILTERS.map((f) => (
+            {requestId ? <button type="button" onClick={() => { setStatus(""); clearRequest(); }}>Show all requests</button> : FILTERS.map((f) => (
               <button
                 key={f.value || "all"}
                 type="button"

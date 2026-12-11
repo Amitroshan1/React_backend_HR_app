@@ -72,6 +72,8 @@ export default function CompanyKybPublic() {
     load();
   }, [load]);
 
+  const isIndianCompany = ['', 'india', 'in', 'ind', 'republic of india'].includes(profile.country.trim().toLowerCase());
+
   const setField = (key, value) => {
     setProfile((current) => ({ ...current, [key]: value }));
   };
@@ -236,7 +238,12 @@ export default function CompanyKybPublic() {
                 required
               />
             </label>
-            <label>
+            {ctx.country_locked ? (
+              <label>
+                Registered country
+                <input value={profile.country} readOnly />
+              </label>
+            ) : <><label>
               Country *
               <select
                 value={
@@ -271,7 +278,7 @@ export default function CompanyKybPublic() {
                   required
                 />
               </label>
-            ) : null}
+            ) : null}</>}
             <h2>Legal entity</h2>
             <label>
               Legal name *
@@ -298,7 +305,7 @@ export default function CompanyKybPublic() {
                 ))}
               </select>
             </label>
-            <label>
+            {isIndianCompany && <><label>
               CIN
               <input value={profile.cin} disabled={readOnly} onChange={(e) => setField('cin', e.target.value.toUpperCase())} />
             </label>
@@ -321,7 +328,7 @@ export default function CompanyKybPublic() {
                 disabled={readOnly}
                 onChange={(e) => setField('gst_exempt_reason', e.target.value)}
               />
-            </label>
+            </label></>}
             <label>
               Registered office
               <textarea
@@ -344,14 +351,14 @@ export default function CompanyKybPublic() {
                 onChange={(e) => setField('signatory_designation', e.target.value)}
               />
             </label>
-            <label>
+            {isIndianCompany && <label>
               PAN
               <input
                 value={profile.signatory_pan}
                 disabled={readOnly}
                 onChange={(e) => setField('signatory_pan', e.target.value.toUpperCase())}
               />
-            </label>
+            </label>}
             <label>
               Mobile
               <input value={profile.signatory_mobile} disabled={readOnly} onChange={(e) => setField('signatory_mobile', e.target.value)} />
@@ -366,8 +373,12 @@ export default function CompanyKybPublic() {
               />
             </label>
             <h2>Documents</h2>
-            <p className="kyb-hint">PDF, JPG or PNG. Max 8 MB each. Companies: incorporation + PAN + authorization. Add GST certificate if you entered GSTIN.</p>
-            {(ctx.doc_types || []).map((doc) => (
+            <p className="kyb-hint">
+              PDF, JPG or PNG. Max 8 MB each. {isIndianCompany
+                ? 'Upload the applicable incorporation, PAN and authorization documents. Include a GST certificate if you entered a GSTIN.'
+                : 'Upload local company registration evidence and authorization for the signatory. The platform team reviews these documents.'}
+            </p>
+            {(ctx.doc_types || []).filter((doc) => isIndianCompany || !['company_pan', 'gst_cert'].includes(doc.id)).map((doc) => (
               <div key={doc.id}>
                 <label>
                 {doc.label}

@@ -64,6 +64,13 @@ def reprocess_one_mapping_log(
         result["outcome"] = "skipped_not_reprocessable"
         return result
 
+    from ..subscription_service import workspace_accepts_changes
+    from .tenancy import tenant_for_serial
+
+    if not workspace_accepts_changes(tenant_for_serial(log.device_serial_number)):
+        result["outcome"] = "skipped_workspace_write_blocked"
+        return result
+
     if attempts >= max_attempts:
         if not dry_run and prev != UNMAPPED_PERMANENT_STATUS:
             log.status = UNMAPPED_PERMANENT_STATUS

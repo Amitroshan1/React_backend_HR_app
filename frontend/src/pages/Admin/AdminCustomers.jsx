@@ -2,12 +2,14 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useRefreshOnNavigate } from '../../hooks/useRefreshOnNavigate';
 import { useLocation, useNavigate } from 'react-router-dom';
 import './AdminCustomers.css';
+import './AdminSubscriptionCatalog.css';
 import { formatDate } from '../../utils/dateFormat';
 import { matchesListQuery } from './adminListQuery';
 import { canManageCustomerRegistry } from './customerRegistryAccess';
 import { emptyMailboxes, mailboxFieldsForPlan } from './mailboxPlan';
 import { getAccessToken } from "../../utils/authSession";
 import { hasKybPack, unseenSubmittedKybCount } from './kybInbox';
+import { acceptsWorkspaceChanges, monthlyPrice, requestCatalog, subscriptionDate, subscriptionStatus } from './subscriptionCatalog';
 
 const API_CUSTOMERS = '/api/admin/customers';
 
@@ -16,6 +18,35 @@ const PLAN_BADGE_CLASS = {
   essential: 'cust-plan--essential',
   enterprise: 'cust-plan--enterprise',
 };
+const PENDING_KYB = ['invite_sent', 'in_progress', 'submitted', 'needs_fix'];
+
+function canSendVerificationLink(customer) {
+  return customer.status === 'provisioning' && customer.subscription?.state !== 'setup_overdue'
+    && !['submitted', 'verified'].includes(customer.kyc_status);
+}
+
+function subscriptionActions(customer) {
+  if (!customer.subscription) return [];
+  if (customer.status === 'provisioning') {
+    const actions = [['extend_setup', 'Extend setup deadline']];
+    if (customer.subscription.state !== 'setup_overdue' && !PENDING_KYB.includes(customer.kyc_status)) {
+      if (!customer.subscription.trial_ends_at && !customer.subscription.has_paid_access) actions.push(['start_trial', 'Start trial']);
+      if (!customer.subscription.has_paid_access) actions.push(['activate_paid', 'Confirm paid activation']);
+    }
+    return actions;
+  }
+  if (customer.status === 'active' && ['trial', 'trial_expired'].includes(customer.subscription.state)) {
+    return [['extend_trial', 'Extend trial'], ['activate_paid', 'Confirm paid activation']];
+  }
+  return [];
+}
+
+function canActivateDirectly(customer) {
+  if (PENDING_KYB.includes(customer.kyc_status)) return false;
+  const terms = customer.subscription;
+  return !terms || customer.status !== 'provisioning'
+    || (terms.state !== 'setup_overdue' && (terms.has_paid_access || !!terms.trial_ends_at));
+}
 
 function MailboxInputs({ form, setForm, plan }) {
   const fields = mailboxFieldsForPlan(plan || form.plan || 'essential');
@@ -57,12 +88,11 @@ export default function AdminCustomers() {
   const navigate = useNavigate();
   const location = useLocation();
   const [customers, setCustomers] = useState([]);
-  const [plans, setPlans] = useState([]);
-  const [statuses, setStatuses] = useState([]);
   const [counts, setCounts] = useState({});
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [message, setMessage] = useState('');
+  const [verificationLink, setVerificationLink] = useState(null);
   const [companyQuery, setCompanyQuery] = useState('');
 
   const [showEdit, setShowEdit] = useState(null);
@@ -78,6 +108,9 @@ export default function AdminCustomers() {
   const [editForm, setEditForm] = useState(null);
   const editRequestRef = useRef(null);
   const [upgradePlan, setUpgradePlan] = useState('');
+  const [upgradeCatalog, setUpgradeCatalog] = useState(null);
+  const [upgradeQuote, setUpgradeQuote] = useState('');
+  const [upgradeSeats, setUpgradeSeats] = useState('');
   const [provisionOpts, setProvisionOpts] = useState({
     create_database: true,
     create_schema: true,
@@ -89,11 +122,10 @@ export default function AdminCustomers() {
     admin_name: '',
   });
 
-  const token = () => getAccessToken();
-  const headers = () => ({
-    Authorization: `Bearer ${token()}`,
-    'Content-Type': 'application/json',
-  });
+  const headers = useCallback(() => {
+    const token = getAccessToken();
+    return { 'Content-Type': 'application/json', ...(token && { Authorization: `Bearer ${token}` }) };
+  }, []);
 
   const loadCustomers = useCallback(async () => {
     setLoading(true);
@@ -109,8 +141,6 @@ export default function AdminCustomers() {
         throw new Error(data.message || 'Failed to load customers');
       }
       setCustomers(data.customers || []);
-      setPlans(data.plans || []);
-      setStatuses(data.statuses || []);
       setCounts(data.counts || {});
       setSiloProvisionLegacy(!!data.silo_provision_legacy);
       if (data.phase_label) setPhaseLabel(data.phase_label);
@@ -119,7 +149,7 @@ export default function AdminCustomers() {
     } finally {
       setLoading(false);
     }
-  }, [navigate]);
+  }, [headers, navigate]);
 
   useRefreshOnNavigate(() => {
     loadCustomers();
@@ -133,6 +163,7 @@ export default function AdminCustomers() {
     const notice = location.state?.message;
     if (!notice) return;
     setMessage(notice);
+    if (location.state?.verificationLink) setVerificationLink(location.state.verificationLink);
     navigate(location.pathname, { replace: true, state: null });
   }, [location.pathname, location.search, location.state, navigate]);
 
@@ -153,7 +184,7 @@ export default function AdminCustomers() {
       kyb: customers.filter(hasKybPack).length,
       kybNew: unseenSubmittedKybCount(customers),
       provisioning: counts.provisioning ?? customers.filter((c) => c.status === 'provisioning').length,
-      active: counts.active ?? customers.filter((c) => c.status === 'active').length,
+      active: customers.filter(acceptsWorkspaceChanges).length,
       suspended: counts.suspended ?? customers.filter((c) => c.status === 'suspended').length,
     };
   }, [customers, counts]);
@@ -165,33 +196,28 @@ export default function AdminCustomers() {
       row.contact_email,
       row.country,
       row.plan_label,
-      row.status_label,
+        subscriptionStatus(row)[1],
     ])),
     [companyQuery, customers],
   );
 
   const openRegister = () => navigate('/admin/customers/register');
 
+  const closeEdit = () => {
+    editRequestRef.current = null;
+    setShowEdit(null);
+    setEditForm(null);
+  };
+
   const openEdit = async (customer) => {
-    editRequestRef.current = customer.id;
-    setShowEdit(customer);
-    setEditForm({
-      ...emptyMailboxes(),
-      company_name: customer.company_name || '',
-      slug: customer.slug || '',
-      contact_email: customer.contact_email || '',
-      country: customer.country || '',
-      go_live_date: (customer.go_live_date || '').slice(0, 10),
-      notes: customer.notes || '',
-      status: customer.status || 'active',
-    });
+    const request = Symbol();
+    editRequestRef.current = request;
     setError('');
     try {
       const res = await fetch(`${API_CUSTOMERS}/${customer.id}`, { headers: headers() });
       const data = await res.json().catch(() => ({}));
-      if (!res.ok || !data.success || editRequestRef.current !== customer.id) {
-        return;
-      }
+      if (editRequestRef.current !== request) return;
+      if (!res.ok || !data.success) throw new Error(data.message || 'Could not load the company.');
       const detail = data.customer || {};
       const tenant = data.tenant || {};
       const mailboxes = tenant.mailboxes || emptyMailboxes();
@@ -214,8 +240,8 @@ export default function AdminCustomers() {
         mailbox_inventory: mailboxes.mailbox_inventory || '',
         plan: detail.plan || customer.plan || 'essential',
       });
-    } catch {
-      // Keep list-row values; mailboxes may stay empty until retry.
+    } catch (err) {
+      if (editRequestRef.current === request) setError(err.message);
     }
   };
 
@@ -225,17 +251,28 @@ export default function AdminCustomers() {
     setSaving(true);
     setError('');
     try {
+      const { subscription_action: action, extension_days: days, ...fields } = editForm;
+      delete fields.plan;
+      if (fields.status === showEdit.status) delete fields.status;
+      const payload = {
+        ...fields,
+        ...(action && { subscription_action: action }),
+        ...(action?.startsWith('extend_') && {
+          extension_days: Number(days),
+          expected_deadline: action === 'extend_setup' ? showEdit.subscription.setup_due_at : showEdit.subscription.trial_ends_at,
+        }),
+        ...(['start_trial', 'activate_paid'].includes(action) && { status: 'active' }),
+      };
       const res = await fetch(`${API_CUSTOMERS}/${showEdit.id}`, {
         method: 'PATCH',
         headers: headers(),
-        body: JSON.stringify(editForm),
+        body: JSON.stringify(payload),
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok || !data.success) {
         throw new Error(data.message || 'Update failed');
       }
-      setShowEdit(null);
-      setEditForm(null);
+      closeEdit();
       setMessage(`Updated ${data.customer?.company_name}`);
       await loadCustomers();
     } catch (err) {
@@ -267,12 +304,43 @@ export default function AdminCustomers() {
     }
   };
 
-  const openUpgrade = (customer) => {
+  const replaceVerificationLink = async (customer) => {
+    setSaving(true);
+    setError('');
+    setMessage('');
+    setVerificationLink(null);
+    try {
+      const response = await fetch(`${API_CUSTOMERS}/${customer.id}/kyb-invite`, {
+        method: 'POST',
+        headers: headers(),
+      });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok || !data.success) throw new Error(data.message || 'Could not create a verification link.');
+      setVerificationLink(data.kyb);
+      await loadCustomers();
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const openUpgrade = async (customer) => {
     const opts = customer.can_upgrade_to || [];
     if (!opts.length) return;
     setShowUpgrade(customer);
     setUpgradePlan(opts[0]?.id || '');
+    setUpgradeCatalog(null);
+    setUpgradeQuote('');
+    setUpgradeSeats('');
     setError('');
+    if (customer.subscription) {
+      try {
+        setUpgradeCatalog(await requestCatalog());
+      } catch (err) {
+        setError(err.message);
+      }
+    }
   };
 
   const downloadTextFile = (filename, content) => {
@@ -375,7 +443,12 @@ export default function AdminCustomers() {
       const res = await fetch(`${API_CUSTOMERS}/${showUpgrade.id}`, {
         method: 'PATCH',
         headers: headers(),
-        body: JSON.stringify({ plan: upgradePlan }),
+        body: JSON.stringify({
+          plan: upgradePlan,
+          ...(showUpgrade.subscription && { catalog_version: upgradeCatalog.version }),
+          ...(upgradePlan === 'enterprise' && upgradeQuote && { quoted_monthly_amount: upgradeQuote }),
+          ...(upgradePlan === 'enterprise' && upgradeSeats && { contract_seats: Number(upgradeSeats) }),
+        }),
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok || !data.success) {
@@ -395,6 +468,8 @@ export default function AdminCustomers() {
 
   const canGo = (customer, status) =>
     (customer.allowed_next_statuses || []).some((s) => s.id === status);
+  const upgradeTerms = upgradeCatalog?.plans[upgradePlan];
+  const upgradeCurrency = showUpgrade?.subscription?.currency;
 
   return (
     <div className="cust-page">
@@ -449,6 +524,20 @@ export default function AdminCustomers() {
         )}
 
         {message && <p className="cust-message">{message}</p>}
+        {verificationLink?.invite_url && (
+          <section className="cust-form-section" aria-label="Company verification link">
+            <p role="status" className="cust-form-section__hint">
+              {verificationLink.email_sent ? `Verification link sent to ${verificationLink.email}.`
+                : `Email could not be sent. Share this link privately with ${verificationLink.email}.`}
+            </p>
+            <label className="cust-field">
+              Verification link
+              <input readOnly value={new URL(verificationLink.invite_url, window.location.origin).href}
+                onFocus={(event) => event.currentTarget.select()} />
+            </label>
+            <button type="button" className="cust-btn cust-btn--ghost" onClick={() => setVerificationLink(null)}>Dismiss</button>
+          </section>
+        )}
         {error && !showUpgrade && !showEdit && !showProvision && (
           <p className="cust-error" role="alert">
             {error}
@@ -519,12 +608,25 @@ export default function AdminCustomers() {
                         >
                           {c.plan_label}
                         </span>
+                        {c.subscription && (
+                          <div className="subscription-detail">
+                            <span>{monthlyPrice(c.subscription.monthly_amount, c.subscription.currency)}</span>
+                            <span>{c.subscription.used_seats} / {['trial', 'trial_expired'].includes(c.subscription.state)
+                              ? c.subscription.trial_seats : c.subscription.paid_seats} employee seats</span>
+                          </div>
+                        )}
                       </td>
                       <td>{formatDate(c.go_live_date)}</td>
                       <td>
-                        <span className={`cust-status cust-status--${c.status}`}>
-                          {c.status_label || c.status}
+                        <span className={`cust-status cust-status--${subscriptionStatus(c)[0]}`}>
+                          {subscriptionStatus(c)[1]}
                         </span>
+                        {c.status === 'provisioning' && c.subscription?.setup_due_at && (
+                          <div className="subscription-detail">Due {subscriptionDate(c.subscription.setup_due_at)}</div>
+                        )}
+                        {c.status === 'active' && ['trial', 'trial_expired'].includes(c.subscription?.state) && (
+                          <div className="subscription-detail">{c.subscription.state === 'trial_expired' ? 'Ended' : 'Ends'} {subscriptionDate(c.subscription.trial_ends_at)}</div>
+                        )}
                       </td>
                       <td>
                         <span className={`cust-status cust-status--${c.kyc_status || 'not_required'}`}>
@@ -542,6 +644,12 @@ export default function AdminCustomers() {
                             Review KYB
                           </button>
                         )}
+                        {canSendVerificationLink(c) && (
+                          <button type="button" className="cust-action-btn" disabled={saving}
+                            onClick={() => replaceVerificationLink(c)}>
+                            {c.kyb_invite_status ? 'Replace verification link' : 'Send verification link'}
+                          </button>
+                        )}
                         <button
                           type="button"
                           className="cust-action-btn"
@@ -550,7 +658,7 @@ export default function AdminCustomers() {
                         >
                           Edit
                         </button>
-                        {siloProvisionLegacy && c.status !== 'cancelled' && (
+                        {siloProvisionLegacy && !c.subscription && c.status !== 'cancelled' && (
                           <button
                             type="button"
                             className="cust-action-btn cust-action-btn--provision"
@@ -571,7 +679,7 @@ export default function AdminCustomers() {
                             .env
                           </button>
                         )}
-                        {canGo(c, 'active') && !['invite_sent', 'in_progress', 'submitted', 'needs_fix'].includes(c.kyc_status) && (
+                        {canGo(c, 'active') && canActivateDirectly(c) && (
                           <button
                             type="button"
                             className="cust-action-btn cust-action-btn--ok"
@@ -621,16 +729,12 @@ export default function AdminCustomers() {
           >
             <header className="cust-modal__header">
               <div>
-                <p className="cust-modal__eyebrow">Shared-DB SaaS</p>
                 <h2 id="cust-edit-title">Edit company</h2>
               </div>
               <button
                 type="button"
                 className="cust-modal__close"
-                onClick={() => {
-                  setShowEdit(null);
-                  setEditForm(null);
-                }}
+                onClick={closeEdit}
                 disabled={saving}
                 aria-label="Close"
               >
@@ -668,13 +772,13 @@ export default function AdminCustomers() {
                     <select
                       value={editForm.status}
                       onChange={(e) =>
-                        setEditForm((f) => ({ ...f, status: e.target.value }))
+                        setEditForm((f) => ({ ...f, status: e.target.value, subscription_action: '' }))
                       }
                     >
                       <option value={showEdit.status}>
-                        {showEdit.status_label || showEdit.status}
+                          {subscriptionStatus(showEdit)[1]}
                       </option>
-                      {(showEdit.allowed_next_statuses || []).map((s) => (
+                      {(showEdit.allowed_next_statuses || []).filter((s) => s.id !== 'active' || canActivateDirectly(showEdit)).map((s) => (
                         <option key={s.id} value={s.id}>
                           {s.label}
                         </option>
@@ -694,6 +798,37 @@ export default function AdminCustomers() {
                 </div>
               </section>
 
+              {showEdit.subscription && (
+                <section className="cust-form-section">
+                  <h3 className="cust-form-section__title">Subscription</h3>
+                  <div className="cust-form-section__grid">
+                    <p className="subscription-terms cust-field--full">
+                      {monthlyPrice(showEdit.subscription.monthly_amount, showEdit.subscription.currency)}
+                      {' · '}{showEdit.subscription.paid_seats} paid employee seats
+                      {' · '}{showEdit.subscription.used_seats} used
+                    </p>
+                    {editForm.status === showEdit.status && subscriptionActions(showEdit).length > 0 && (
+                      <label className="cust-field">
+                        Subscription action
+                        <select value={editForm.subscription_action || ''} onChange={(event) => setEditForm((form) => ({
+                          ...form, subscription_action: event.target.value,
+                        }))}>
+                          <option value="">Keep current terms</option>
+                          {subscriptionActions(showEdit).map(([action, label]) => <option key={action} value={action}>{label}</option>)}
+                        </select>
+                      </label>
+                    )}
+                    {editForm.subscription_action?.startsWith('extend_') && (
+                      <label className="cust-field">
+                        Additional days
+                        <input type="number" min="1" max="365" required value={editForm.extension_days || ''}
+                          onChange={(event) => setEditForm((form) => ({ ...form, extension_days: event.target.value }))} />
+                      </label>
+                    )}
+                  </div>
+                </section>
+              )}
+
               <MailboxInputs form={editForm} setForm={setEditForm} plan={editForm.plan || showEdit?.plan} />
 
               <label className="cust-field cust-field--full">
@@ -711,10 +846,7 @@ export default function AdminCustomers() {
                 <button
                   type="button"
                   className="cust-btn cust-btn--ghost"
-                  onClick={() => {
-                    setShowEdit(null);
-                    setEditForm(null);
-                  }}
+                  onClick={closeEdit}
                   disabled={saving}
                 >
                   Cancel
@@ -758,6 +890,28 @@ export default function AdminCustomers() {
                   ))}
                 </select>
               </label>
+              {upgradeTerms && upgradeCurrency && (
+                <>
+                  <p className="subscription-terms">
+                    {monthlyPrice((upgradePlan === 'enterprise' && upgradeQuote) || upgradeTerms.prices[upgradeCurrency], upgradeCurrency)}
+                    {' · '}{(upgradePlan === 'enterprise' && upgradeSeats) || upgradeTerms.paid_seats} paid employee seats
+                  </p>
+                  {upgradePlan === 'enterprise' && (
+                    <>
+                      <label className="cust-field">
+                        Agreed monthly price ({upgradeCurrency})
+                        <input inputMode={upgradeCurrency === 'UGX' ? 'numeric' : 'decimal'} required={!upgradeTerms.prices[upgradeCurrency]}
+                          value={upgradeQuote} onChange={(event) => setUpgradeQuote(event.target.value)} />
+                      </label>
+                      <label className="cust-field">
+                        Contract employee allowance
+                        <input type="number" min={showUpgrade.subscription.trial_seats} max="100000"
+                          value={upgradeSeats} onChange={(event) => setUpgradeSeats(event.target.value)} />
+                      </label>
+                    </>
+                  )}
+                </>
+              )}
               {error && <p className="cust-error">{error}</p>}
               <div className="cust-modal-actions">
                 <button
@@ -771,7 +925,7 @@ export default function AdminCustomers() {
                 <button
                   type="submit"
                   className="cust-btn cust-btn--primary"
-                  disabled={saving}
+                  disabled={saving || (!!showUpgrade.subscription && !upgradeCatalog)}
                 >
                   {saving ? 'Upgrading…' : 'Confirm upgrade'}
                 </button>

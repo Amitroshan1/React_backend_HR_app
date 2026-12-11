@@ -3,6 +3,7 @@ import { useState, useMemo, useCallback, useEffect } from "react";
 import { toast as rtToast } from "react-toastify";
 import { useRefreshOnNavigate } from "../../../hooks/useRefreshOnNavigate";
 import { usePagedList } from "../../../hooks/usePagedList";
+import { useInventoryListFilters } from "./inventoryNavigation";
 import Pager from "../../../components/Pager";
 import { isPagedScreenEnabled } from "../../../utils/pagedScreens";
 import {
@@ -267,17 +268,12 @@ export default function InRepair({ inventoryCategory = "IT Assets" }) {
       ? "Asset tag / Serial"
       : getHardwareFields(inventoryCategory).serialNumber.label;
   const [units,        setUnits]        = useState([]);
-  const [activeCategory, setActiveCategory] = useState("All");
-  const [searchQuery,  setSearchQuery]  = useState("");
+  const { category: activeCategory, setCategory: setActiveCategory, search: searchQuery, setSearch: setSearchQuery, pagination } = useInventoryListFilters();
   const [removeTarget, setRemoveTarget] = useState(null);
   const [toast,        setToast]        = useState("");
   const [historyUnit, setHistoryUnit] = useState(null);
   const { requestRemark } = useTransitionRemark();
   const timelineOn = isItamFlagEnabled("itam_timeline_v1");
-
-  useEffect(() => {
-    setActiveCategory("All");
-  }, [inventoryCategory]);
 
   const paged = useMemo(() => isPagedScreenEnabled("itInRepair"), []);
   const listFilters = useMemo(
@@ -296,6 +292,7 @@ export default function InRepair({ inventoryCategory = "IT Assets" }) {
     perPage: PER_PAGE,
     skip: !paged,
     matchesSearch: rowMatchesSearch,
+    ...pagination,
   });
   const { reload: reloadList, error: listError } = list;
 
@@ -325,7 +322,7 @@ export default function InRepair({ inventoryCategory = "IT Assets" }) {
       reload();
     };
     load();
-  }, [inventoryCategory, reload]);
+  }, [inventoryCategory, reload], { includeSearch: false });
 
   const showToast = useCallback((msg) => {
     setToast(msg);
@@ -615,8 +612,8 @@ export default function InRepair({ inventoryCategory = "IT Assets" }) {
         filters={
           <InventoryFiltersInner>
             <InventoryFilterSearch
-              value={paged ? list.searchInput : searchQuery}
-              onChange={paged ? list.setSearchInput : setSearchQuery}
+              value={searchQuery}
+              onChange={setSearchQuery}
               placeholder="Search by brand, name or serial…"
             />
             {showCategoryTabs && (

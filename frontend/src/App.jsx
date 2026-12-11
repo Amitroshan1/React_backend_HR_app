@@ -23,6 +23,7 @@ const AssessmentTestPublic = page(() => import("./pages/Assessment/AssessmentTes
 const OfferAcceptPublic = page(() => import("./pages/HR/OfferAcceptPublic"));
 const CompanyKybPublic = page(() => import("./pages/Admin/CompanyKybPublic"));
 const Dashboard = page(() => import("./pages/Dashboard/Dashboard"), "Dashboard");
+const Notifications = page(() => import("./pages/Notifications/NotificationInbox"));
 const Attendance = page(() => import("./pages/Attendance/Attendance"), "Attendance");
 const AttendanceChangeRequests = page(() => import("./pages/Attendance/AttendanceChangeRequests"));
 const Salary = page(() => import("./pages/Salary/Salary"), "Salary");
@@ -87,6 +88,7 @@ const AdminCustomers = page(() => import("./pages/Admin/AdminCustomers"));
 const AdminKybReview = page(() => import("./pages/Admin/AdminKybReview"));
 const AdminKybInbox = page(() => import("./pages/Admin/AdminKybInbox"));
 const AdminRegisterCompany = page(() => import("./pages/Admin/AdminRegisterCompany"));
+const AdminSubscriptionCatalog = page(() => import("./pages/Admin/AdminSubscriptionCatalog"));
 const AdminCompanySettings = page(() => import("./pages/Admin/AdminCompanySettings"), "AdminCompanySettings");
 const AdminDepartmentMail = page(() => import("./pages/Admin/AdminCompanySettings"), "AdminDepartmentMail");
 const AdminNoticePeriod = page(() => import("./pages/Admin/AdminCompanySettings"), "AdminNoticePeriod");
@@ -155,6 +157,7 @@ export const App = () => {
       element: <AppLayout />,
       children: [
         { path: "dashboard",                       element: <Dashboard /> },
+        { path: "notifications",                   element: <Notifications /> },
         { path: "attendance",                      element: <Attendance /> },
         { path: "attendance/change-requests",      element: <AttendanceChangeRequests /> },
         { path: "salary",                          element: <Salary /> },
@@ -194,6 +197,7 @@ export const App = () => {
             { path: "analytics", element: <AdminAnalytics /> },
             { path: "crm", element: <AdminCrm /> },
             { path: "customers/register", element: <AdminRegisterCompany /> },
+            { path: "customers/plans", element: <AdminSubscriptionCatalog /> },
             { path: "customers/:customerId/kyb", element: <AdminKybReview /> },
             { path: "customers", element: <AdminCustomers /> },
             { path: "kyb", element: <AdminKybInbox /> },

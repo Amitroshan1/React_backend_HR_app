@@ -13,20 +13,10 @@ from .official_email_service import _it_recipients
 from .tenant_context import tenant_id_for_admin
 
 
-def _notify(recipient_admin_id, title, body, entity_id):
-    try:
-        from .models.notification import Notification
+def _notify(recipient_admin_id, title, body, entity_id, *, event, reminder=None):
+    from .notification_service import record_notification
 
-        db.session.add(Notification(
-            recipient_admin_id=recipient_admin_id,
-            notif_type="asset_assignment_request",
-            title=title,
-            body=body,
-            entity_type="asset_assignment_request",
-            entity_id=entity_id,
-        ))
-    except Exception:
-        current_app.logger.warning("asset assignment notification failed", exc_info=True)
+    record_notification(recipient_admin_id, "asset_assignment_request", title, body, entity_id, event=event, reminder=reminder)
 
 
 def serialize_asset_assignment_request(row: AssetAssignmentRequest) -> dict:
@@ -112,7 +102,7 @@ def create_asset_assignment_request(signup_row, employee: Admin) -> Optional[Ass
                 it_admin.id,
                 "New asset assignment request",
                 f"Assign assets to {row.employee_name} ({row.emp_id or row.employee_email}).",
-                row.id,
+                row.id, event="requested", reminder="pending",
             )
         db.session.commit()
 
@@ -153,7 +143,7 @@ def complete_asset_assignment_request(
 
     row = AssetAssignmentRequest.query.filter_by(
         id=int(request_id), tenant_id=tenant_id_for_admin(it_admin)
-    ).first()
+    ).with_for_update().first()
     if not row:
         return None, "Request not found.", 404
     if (row.status or "").lower() == "completed":
@@ -169,14 +159,17 @@ def complete_asset_assignment_request(
     row.responded_by_name = (getattr(it_admin, "first_name", None) or it_admin.email or "IT")
     row.responded_by_email = it_admin.email
     row.responded_at = utc_now()
-    if row.requested_by_admin_id:
-        _notify(
-            row.requested_by_admin_id,
-            "Assets assigned",
-            f"IT assigned assets to {row.employee_name}: {assets[:120]}",
-            row.id,
-        )
     try:
+        from .notification_service import resolve_reminders
+
+        resolve_reminders("asset_assignment_request", row.id, ("pending",), legacy_titles=("New asset assignment request",))
+        if row.requested_by_admin_id:
+            _notify(
+                row.requested_by_admin_id,
+                "Assets assigned",
+                f"IT assigned assets to {row.employee_name}: {assets[:120]}",
+                row.id, event="completed",
+            )
         db.session.commit()
     except Exception as exc:
         db.session.rollback()

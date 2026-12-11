@@ -6848,12 +6848,21 @@ def assessment_public_figure(filename):
     return send_from_directory(directory, safe, mimetype=mime)
 
 
+def _assessment_invite_for_public_request(token):
+    from .subscription_service import require_public_workspace_write
+
+    invite = AssessmentInvite.query.filter_by(token_hash=_assessment_hash_token(token)).first()
+    if invite:
+        require_public_workspace_write(invite.tenant_id)
+    return invite
+
+
 @hr.route("/assessment/public/status", methods=["GET"])
 def assessment_public_status():
     token = (request.args.get("token") or "").strip()
     if not token:
         return jsonify({"success": False, "message": "token is required"}), 400
-    invite = AssessmentInvite.query.filter_by(token_hash=_assessment_hash_token(token)).first()
+    invite = _assessment_invite_for_public_request(token)
     if not invite:
         return jsonify({"success": False, "message": "Invalid link"}), 404
     if _assessment_public_access_expired(invite) and invite.status not in ("submitted", "disqualified"):
@@ -6867,7 +6876,7 @@ def assessment_public_questions():
     token = (request.args.get("token") or "").strip()
     if not token:
         return jsonify({"success": False, "message": "token is required"}), 400
-    invite = AssessmentInvite.query.filter_by(token_hash=_assessment_hash_token(token)).first()
+    invite = _assessment_invite_for_public_request(token)
     if not invite:
         return jsonify({"success": False, "message": "Invalid link"}), 404
     if invite.status in ("submitted", "disqualified"):
@@ -6902,7 +6911,7 @@ def assessment_public_start():
     token = (data.get("token") or "").strip()
     if not token:
         return jsonify({"success": False, "message": "token is required"}), 400
-    invite = AssessmentInvite.query.filter_by(token_hash=_assessment_hash_token(token)).first()
+    invite = _assessment_invite_for_public_request(token)
     if not invite:
         return jsonify({"success": False, "message": "Invalid link"}), 404
     if invite.status in ("submitted", "disqualified"):
@@ -6953,7 +6962,7 @@ def assessment_public_save_answer():
     if not isinstance(answers_patch, dict):
         return jsonify({"success": False, "message": "answers must be an object"}), 400
 
-    invite = AssessmentInvite.query.filter_by(token_hash=_assessment_hash_token(token)).first()
+    invite = _assessment_invite_for_public_request(token)
     if not invite:
         return jsonify({"success": False, "message": "Invalid link"}), 404
     if invite.status in ("submitted", "disqualified"):
@@ -6986,7 +6995,7 @@ def assessment_public_submit():
     if not isinstance(answers, dict):
         return jsonify({"success": False, "message": "answers must be an object"}), 400
 
-    invite = AssessmentInvite.query.filter_by(token_hash=_assessment_hash_token(token)).first()
+    invite = _assessment_invite_for_public_request(token)
     if not invite:
         return jsonify({"success": False, "message": "Invalid link"}), 404
     if invite.status in ("submitted", "disqualified"):
@@ -7043,7 +7052,7 @@ def assessment_public_upload_recording():
     token = (request.form.get("token") or "").strip()
     if not token:
         return jsonify({"success": False, "message": "token is required"}), 400
-    invite = AssessmentInvite.query.filter_by(token_hash=_assessment_hash_token(token)).first()
+    invite = _assessment_invite_for_public_request(token)
     if not invite:
         return jsonify({"success": False, "message": "Invalid link"}), 404
     if invite.status not in ("submitted", "disqualified"):
@@ -7087,7 +7096,7 @@ def assessment_public_recording_chunk():
     token = (request.form.get("token") or "").strip()
     if not token:
         return jsonify({"success": False, "message": "token is required"}), 400
-    invite = AssessmentInvite.query.filter_by(token_hash=_assessment_hash_token(token)).first()
+    invite = _assessment_invite_for_public_request(token)
     if not invite:
         return jsonify({"success": False, "message": "Invalid link"}), 404
     # Allow during active test and briefly after submit for the last slice.
@@ -7120,7 +7129,7 @@ def assessment_public_recording_finalize():
     token = (data.get("token") or request.form.get("token") or "").strip()
     if not token:
         return jsonify({"success": False, "message": "token is required"}), 400
-    invite = AssessmentInvite.query.filter_by(token_hash=_assessment_hash_token(token)).first()
+    invite = _assessment_invite_for_public_request(token)
     if not invite:
         return jsonify({"success": False, "message": "Invalid link"}), 404
     if invite.status not in ("submitted", "disqualified"):

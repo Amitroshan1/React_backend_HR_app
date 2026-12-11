@@ -119,8 +119,7 @@
 import { useState, useRef, useEffect } from "react";
 import { useLocation, Link, NavLink, useNavigate } from 'react-router-dom';
 import { toast } from "react-toastify";
-import { clearLoginNotificationsFlag } from "../hooks/useFloatingNotifications";
-import { FaChevronDown, FaUser, FaSignOutAlt, FaBriefcase, FaHandshake, FaHome, FaChartLine, FaCalendarAlt, FaFileAlt } from "react-icons/fa";
+import { FaBell, FaChevronDown, FaUser, FaSignOutAlt, FaBriefcase, FaHandshake, FaHome, FaChartLine, FaCalendarAlt, FaFileAlt } from "react-icons/fa";
 import "./style/Headers.css";
 import { clearPlanContext, canAccessItPanel, canAccessInventoryPanel, canAccessHrPanel, canAccessAccountPanel, canAccessFinancePanel, isAdminUser, isCompanyAdmin, isPlatformSuperAdmin } from "../utils/planFeatures";
 import { clearPersistedPanelViews } from "../hooks/usePersistedView";
@@ -160,6 +159,7 @@ const getPageInfo = (pathname, firstName) => {
     }
 
     const pathMap = {
+        '/notifications': { title: 'Notifications', subtitle: '' },
         '/dashboard': { title: firstName ? `Welcome, ${firstName}!` : 'Welcome', subtitle: "Overview", isDashboard: true },
         '/attendance': { title: 'Attendance', subtitle: 'Manage records' },
         '/attendance/change-requests': { title: 'Attendance', subtitle: 'Manage records' },
@@ -198,6 +198,14 @@ const getPageInfo = (pathname, firstName) => {
     };
 
     if (pathMap[normalizedPath]) return pathMap[normalizedPath];
+
+    if (/^\/leaves\/\d+$/.test(normalizedPath)) {
+        return { title: "Leave", subtitle: "Request details" };
+    }
+
+    if (/^\/wfh\/\d+$/.test(normalizedPath)) {
+        return { title: "Work From Home", subtitle: "Request details" };
+    }
 
     if (normalizedPath.startsWith("/it/employee/")) {
         return { title: "" };
@@ -253,6 +261,7 @@ const getPageInfo = (pathname, firstName) => {
 export const Headers = ({ username, role, profilePic, hasManagerAccess, user, profileUnavailable }) => {
     const [isDropdownOpen, setIsDropdownOpen] = useState(false);
     const [queryUnreadCount, setQueryUnreadCount] = useState(0);
+    const [notificationUnreadCount, setNotificationUnreadCount] = useState(0);
     const dropdownRef = useRef(null);
     const location = useLocation();
     const navigate = useNavigate();
@@ -407,21 +416,23 @@ export const Headers = ({ username, role, profilePic, hasManagerAccess, user, pr
     }, []);
 
     useEffect(() => {
-        let isMounted = true;
-        let timerId = null;
+        let pendingRequest;
         const fetchUnreadCount = async () => {
             const token = getAccessToken();
             if (!token && !hasSignedInHint()) return;
             if (typeof document !== "undefined" && document.visibilityState !== "visible") {
                 return;
             }
-            try
-             {
+            pendingRequest?.abort();
+            const controller = new AbortController();
+            pendingRequest = controller;
+            try {
                 const response = await fetch("/api/notifications/unread-count",
                      {
                     method: "GET",
                     credentials: "include",
                     headers: token ? { Authorization: `Bearer ${token}` } : {},
+                    signal: controller.signal,
                 });
                 if (!response.ok) {
                     const body = await response.text();
@@ -435,16 +446,17 @@ export const Headers = ({ username, role, profilePic, hasManagerAccess, user, pr
                     console.error("Notification count parse error:", err);
                     return;
                 }
-                if (isMounted && result && result.success) {
+                if (!controller.signal.aborted && result?.success) {
                     setQueryUnreadCount(Number(result.query_unread_count || 0));
+                    setNotificationUnreadCount(Number(result.unread_count || 0));
                 }
             } catch (error) {
-                console.error("Notification count error:", error);
+                if (!controller.signal.aborted) console.error("Notification count error:", error);
             }
         };
 
         fetchUnreadCount();
-        timerId = window.setInterval(fetchUnreadCount, 30000);
+        const timerId = window.setInterval(fetchUnreadCount, 30000);
         const onQueryNotificationsUpdated = () => {
             fetchUnreadCount();
         };
@@ -452,18 +464,19 @@ export const Headers = ({ username, role, profilePic, hasManagerAccess, user, pr
             if (document.visibilityState === "visible") fetchUnreadCount();
         };
         window.addEventListener("queryNotificationsUpdated", onQueryNotificationsUpdated);
+        window.addEventListener("notificationsUpdated", fetchUnreadCount);
         document.addEventListener("visibilitychange", onVisibility);
         return () => {
-            isMounted = false;
+            pendingRequest?.abort();
             if (timerId) window.clearInterval(timerId);
             window.removeEventListener("queryNotificationsUpdated", onQueryNotificationsUpdated);
+            window.removeEventListener("notificationsUpdated", fetchUnreadCount);
             document.removeEventListener("visibilitychange", onVisibility);
         };
     }, []);
 
     const handleLogout = () => {
         toast.info("Logged out successfully");
-        clearLoginNotificationsFlag();
         localStorage.removeItem('token');
         localStorage.removeItem('lastActivityAt');
         clearAccessToken();
@@ -511,6 +524,19 @@ const defaultAvatar = `https://ui-avatars.com/api/?name=${username}&background=2
                 </div>
 
                 <div className="header-right">
+                    <NavLink
+                        to="/notifications"
+                        className="notification-shortcut"
+                        aria-label={notificationUnreadCount ? `Notifications, ${notificationUnreadCount} unread` : "Notifications"}
+                        title="Notifications"
+                    >
+                        <FaBell aria-hidden="true" />
+                        {notificationUnreadCount > 0 && (
+                            <span className="notification-shortcut__badge" aria-hidden="true">
+                                {notificationUnreadCount > 99 ? "99+" : notificationUnreadCount}
+                            </span>
+                        )}
+                    </NavLink>
                     {queryShortcutAllowed && (
                         <button
                             type="button"

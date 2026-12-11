@@ -1,8 +1,9 @@
 // InventoryDashboard.jsx
 import { lazy, Suspense, useState, useRef, useEffect, useCallback, useMemo } from "react";
-import { Routes, Route, Navigate, useNavigate, useLocation, useSearchParams } from "react-router-dom";
+import { Routes, Route, Navigate, useNavigate, useLocation } from "react-router-dom";
 import { toast } from "react-toastify";
 import ClickableImage from "../../../components/ClickableImage";
+import InventoryPhoto from "./InventoryPhoto";
 import { useRefreshOnNavigate } from "../../../hooks/useRefreshOnNavigate";
 import { isAdminVisitActive } from "../../../hooks/useAdminVisitNav";
 import "./InventoryDashboard.css";
@@ -46,6 +47,7 @@ import { unitCustodyLabel, unitStatusLabel } from "../itam/lifecycleUi";
 
 import InventoryLayout from "./InventoryLayout";
 import { inventoryAssetPath } from "./AssetDetailPage";
+import { positiveInt, useInventoryNavigation, useInventoryQuery } from "./inventoryNavigation";
 
 const InventoryPurchase = lazy(() => import("./InventoryPurchase"));
 const InventoryNocRequests = lazy(() => import("./InventoryNocRequests"));
@@ -328,15 +330,27 @@ function getMappedInventory(inventoryCategory = null) {
 
 const OVERVIEW_PAGE_SIZE = 10;
 
-function useOverviewShowMore(resetKey) {
-  const [visibleCount, setVisibleCount] = useState(OVERVIEW_PAGE_SIZE);
-  useEffect(() => {
-    setVisibleCount(OVERVIEW_PAGE_SIZE);
-  }, [resetKey]);
+function useOverviewShowMore(params, update) {
+  const visibleCount = positiveInt(params.get("rows"), OVERVIEW_PAGE_SIZE);
   return {
     visibleCount,
-    showMore: () => setVisibleCount((count) => count + OVERVIEW_PAGE_SIZE),
+    showMore: () => update({ rows: visibleCount + OVERVIEW_PAGE_SIZE }),
   };
+}
+
+async function fetchInventoryOverviewRows(params) {
+  const count = params.per_page;
+  const pageSize = Math.min(count, 100);
+  const first = await fetchInventoryOverviewPageAPI({ ...params, page: 1, per_page: pageSize });
+  if (!first.pagination || count <= pageSize) return first;
+
+  const items = [...first.items];
+  const pageCount = Math.ceil(Math.min(count, first.pagination.total) / pageSize);
+  for (let page = 2; page <= pageCount; page += 1) {
+    const result = await fetchInventoryOverviewPageAPI({ ...params, page, per_page: pageSize });
+    items.push(...result.items);
+  }
+  return { ...first, items: items.slice(0, count) };
 }
 
 const selectOverviewItems = (body) =>
@@ -1146,8 +1160,8 @@ function AssetDetailModal({
 
   const units  = getUnitsForAsset(asset.id, asset.name, asset.hwType);
   const unit   = units[selectedUnitIndex] ?? null;
-  const photos = unit?.photos ?? unit?.assignmentPhotos ?? [];
-  const inventoryPhotos = asset?.photos ?? [];
+  const photos = unit?.photos?.length ? unit.photos : (unit?.displayPhotos || []);
+  const inventoryPhotos = asset?.photos?.length ? asset.photos : (asset?.displayPhotos || []);
   const inventoryReceipts = asset?.receipts ?? [];
   const stockMode = asset?.isStock || isStockLineItem(asset);
   const hwFields = isMobileTabletHwType(asset.hwType)
@@ -1320,7 +1334,7 @@ function AssetDetailModal({
                     ) : (
                       <>
                         <div className="inv-photo-main">
-                          <ClickableImage src={inventoryPhotos[0]} alt="asset" />
+                          <InventoryPhoto src={inventoryPhotos[0]} alt="asset" />
                           {inventoryPhotos.length > 1 && (
                             <span className="inv-photo-more-badge">+{inventoryPhotos.length - 1} more</span>
                           )}
@@ -1328,7 +1342,7 @@ function AssetDetailModal({
                         {inventoryPhotos.length > 1 && (
                           <div className="inv-photo-strip">
                             {inventoryPhotos.map((src, i) => (
-                              <ClickableImage
+                              <InventoryPhoto
                                 key={i}
                                 src={src}
                                 alt=""
@@ -1441,7 +1455,7 @@ function AssetDetailModal({
                   ) : (
                     <>
                       <div className="inv-photo-main">
-                        <ClickableImage src={photos[0]} alt="asset" />
+                        <InventoryPhoto src={photos[0]} alt="asset" />
                         {photos.length > 1 && (
                           <span className="inv-photo-more-badge">+{photos.length - 1} more</span>
                         )}
@@ -1449,7 +1463,7 @@ function AssetDetailModal({
                       {photos.length > 1 && (
                         <div className="inv-photo-strip">
                           {photos.map((src, i) => (
-                            <ClickableImage
+                            <InventoryPhoto
                               key={i}
                               src={src}
                               alt=""
@@ -1853,7 +1867,7 @@ export function InventoryShell({ children, category, setCategory, activeSegment 
     });
   }, [category, pagedCards, loadServerCounts]);
 
-  useRefreshOnNavigate(syncInventoryCounts, [category]);
+  useRefreshOnNavigate(syncInventoryCounts, [category], { includeSearch: false });
 
   useEffect(() => {
     if (pagedCards) {
@@ -2345,10 +2359,11 @@ function TotalAssetsFilterBar({
 // ─── TotalAssetsPage ──────────────────────────────────────────────────────────
 
 function TotalAssetsPage({ category }) {
-  const navigate = useNavigate();
+  const { open } = useInventoryNavigation();
+  const [params, update] = useInventoryQuery();
   const showTypeFilter = category === "IT Assets";
-  const [categoryTypeFilter, setCategoryTypeFilter] = useState("All");
-  const [subTypeFilter, setSubTypeFilter] = useState("All");
+  const categoryTypeFilter = params.get("type") || "All";
+  const subTypeFilter = params.get("hardware") || "All";
   const [reviewTarget, setReviewTarget] = useState(null);
   const [officeIssueTarget, setOfficeIssueTarget] = useState(null);
   const [officeReturnTarget, setOfficeReturnTarget] = useState(null);
@@ -2358,8 +2373,7 @@ function TotalAssetsPage({ category }) {
   const assignedLabel = getAssignedColumnLabel(category);
 
   const paged = useMemo(() => isPagedScreenEnabled("itTotalAssets"), []);
-  const showMoreResetKey = `${category}|${categoryTypeFilter}|${subTypeFilter}`;
-  const { visibleCount, showMore } = useOverviewShowMore(showMoreResetKey);
+  const { visibleCount, showMore } = useOverviewShowMore(params, update);
   const listFilters = useMemo(
     () =>
       chosenFilters({
@@ -2370,7 +2384,7 @@ function TotalAssetsPage({ category }) {
     [category, showTypeFilter, categoryTypeFilter, subTypeFilter],
   );
   const list = usePagedList({
-    fetchList: fetchInventoryOverviewPageAPI,
+    fetchList: fetchInventoryOverviewRows,
     select: selectOverviewItems,
     selectMeta: selectOverviewMeta,
     filters: listFilters,
@@ -2413,12 +2427,9 @@ function TotalAssetsPage({ category }) {
           );
         refresh();
       });
-  }, [category]);
+  }, [category], { includeSearch: false });
 
-  const handleCategoryTypeFilterChange = useCallback((next) => {
-    setCategoryTypeFilter(next);
-    setSubTypeFilter("All");
-  }, []);
+  const handleCategoryTypeFilterChange = (next) => update({ type: next === "All" ? null : next, hardware: null, rows: null });
 
   const inventoryForCounts = useMemo(() => {
     void refreshKey;
@@ -2486,7 +2497,7 @@ function TotalAssetsPage({ category }) {
             categoryTypeFilter={categoryTypeFilter}
             onCategoryTypeFilterChange={handleCategoryTypeFilterChange}
             subTypeFilter={subTypeFilter}
-            onSubTypeFilterChange={setSubTypeFilter}
+            onSubTypeFilterChange={(next) => update({ hardware: next === "All" ? null : next, rows: null })}
             subTypeCounts={subTypeCounts}
             categoryCounts={categoryCounts}
           />
@@ -2495,7 +2506,7 @@ function TotalAssetsPage({ category }) {
         <AssetTable
           assets={filteredAssets}
           filter="All"
-          onViewAsset={(row) => navigate(inventoryAssetPath(row.id, category))}
+          onViewAsset={(row) => open(inventoryAssetPath(row.id, category))}
           onReviews={withCache((row) => setReviewTarget(buildReviewTarget(row)))}
           hideAssigned={hideAssignedColumnForCategory(category)}
           assignedColumnLabel={assignedLabel}
@@ -2551,13 +2562,15 @@ function TotalAssetsPage({ category }) {
 // ─── OverviewPage ─────────────────────────────────────────────────────────────
 
 function OverviewPage({ category }) {
-  const navigate = useNavigate();
+  const { open } = useInventoryNavigation();
+  const [params, update] = useInventoryQuery();
   const showItFilters = category === "IT Assets";
-  const [categoryFilter, setCategoryFilter] = useState("All");
-  const [statusFilter, setStatusFilter] = useState("All");
-  const [hwSubFilter, setHwSubFilter] = useState("All");
-  const [projectNameFilter, setProjectNameFilter] = useState("All");
-  const [searchQuery, setSearchQuery] = useState("");
+  const categoryFilter = params.get("type") || "All";
+  const statusFilter = params.get("status") || "All";
+  const hwSubFilter = params.get("hardware") || "All";
+  const projectNameFilter = params.get("project") || "All";
+  const searchQuery = params.get("q") || "";
+  const setStatusFilter = (status) => update({ status: status === "All" ? null : status, rows: null });
   const [reviewTarget, setReviewTarget] = useState(null);
   const [officeIssueTarget, setOfficeIssueTarget] = useState(null);
   const [officeReturnTarget, setOfficeReturnTarget] = useState(null);
@@ -2568,8 +2581,7 @@ function OverviewPage({ category }) {
 
   const paged = useMemo(() => isPagedScreenEnabled("itInventoryOverview"), []);
   const search = useDebounced(searchQuery.trim(), 300);
-  const showMoreResetKey = `${category}|${statusFilter}|${categoryFilter}|${hwSubFilter}|${projectNameFilter}|${search}`;
-  const { visibleCount, showMore } = useOverviewShowMore(showMoreResetKey);
+  const { visibleCount, showMore } = useOverviewShowMore(params, update);
   const listFilters = useMemo(
     () =>
       chosenFilters({
@@ -2584,7 +2596,7 @@ function OverviewPage({ category }) {
     [category, statusFilter, showItFilters, categoryFilter, hwSubFilter, projectNameFilter, search],
   );
   const list = usePagedList({
-    fetchList: fetchInventoryOverviewPageAPI,
+    fetchList: fetchInventoryOverviewRows,
     select: selectOverviewItems,
     selectMeta: selectOverviewMeta,
     filters: listFilters,
@@ -2627,7 +2639,7 @@ function OverviewPage({ category }) {
           );
         refresh();
       });
-  }, [category]);
+  }, [category], { includeSearch: false });
 
   const baseAssets = useMemo(() => {
     void refreshKey;
@@ -2665,13 +2677,8 @@ function OverviewPage({ category }) {
 
   const categoryCounts = paged ? list.meta?.counts?.category : localCategoryCounts;
   const subTypeCounts = paged ? list.meta?.counts?.subType : localSubTypeCounts;
-  const projectNameOptions = paged ? serverProjectNameOptions : localProjectNameOptions;
-
-  useEffect(() => {
-    if (!projectNameOptions.includes(projectNameFilter)) {
-      setProjectNameFilter("All");
-    }
-  }, [projectNameOptions, projectNameFilter]);
+  const projects = paged ? serverProjectNameOptions : localProjectNameOptions;
+  const projectNameOptions = projects.includes(projectNameFilter) ? projects : [...projects, projectNameFilter];
 
   const preStatusAssets = useMemo(() => {
     if (!showItFilters) return baseAssets;
@@ -2713,18 +2720,8 @@ function OverviewPage({ category }) {
   const tableTotal = paged ? list.total : localAssets.length;
   const canShowMore = visibleCount < tableTotal;
 
-  const handleCategoryFilterChange = useCallback((next) => {
-    setCategoryFilter(next);
-    setHwSubFilter("All");
-    if (next !== "Hardware") {
-      setProjectNameFilter("All");
-    }
-  }, []);
-
-  const handleHwSubFilterChange = useCallback((next) => {
-    setHwSubFilter(next);
-    setProjectNameFilter("All");
-  }, []);
+  const handleCategoryFilterChange = (next) => update({ type: next === "All" ? null : next, hardware: null, project: null, rows: null });
+  const handleHwSubFilterChange = (next) => update({ hardware: next === "All" ? null : next, project: null, rows: null });
 
   return (
     <>
@@ -2764,10 +2761,10 @@ function OverviewPage({ category }) {
               hwSubFilter={hwSubFilter}
               onHwSubFilterChange={handleHwSubFilterChange}
               projectNameFilter={projectNameFilter}
-              onProjectNameFilterChange={setProjectNameFilter}
+              onProjectNameFilterChange={(project) => update({ project: project === "All" ? null : project, rows: null })}
               projectNameOptions={projectNameOptions}
               searchQuery={searchQuery}
-              onSearchQueryChange={setSearchQuery}
+              onSearchQueryChange={(q) => update({ q, rows: null })}
               categoryCounts={categoryCounts}
               subTypeCounts={subTypeCounts}
               statusFilter={statusFilter}
@@ -2803,7 +2800,7 @@ function OverviewPage({ category }) {
         <AssetTable
           assets={assets}
           filter={statusFilter}
-          onViewAsset={(row) => navigate(inventoryAssetPath(row.id, category))}
+          onViewAsset={(row) => open(inventoryAssetPath(row.id, category))}
           onReviews={withCache((row) => setReviewTarget(buildReviewTarget(row)))}
           hideAssigned={hideAssignedColumnForCategory(category)}
           assignedColumnLabel={assignedLabel}
@@ -2928,24 +2925,15 @@ function InventoryCategoryHub() {
 }
 
 function InventoryRoot() {
-  const [searchParams, setSearchParams] = useSearchParams();
+  const [searchParams, update] = useInventoryQuery();
   const catParam = searchParams.get("cat");
   const hasCat = isValidInventoryCategory(catParam);
-  const [category, setCategoryState] = useState(
-    hasCat ? catParam : "IT Assets",
-  );
+  const category = hasCat ? catParam : "IT Assets";
   const location  = useLocation();
   const segment   = location.pathname.replace(BASE, "").replace(/^\//, "");
   const isOverview = !segment;
 
-  useEffect(() => {
-    if (isValidInventoryCategory(catParam)) setCategoryState(catParam);
-  }, [catParam]);
-
-  const setCategory = useCallback((cat) => {
-    setCategoryState(cat);
-    setSearchParams({ cat }, { replace: true });
-  }, [setSearchParams]);
+  const setCategory = (cat) => update({ cat }, { reset: true, replace: false });
 
   if (isOverview && !hasCat) {
     return <InventoryCategoryHub />;

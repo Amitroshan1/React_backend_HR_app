@@ -25,10 +25,12 @@ from website.tenant_kyb_service import _hash_token
 
 
 @pytest.fixture()
-def app(tmp_path):
+def app(tmp_path, monkeypatch):
     from website.Admin import admin_bp
+    from website import tenant_kyb
     from website.tenant_kyb import tenant_kyb_bp
 
+    monkeypatch.setattr(tenant_kyb, "_RATE", tenant_kyb.defaultdict(list))
     flask_app = Flask("tenant_kyb")
     flask_app.config.update(
         SQLALCHEMY_DATABASE_URI="sqlite:///:memory:",
@@ -126,6 +128,70 @@ def test_register_kyb_defaults_to_admin_email(app):
         row = TenantKybInvite.query.filter_by(tenant_id=body["tenant"]["id"]).one()
         assert row.token_hash == _hash_token(raw)
         assert raw not in (row.token_hash or "")
+
+
+@pytest.mark.parametrize(("country", "currency"), [("Uganda", "UGX"), ("USA", "USD")])
+def test_local_pricing_verification_and_link_recovery(app, country, currency):
+    client = app.test_client()
+    operator = _auth(app)
+    catalog_url = "/api/admin/subscription-catalog"
+    catalog = client.get(catalog_url, headers=operator).json["catalog"]
+    for plan in ("basic", "essential"):
+        catalog["plans"][plan]["prices"] = {"INR": "1200", "UGX": "50000", "USD": "20"}
+    assert client.put(catalog_url, headers=operator, json=catalog).status_code == 200
+    public = "/api/public/company-kyb"
+    with patch("website.email.send_company_kyb_invite_email", return_value=(False, "mail unavailable")) as mail:
+        response = client.post("/api/admin/customers", headers=operator, json={
+            "company_name": "Local Company",
+            "country": country,
+            "plan": "basic",
+            "catalog_version": 1,
+            "admin_email": "admin@example.test",
+            "kyb_email": "verification@example.test",
+            "send_kyb_invite": True,
+        })
+        assert response.status_code == 201, response.json
+        assert response.json["customer"]["subscription"]["currency"] == currency
+        assert response.json["customer"]["subscription"]["trial_ends_at"] is None
+        company = f"/api/admin/customers/{response.json['customer']['id']}"
+        token = response.json["kyb"]["invite_url"].split("t=")[-1]
+        context = client.get(public, query_string={"t": token})
+        assert context.status_code == 200
+        assert context.json["country_locked"] is True
+        changed_country = client.put(f"{public}/profile", json={"token": token, "country": "India"})
+        assert changed_country.status_code == 409
+        saved = client.put(f"{public}/profile", json={
+            "token": token, "country": country, "legal_name": "Local Company", "entity_type": "pvt_ltd",
+            "signatory_name": "Test Representative", "signatory_email": "representative@example.test",
+        })
+        assert saved.status_code == 200, saved.json
+        uploaded = client.post(f"{public}/documents", data={
+            "token": token, "doc_type": "coi", "file": (_pdf(), "registration.pdf"),
+        })
+        assert uploaded.status_code == 200, uploaded.json
+        recovered = client.post(f"{company}/kyb-invite", headers=operator)
+        assert recovered.status_code == 200, recovered.json
+        assert recovered.json["kyb"]["email"] == "verification@example.test"
+        assert not recovered.json["kyb"]["email_sent"]
+        assert mail.call_args.kwargs["to_email"] == "verification@example.test"
+        new_token = recovered.json["kyb"]["invite_url"].split("t=")[-1]
+        assert client.get(public, query_string={"t": token}).status_code == 404
+        context = client.get(public, query_string={"t": new_token})
+        assert [doc["doc_type"] for doc in context.json["documents"]] == ["coi"]
+        assert client.post(f"{public}/submit", json={"token": new_token}).status_code == 400
+        uploaded = client.post(f"{public}/documents", data={
+            "token": new_token, "doc_type": "authorization", "file": (_pdf(), "authorization.pdf"),
+        })
+        assert uploaded.status_code == 200, uploaded.json
+    with patch("website.email.send_company_kyb_submitted_ops_email", return_value=(True, "")):
+        submitted = client.post(f"{public}/submit", json={"token": new_token})
+    assert submitted.status_code == 200, submitted.json
+    review = client.get(f"{company}/kyb", headers=operator)
+    assert review.json["auto_check"]["review_mode"] == "local_documents"
+    approved = client.post(f"{company}/kyb/approve", headers=operator)
+    assert approved.status_code == 200, approved.json
+    assert approved.json["subscription"]["state"] == "trial"
+    assert approved.json["subscription"]["currency"] == currency
 
 
 def test_public_bad_token(app):

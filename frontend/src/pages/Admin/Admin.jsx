@@ -15,6 +15,7 @@ import { formatDateDDMMYYYY } from '../../utils/dateFormat';
 import { isPlatformSuperAdmin } from '../../utils/planFeatures';
 import './AdminDashboard.css';
 import { getAccessToken, hasSignedInHint } from "../../utils/authSession";
+import { acceptsWorkspaceChanges, subscriptionStatus } from './subscriptionCatalog';
 
 const ADMIN_DASHBOARD_API = '/api/admin/dashboard';
 const CUSTOMERS_API = '/api/admin/customers';
@@ -22,8 +23,8 @@ const CUSTOMERS_API = '/api/admin/customers';
 function statusTone(status) {
   const key = String(status || '').toLowerCase();
   if (key === 'active') return 'ok';
-  if (key === 'suspended' || key === 'cancelled') return 'bad';
-  if (key === 'provisioning') return 'info';
+  if (['suspended', 'cancelled', 'trial_expired', 'setup_overdue'].includes(key)) return 'bad';
+  if (key === 'provisioning' || key === 'trial') return 'info';
   return 'mute';
 }
 
@@ -81,9 +82,9 @@ function CompanyDashboard({ user }) {
       </header>
       {workspaces.length ? (
         <div className="admin-dash__workspace-grid">
-          {workspaces.map(({ id, to, label, icon: Icon, description }) => (
+          {workspaces.map(({ id, to, label, icon, description }) => (
             <Link key={id} to={to} className="admin-dash__shortcut admin-dash__workspace-card" onClick={markAdminDepartmentVisit}>
-              <span className="admin-dash__shortcut-icon" aria-hidden><Icon size={23} /></span>
+              <span className="admin-dash__shortcut-icon" aria-hidden>{React.createElement(icon, { size: 23 })}</span>
               <span className="admin-dash__shortcut-text">
                 <strong>{label}</strong>
                 <span>{description}</span>
@@ -196,7 +197,7 @@ const PlatformDashboard = () => {
   }, [customers]);
 
   const companyTotal = customers.length;
-  const activeCompanies = customerCounts?.active ?? customers.filter((row) => row.status === 'active').length;
+  const activeCompanies = customers.filter(acceptsWorkspaceChanges).length;
   const suspendedCompanies = customerCounts?.suspended ?? customers.filter((row) => row.status === 'suspended').length;
   const provisioningCompanies = customerCounts?.provisioning ?? customers.filter((row) => row.status === 'provisioning').length;
 
@@ -230,7 +231,7 @@ const PlatformDashboard = () => {
               loading={loading}
               label="Active companies"
               value={activeCompanies.toLocaleString()}
-              hint="Open for sign-in"
+              hint="Open for work"
               icon={<Activity size={20} />}
               tone="ok"
             />
@@ -287,8 +288,8 @@ const PlatformDashboard = () => {
                         </td>
                         <td>{formatDateDDMMYYYY(row.created_at)}</td>
                         <td>
-                          <span className={`admin-dash__status admin-dash__status--${statusTone(row.status)}`}>
-                            {row.status_label || row.status || '—'}
+                          <span className={`admin-dash__status admin-dash__status--${statusTone(subscriptionStatus(row)[0])}`}>
+                            {subscriptionStatus(row)[1] || '—'}
                           </span>
                         </td>
                         <td>

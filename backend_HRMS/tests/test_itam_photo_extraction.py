@@ -37,7 +37,7 @@ def _photo_columns(app):
 
 
 def _strip_photos(units):
-    return [{k: v for k, v in u.items() if k not in ("photos", "assignmentPhotos")} for u in units]
+    return [{k: v for k, v in u.items() if k not in ("photos", "assignmentPhotos", "displayPhotos")} for u in units]
 
 
 def test_extract_moves_every_photo_and_keeps_the_api_shape(app, tmp_path):

@@ -107,6 +107,8 @@ def test_history_pages_five_then_ten_inside_the_selected_month(case):
     assert client.get("/changes/mine/history", headers=headers(2), query_string={"limit": "3"}).status_code == 400
     assert client.get("/changes/company", headers=headers(2)).status_code == 403
 
+    db.session.get(Admin, 1).emp_type = "Admin"
+    db.session.commit()
     token = create_access_token(identity="1", additional_claims={"tenant_id": 1, "emp_type": "Admin"})
     hr = {"Authorization": f"Bearer {token}"}
     current = {"month": today.month, "year": today.year, "status": "approved", "limit": "5"}

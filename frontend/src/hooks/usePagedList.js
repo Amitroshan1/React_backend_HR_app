@@ -33,8 +33,12 @@ export function usePagedList({
   matchesSearch = null,
   searchDelayMs = 300,
   append = false,
+  controlledSearch,
+  controlledPage,
+  onPageChange,
 }) {
-  const [searchInput, setSearchInput] = useState("");
+  const [localSearch, setSearchInput] = useState("");
+  const searchInput = controlledSearch ?? localSearch;
   const search = useDebounced(searchInput.trim(), searchDelayMs);
   const [reloadToken, setReloadToken] = useState(0);
   const filterKey = JSON.stringify(filters);
@@ -43,10 +47,14 @@ export function usePagedList({
   // The page belongs to one filter + search combination; changing either starts at page 1.
   const pageScope = `${filterKey}|${search}`;
   const [pageState, setPageState] = useState({ scope: pageScope, page: 1 });
-  const page = pageState.scope === pageScope ? pageState.page : 1;
+  const page = controlledPage ?? (pageState.scope === pageScope ? pageState.page : 1);
   const setPage = useCallback(
-    (next) => setPageState({ scope: pageScope, page: Math.max(1, Number(next) || 1) }),
-    [pageScope],
+    (next) => {
+      const value = Math.max(1, Number(next) || 1);
+      if (onPageChange) onPageChange(value);
+      else setPageState({ scope: pageScope, page: value });
+    },
+    [pageScope, onPageChange],
   );
 
   // { key, fullKey, mode: "server" | "full", rows, pagination, error }
@@ -81,8 +89,8 @@ export function usePagedList({
         const meta = selectMetaRef.current ? selectMetaRef.current(body) : null;
         const pg = enabled ? body?.pagination : null;
         if (pg) {
-          if (rows.length === 0 && pg.total > 0 && page > pg.pages) {
-            setPage(pg.pages);
+          if (rows.length === 0 && page > Math.max(1, pg.pages)) {
+            setPage(Math.max(1, pg.pages));
             return;
           }
           setResult(previous => ({

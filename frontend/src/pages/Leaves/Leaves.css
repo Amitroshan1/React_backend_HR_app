@@ -393,7 +393,31 @@
 }
 
 .leave-actions-col {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
   white-space: normal;
+}
+
+.leave-actions-col .request-details-link {
+  display: inline-flex;
+  align-items: center;
+  margin: 0;
+  padding: 6px 12px;
+  border: 1px solid #a8d3ce;
+  border-radius: 6px;
+  background: #fff;
+  color: #096863;
+  font-size: 0.8rem;
+  font-weight: 650;
+  white-space: nowrap;
+  text-decoration: none;
+  cursor: pointer;
+}
+
+.leave-actions-col .request-details-link:hover {
+  text-decoration: underline;
 }
 
 .leave-cancel-btn {

@@ -3,15 +3,14 @@ import { useNavigate } from "react-router-dom";
 import { toast } from "react-toastify";
 import { useUser } from "../components/layout/UserContext";
 import { postLoginHomePath, setPlanContext, userFromAccessToken } from "../utils/planFeatures";
-import { clearLoginNotificationsFlag } from "../hooks/useFloatingNotifications";
 import { persistSessionTimeoutMinutes, SESSION_ENDED_KEY, TENANT_SUSPENDED_CODE } from "../utils/sessionTimeout";
-import { hasSignedInHint, markSignedIn, setAccessToken } from "../utils/authSession";
+import { getAccessToken, hasSignedInHint, markSignedIn, setAccessToken } from "../utils/authSession";
 
 import "./style/HeroSection.css";
 
 export const HeroSection = () => {
   const navigate = useNavigate();
-  const { refreshUserData, setSignedInUser } = useUser();
+  const { refreshUserData, setSignedInUser, userData, loadingUser } = useUser();
 
   const [identifier, setIdentifier] = useState("");
   const [otp, setOtp] = useState("");
@@ -31,6 +30,17 @@ export const HeroSection = () => {
     }, 3000);
     return () => clearInterval(interval);
   }, []);
+
+  useEffect(() => {
+    if (!hasSignedInHint() || loadingUser) return;
+    const fromTok = userFromAccessToken(getAccessToken());
+    const landingUser = {
+      ...(userData.user || {}),
+      emp_type: userData.user?.emp_type || fromTok.emp_type,
+      tenant_id: userData.user?.tenant_id || fromTok.tenant_id,
+    };
+    navigate(postLoginHomePath(landingUser), { replace: true });
+  }, [loadingUser, navigate, userData.user]);
 
   useEffect(() => {
     const wasExpired = localStorage.getItem(SESSION_ENDED_KEY);
@@ -132,7 +142,6 @@ export const HeroSection = () => {
       setError("Login succeeded but the session was not established. Try again.");
       return;
     }
-    clearLoginNotificationsFlag();
     localStorage.removeItem(SESSION_ENDED_KEY);
     if (data.token) setAccessToken(data.token);
     markSignedIn();
@@ -205,7 +214,11 @@ export const HeroSection = () => {
   };
 
   if (typeof window !== "undefined" && hasSignedInHint()) {
-    return null;
+    return (
+      <p className="landing-workspace-status" role="status">
+        Opening your workspace…
+      </p>
+    );
   }
 
   return (

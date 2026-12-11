@@ -136,7 +136,9 @@ def present_itam_media(value, tenant_id: Optional[int] = None):
     from ..secure_file_service import secure_public_url_for_upload
 
     tid = int(tenant_id if tenant_id is not None else get_current_tenant_id())
-    single = isinstance(value, str)
+    if isinstance(value, (bool, int, float)):
+        return []
+    single = isinstance(value, (str, dict))
     items = [value] if single else list(value or [])
     shown = []
     for item in items:

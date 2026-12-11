@@ -1,4 +1,5 @@
-import { useMemo, useState } from "react";
+import { useMemo } from "react";
+import { positiveInt, useInventoryQuery } from "../inventoryNavigation";
 
 function currentYear() {
   return new Date().getFullYear();
@@ -93,7 +94,9 @@ export default function ParcelMonthlyHistory({
   onOpenMonthLog,
   onOpenMonthRecords,
 }) {
-  const [year, setYear] = useState(currentYear);
+  const [params, update] = useInventoryQuery();
+  const selectedYear = positiveInt(params.get("year"), currentYear());
+  const year = selectedYear >= 1900 && selectedYear <= 9999 ? selectedYear : currentYear();
   const thisMonth = currentMonthValue();
 
   const { months, totals } = useMemo(
@@ -136,7 +139,7 @@ export default function ParcelMonthlyHistory({
         <div className="pcl-hist-actions">
           <label className="pcl-hist-year">
             <span>Year</span>
-            <select value={year} onChange={(e) => setYear(Number(e.target.value))}>
+            <select value={year} onChange={(e) => update({ year: e.target.value })}>
               {yearOptions.map((y) => (
                 <option key={y} value={y}>{y}</option>
               ))}

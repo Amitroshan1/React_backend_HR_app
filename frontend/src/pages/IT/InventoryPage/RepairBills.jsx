@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { useInventoryQuery } from "./inventoryNavigation";
 import { toast } from "react-toastify";
 import {
   createRepairBillAPI,
@@ -59,11 +60,13 @@ const readAsDataURL = (file) =>
   });
 
 export default function RepairBills() {
-  const [tab, setTab] = useState("add");
+  const [params, update] = useInventoryQuery();
+  const tab = params.get("tab") === "history" ? "history" : "add";
   const [form, setForm] = useState(emptyForm);
   const [saving, setSaving] = useState(false);
-  const [month, setMonth] = useState(currentMonth);
-  const [search, setSearch] = useState("");
+  const monthParam = params.get("month");
+  const month = monthParam === "all" ? "" : (/^\d{4}-\d{2}$/.test(monthParam || "") ? monthParam : currentMonth());
+  const search = params.get("q") || "";
   const [debouncedSearch, setDebouncedSearch] = useState("");
   const [rows, setRows] = useState([]);
   const [kpis, setKpis] = useState({ total_bills: 0, total_amount: 0, paid_amount: 0, unpaid_count: 0 });
@@ -205,10 +208,10 @@ export default function RepairBills() {
           <p>Record repair work, bills, and attachments. Every field is optional.</p>
         </div>
         <div className="rb-tabs">
-          <button type="button" className={tab === "add" ? "is-on" : ""} onClick={() => setTab("add")}>
+          <button type="button" className={tab === "add" ? "is-on" : ""} onClick={() => update({ tab: null })}>
             Add bill
           </button>
-          <button type="button" className={tab === "history" ? "is-on" : ""} onClick={() => setTab("history")}>
+          <button type="button" className={tab === "history" ? "is-on" : ""} onClick={() => update({ tab: "history" })}>
             History
           </button>
         </div>
@@ -327,10 +330,10 @@ export default function RepairBills() {
               type="search"
               placeholder="Search engineer, laptop, issue…"
               value={search}
-              onChange={(e) => setSearch(e.target.value)}
+              onChange={(e) => update({ q: e.target.value })}
             />
-            <input type="month" value={month} onChange={(e) => setMonth(e.target.value)} />
-            <button type="button" className="rb-ghost" onClick={() => { setMonth(""); setSearch(""); }}>
+            <input type="month" value={month} onChange={(e) => update({ month: e.target.value || "all" })} />
+            <button type="button" className="rb-ghost" onClick={() => update({ month: "all", q: null })}>
               All months
             </button>
             <button type="button" className="rb-primary" onClick={onExcel}>

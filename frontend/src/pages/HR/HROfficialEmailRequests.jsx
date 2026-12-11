@@ -1,6 +1,7 @@
 import { useCallback, useState } from 'react';
 import { ArrowLeft, MailPlus, RefreshCw, Send, UserPlus } from 'lucide-react';
 import { useRefreshOnNavigate } from '../../hooks/useRefreshOnNavigate';
+import { useNotificationRequest } from '../Notifications/useNotificationRequest';
 import { formatDateDDMMYYYY } from '../../utils/dateFormat';
 import './offboarding-ui.css';
 import './HROfficialEmailRequests.css';
@@ -26,6 +27,7 @@ const EMPTY_FORM = {
 };
 
 export default function HROfficialEmailRequests({ onBack, onSignupWithEmail }) {
+  const { requestId, clearRequest } = useNotificationRequest();
   const [form, setForm] = useState(EMPTY_FORM);
   const [requests, setRequests] = useState([]);
   const [summary, setSummary] = useState({});
@@ -35,7 +37,7 @@ export default function HROfficialEmailRequests({ onBack, onSignupWithEmail }) {
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
 
-  const load = useCallback(async (status = filter) => {
+  const load = useCallback(async (status = requestId ? 'all' : filter) => {
     setLoading(true);
     setError('');
     try {
@@ -53,9 +55,10 @@ export default function HROfficialEmailRequests({ onBack, onSignupWithEmail }) {
     } finally {
       setLoading(false);
     }
-  }, [filter]);
+  }, [filter, requestId]);
 
-  useRefreshOnNavigate(() => { load(filter); });
+  useRefreshOnNavigate(() => { load(); });
+  const visibleRequests = requestId ? requests.filter((row) => row.id === requestId) : requests;
 
   const setField = (e) => setForm((p) => ({ ...p, [e.target.name]: e.target.value }));
 
@@ -75,7 +78,7 @@ export default function HROfficialEmailRequests({ onBack, onSignupWithEmail }) {
       if (!res.ok || !data.success) throw new Error(data.message || 'Could not send request to IT');
       setNotice(data.message || 'Request sent to IT department.');
       setForm(EMPTY_FORM);
-      await load(filter);
+      await load();
     } catch (err) {
       setError(err.message || 'Could not send request to IT');
     } finally {
@@ -94,7 +97,7 @@ export default function HROfficialEmailRequests({ onBack, onSignupWithEmail }) {
           <p>Send candidate details to IT. When IT generates the email, use Sign Up next to it to start Recruitment.</p>
         </div>
         <div className="obx-actions">
-          <button type="button" className="obx-btn" onClick={() => load(filter)} disabled={loading}>
+          <button type="button" className="obx-btn" onClick={() => load()} disabled={loading}>
             <RefreshCw size={16} /> Refresh
           </button>
         </div>
@@ -148,7 +151,7 @@ export default function HROfficialEmailRequests({ onBack, onSignupWithEmail }) {
       </form>
 
       <div className="obx-sep-filters" role="tablist" aria-label="Generate email ID request filters" style={{ marginTop: 18 }}>
-        {[
+        {requestId ? <button type="button" onClick={() => { setFilter('all'); clearRequest(); }}>Show all requests</button> : [
           ['all', 'All', summary.all],
           ['pending', 'Pending IT', summary.pending],
           ['generated', 'Generated', summary.generated],
@@ -180,9 +183,9 @@ export default function HROfficialEmailRequests({ onBack, onSignupWithEmail }) {
               </tr>
             </thead>
             <tbody>
-              {requests.length === 0 ? (
+              {visibleRequests.length === 0 ? (
                 <tr><td colSpan="5" className="obx-empty">No requests for this filter.</td></tr>
-              ) : requests.map((row) => (
+              ) : visibleRequests.map((row) => (
                 <tr key={row.id}>
                   <td>
                     <strong>{row.candidate_name}</strong>

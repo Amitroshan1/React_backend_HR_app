@@ -66,6 +66,10 @@ def accept_offer(raw_token: str, *, signer_name: str) -> dict:
         return _public_payload(offer, already_accepted=True)
     if offer.acceptance_expires_at and offer.acceptance_expires_at < utc_now():
         raise ValueError("This offer link has expired. Please contact HR for a new link.")
+    if offer.candidate:
+        from .subscription_service import require_public_workspace_write
+
+        require_public_workspace_write(offer.candidate.tenant_id)
     offer.accepted_at = utc_now()
     offer.accepted_by_name = name[:150]
     offer.status = "accepted"

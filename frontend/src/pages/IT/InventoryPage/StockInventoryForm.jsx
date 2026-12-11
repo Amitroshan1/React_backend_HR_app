@@ -1,7 +1,10 @@
 import { useState, useCallback, useMemo } from "react";
-import { useNavigate } from "react-router-dom";
+import { useInventoryNavigation } from "./inventoryNavigation";
 import { toast } from "react-toastify";
 import {createInventoryItemAPI, toastITApiFailure, syncITDataFromAPI} from "../Data";
+import InventoryBulkUpload from "./InventoryBulkUpload";
+import { InventoryRowInput } from "./InventoryRowInput";
+import { InventoryFormActions } from "./InventoryFormActions";
 import { inventoryAssetPath } from "./AssetDetailPage";
 import { encodeInventoryFiles, isUploadAbort, useInventoryUpload } from "./InventoryUploadLock";
 import {
@@ -42,21 +45,6 @@ function validateRow(row, { requireVendor = true, requirePurchaseDate = true } =
   return errors;
 }
 
-function CellInput({ value, onChange, placeholder, error, type = "text", className = "" }) {
-  return (
-    <td>
-      <input
-        type={type}
-        className={`ana-cell-input ${className} ${error ? "err" : ""}`}
-        value={value}
-        placeholder={placeholder}
-        onChange={onChange}
-      />
-      {error && <span className="ana-cell-err">{error}</span>}
-    </td>
-  );
-}
-
 export default function StockInventoryForm({
   inventoryCategory,
   sectionTitle = "Stock",
@@ -66,7 +54,7 @@ export default function StockInventoryForm({
   saveErrorMessage = "Failed to save stock.",
   compact = false,
 }) {
-  const navigate = useNavigate();
+  const { open, back } = useInventoryNavigation();
   const { runUpload, busy } = useInventoryUpload();
   const validateOpts = useMemo(() => ({ requireVendor: true, requirePurchaseDate: true }), []);
   const [rows, setRows] = useState([blankRow()]);
@@ -197,7 +185,7 @@ export default function StockInventoryForm({
       await syncITDataFromAPI();
       if (createdIds.length === 1) {
         toast.success("Asset added. You can edit details here.");
-        navigate(inventoryAssetPath(createdIds[0], inventoryCategory, { edit: 1 }));
+        open(inventoryAssetPath(createdIds[0], inventoryCategory, { edit: 1 }));
         return;
       }
       const msg = `${validated.length} line${validated.length !== 1 ? "s" : ""} saved (qty ${totalQty}).`;
@@ -210,7 +198,7 @@ export default function StockInventoryForm({
     } finally {
       setSaving(false);
     }
-  }, [rows, inventoryCategory, stockCategory, saveErrorMessage, validateOpts, navigate, busy]);
+  }, [rows, inventoryCategory, stockCategory, saveErrorMessage, validateOpts, open, busy]);
 
   const previewRow = preview ? rows.find((r) => r.id === preview.rowId) : null;
   const previewItems = previewRow
@@ -219,45 +207,33 @@ export default function StockInventoryForm({
 
   const formBody = (
     <>
-      <section className="ana-section ana-section-table">
+      <InventoryBulkUpload inventoryCategory={inventoryCategory} category={stockCategory} />
+      <section className="ana-section">
         <div className="ana-section-head">
           <span className="ana-section-num">02</span>
           <h2>{tableTitle}</h2>
           <span className="ana-row-count">{rows.length} row{rows.length !== 1 ? "s" : ""}</span>
         </div>
 
-        <div className="ana-table-wrap">
-          <table className="ana-table">
-            <thead>
-              <tr>
-                <th className="ana-th-idx">#</th>
-                <th>Item name <span className="req">*</span></th>
-                <th>Supplier / vendor <span className="req">*</span></th>
-                <th>Qty <span className="req">*</span></th>
-                <th>Purchase date <span className="req">*</span></th>
-                <th>Location</th>
-                <th>Photos</th>
-                <th>Receipt</th>
-                <th className="ana-th-action" />
-              </tr>
-            </thead>
+        <div className="ana-table-wrap ana-table-wrap--responsive">
+          <table className="ana-table" aria-label="Stock rows">
             <tbody>
               {rows.map((row, idx) => (
                 <tr key={row.id} className={Object.keys(row._errors).length ? "row-invalid" : ""}>
-                  <td className="ana-td-idx">{idx + 1}</td>
-                  <CellInput
+                  <td className="ana-td-idx" data-row-kind="Stock item" data-label={idx + 1}>{idx + 1}</td>
+                  <InventoryRowInput label="Item name" required
                     value={row.itemName}
                     error={row._errors.itemName}
                     placeholder="e.g. CAT6 cable box"
                     onChange={(e) => updateRow(row.id, "itemName", e.target.value)}
                   />
-                  <CellInput
+                  <InventoryRowInput label="Supplier / vendor" required
                     value={row.vendor}
                     error={row._errors.vendor}
                     placeholder="Supplier name"
                     onChange={(e) => updateRow(row.id, "vendor", e.target.value)}
                   />
-                  <CellInput
+                  <InventoryRowInput label="Quantity" required
                     value={row.quantity}
                     error={row._errors.quantity}
                     type="number"
@@ -265,13 +241,13 @@ export default function StockInventoryForm({
                     className="ana-qty-input"
                     onChange={(e) => updateRow(row.id, "quantity", e.target.value)}
                   />
-                  <CellInput
+                  <InventoryRowInput label="Purchase date" required
                     value={row.purchaseDate}
                     error={row._errors.purchaseDate}
                     type="date"
                     onChange={(e) => updateRow(row.id, "purchaseDate", e.target.value)}
                   />
-                  <CellInput
+                  <InventoryRowInput label="Location"
                     value={row.location}
                     placeholder="Site / room"
                     onChange={(e) => updateRow(row.id, "location", e.target.value)}
@@ -300,6 +276,7 @@ export default function StockInventoryForm({
                       className="ana-btn-rm-row"
                       onClick={() => removeRow(row.id)}
                       disabled={rows.length === 1}
+                      aria-label={`Remove stock row ${idx + 1}`}
                     >
                       ✕
                     </button>
@@ -313,28 +290,15 @@ export default function StockInventoryForm({
         <button type="button" className="ana-btn-add-row" onClick={addRow}>
           + Add Row
         </button>
+        <InventoryFormActions
+          onCancel={() => back(`${BASE}?cat=${encodeURIComponent(inventoryCategory)}`)}
+          onSave={handleSubmit}
+          saving={saving}
+          disabled={busy}
+          invalid={!allValid && submitted}
+          notice={successMsg}
+        />
       </section>
-
-      <div className="ana-footer">
-        <div className="ana-footer-info">
-          {!allValid && submitted && (
-            <span className="ana-footer-warn">Fix validation errors above before submitting</span>
-          )}
-          {successMsg && <span className="ana-footer-success">{successMsg}</span>}
-        </div>
-        <div className="ana-footer-actions">
-          <button
-            type="button"
-            className="ana-btn-cancel"
-            onClick={() => navigate(`${BASE}?cat=${encodeURIComponent(inventoryCategory)}`)}
-          >
-            Cancel
-          </button>
-          <button type="button" className="ana-btn-submit" onClick={handleSubmit} disabled={saving || busy}>
-            {saving ? "Saving…" : "Save to Inventory"}
-          </button>
-        </div>
-      </div>
     </>
   );
 

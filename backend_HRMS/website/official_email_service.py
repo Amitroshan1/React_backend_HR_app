@@ -37,20 +37,10 @@ def serialize_official_email_request(row: OfficialEmailRequest) -> dict:
     }
 
 
-def _notify(recipient_admin_id, title, body, entity_id):
-    try:
-        from .models.notification import Notification
+def _notify(recipient_admin_id, title, body, entity_id, *, event, reminder=None):
+    from .notification_service import record_notification
 
-        db.session.add(Notification(
-            recipient_admin_id=recipient_admin_id,
-            notif_type="official_email_request",
-            title=title,
-            body=body,
-            entity_type="official_email_request",
-            entity_id=entity_id,
-        ))
-    except Exception:
-        current_app.logger.warning("official email notification failed", exc_info=True)
+    record_notification(recipient_admin_id, "official_email_request", title, body, entity_id, event=event, reminder=reminder)
 
 
 def _it_recipients(hr_admin: Admin):
@@ -105,7 +95,7 @@ def create_official_email_request(hr_admin: Admin, data: dict) -> tuple[Optional
                     it_admin.id,
                     "New generate email ID request",
                     f"HR requested an email ID for {candidate_name}.",
-                    row.id,
+                    row.id, event="requested", reminder="pending",
                 )
         db.session.commit()
     except Exception as exc:
@@ -157,7 +147,7 @@ def respond_official_email_request(
 
     row = OfficialEmailRequest.query.filter_by(
         id=int(request_id), tenant_id=tenant_id_for_admin(it_admin)
-    ).first()
+    ).with_for_update().first()
     if not row:
         return None, "Request not found.", 404
     if (row.status or "").lower() == "generated":
@@ -174,14 +164,17 @@ def respond_official_email_request(
     row.responded_by_name = (getattr(it_admin, "first_name", None) or it_admin.email or "IT")
     row.responded_by_email = it_admin.email
     row.responded_at = utc_now()
-    if row.requested_by_admin_id:
-        _notify(
-            row.requested_by_admin_id,
-            "Email ID generated",
-            f"IT generated {email_clean} for {row.candidate_name}.",
-            row.id,
-        )
     try:
+        from .notification_service import resolve_reminders
+
+        resolve_reminders("official_email_request", row.id, ("pending",), legacy_titles=("New generate email ID request",))
+        if row.requested_by_admin_id:
+            _notify(
+                row.requested_by_admin_id,
+                "Email ID generated",
+                f"IT generated {email_clean} for {row.candidate_name}.",
+                row.id, event="generated",
+            )
         db.session.commit()
     except Exception as exc:
         db.session.rollback()

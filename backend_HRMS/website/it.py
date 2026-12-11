@@ -22,6 +22,7 @@ from .query_utils import (
     sort_order,
 )
 from .tenant_context import (
+    DEFAULT_TENANT_ID,
     current_admin,
     get_admin_in_tenant,
     get_current_tenant_id,
@@ -606,6 +607,15 @@ def _existing_fk_id(model, value):
     return pk if found is not None else None
 
 
+def _stock_quantity(value, *, minimum=1):
+    if isinstance(value, bool):
+        return None
+    quantity = _coerce_optional_int(value)
+    if quantity is None or not minimum <= quantity <= 2_147_483_647:
+        return None
+    return quantity
+
+
 def _inventory_id_from_export_slot(value):
     """Parse inv-slot-{inventoryId}-{index} from Ready for Export UI."""
     s = str(value or "").strip()
@@ -925,101 +935,61 @@ def _present_one_photo(value):
     return inline
 
 
-def _export_stock_by_name(export_row):
-    """Inventory rows recorded when this shipment was exported, keyed by asset name."""
-    code = (getattr(export_row, "export_code", None) or "").strip()
-    mapping = {}
-    if not code:
-        return mapping
-    needle = f"Parcel export {code}"
-    rows = (
-        it_query(ITAssetTransition)
-        .filter(ITAssetTransition.action_code == "EXPORT")
-        .filter(ITAssetTransition.inventory_item_id.isnot(None))
-        .filter(ITAssetTransition.remark.like(f"{needle}%"))
-        .all()
-    )
-    for row in rows:
-        item = it_get(ITInventoryItem, row.inventory_item_id)
-        if item is None:
+def _legacy_parcel_stock(export):
+    """Resolve an unlinked, single-stock shipment from its recorded export transition."""
+    if any(line.asset_unit_id or line.inventory_item_id for line in export.items):
+        return None
+    prefix = f"Parcel export {export.export_code} to "
+    transitions = it_query(ITAssetTransition).filter(
+        ITAssetTransition.action_code == "EXPORT",
+        ITAssetTransition.remark.startswith(prefix, autoescape=True),
+    ).all()
+    labels = {line.asset_name.strip().casefold() for line in export.items}
+    ids = set()
+    for entry in transitions:
+        related = entry.related_json
+        if not isinstance(related, dict) or related.get("parcel_export_id") != export.id:
             continue
-        related = row.related_json if isinstance(row.related_json, dict) else {}
-        name = str(related.get("asset_name") or item.name or "").strip().lower()
-        if name:
-            mapping.setdefault(name, item)
-    return mapping
+        if entry.asset_unit_id or not entry.inventory_item_id:
+            return None
+        if labels == {str(related.get("asset_name") or "").strip().casefold()}:
+            ids.add(entry.inventory_item_id)
+    return it_get(ITInventoryItem, ids.pop()) if len(ids) == 1 else None
 
 
-def _single_named_inventory(asset_name):
-    name = (asset_name or "").strip()
-    if not name:
-        return None
-    rows = (
-        it_query(ITInventoryItem)
-        .filter(db.func.lower(ITInventoryItem.name) == name.lower())
-        .all()
-    )
-    if len(rows) == 1:
-        return rows[0]
-    with_photo = [row for row in rows if row.photos_json]
-    if len(with_photo) == 1:
-        return with_photo[0]
-    return None
+def _legacy_unit_parents(units):
+    item_ids = {unit.inventory_item_id for unit in units}
+    if not item_ids:
+        return {}
+    counts = db.session.query(ITAssetUnit.inventory_item_id).filter(
+        ITAssetUnit.inventory_item_id.in_(item_ids),
+    ).group_by(ITAssetUnit.inventory_item_id).having(func.count(ITAssetUnit.id) == 1)
+    parents = it_query(ITInventoryItem).filter(ITInventoryItem.id.in_(counts.statement)).all()
+    return {parent.id: parent for parent in parents if parent.photos_json}
 
 
-def _stock_for_export_line(export_row, item, unit):
-    """Inventory card that owns the photo for a qty export line with no unit."""
-    if unit is not None and getattr(unit, "inventory_item", None) is not None:
-        return unit.inventory_item
-    inv_id = getattr(item, "inventory_item_id", None)
-    if inv_id:
-        found = it_get(ITInventoryItem, inv_id)
-        if found is not None:
-            return found
-    from flask import g
-
-    cache = getattr(g, "_parcel_export_stock", None)
-    if cache is None:
-        cache = {}
-        g._parcel_export_stock = cache
-    export_id = getattr(export_row, "id", None)
-    if export_id not in cache:
-        cache[export_id] = _export_stock_by_name(export_row)
-    mapping = cache[export_id]
-    key = (getattr(item, "asset_name", None) or "").strip().lower()
-    if key and mapping.get(key) is not None:
-        return mapping[key]
-    unique = {row.id: row for row in mapping.values()}
-    if len(unique) == 1:
-        return next(iter(unique.values()))
-    return _single_named_inventory(getattr(item, "asset_name", None))
-
-
-def _attach_stock_photo(item, stock):
-    """Show the inventory photo on this exported line and keep the link for the next sync."""
-    if stock is None:
-        return None
-    source = _media_for_response(stock, "photos_json", "inventory")
-    photo = _present_one_photo(source)
-    try:
-        dirty = False
-        if not item.individual_photo_json and source:
-            copied = persist_itam_media(source, "parcels")
-            if copied:
-                item.individual_photo_json = copied
-                dirty = True
-        if not getattr(item, "inventory_item_id", None):
-            item.inventory_item_id = stock.id
-            dirty = True
-        if dirty:
-            db.session.commit()
-    except Exception:
-        db.session.rollback()
-        current_app.logger.exception(
-            "Could not attach stock photo to export item %s",
-            getattr(item, "id", None),
-        )
-    return photo
+def _add_unit_photo_fallbacks(rows, payload):
+    missing = [unit for unit, data in zip(rows, payload) if not data["photos"]]
+    parents = _legacy_unit_parents(missing)
+    unit_ids = [unit.id for unit in missing if (unit.status or "").lower() == "exported"]
+    by_unit = {}
+    if unit_ids:
+        lines = it_query(ITParcelExportItem).join(ITParcelExport).filter(
+            ITParcelExportItem.asset_unit_id.in_(unit_ids),
+        ).order_by(ITParcelExport.exported_at.desc(), ITParcelExportItem.id.desc())
+        for line in lines:
+            if line.asset_unit_id not in by_unit:
+                photo = _present_one_photo(line.individual_photo_json)
+                if photo:
+                    by_unit[line.asset_unit_id] = photo
+    for unit, data in zip(rows, payload):
+        if not data["photos"]:
+            parent = parents.get(unit.inventory_item_id)
+            fallback = _shown_media(parent.photos_json) if parent else []
+            if not fallback and unit.id in by_unit:
+                fallback = [by_unit[unit.id]]
+            if fallback:
+                data["displayPhotos"] = fallback
 
 
 def _serialize_parcel_import(i):
@@ -1048,11 +1018,13 @@ def _parcel_nz(*values):
     return ""
 
 
-def _serialize_parcel_export_item(it, export_row=None):
+def _serialize_parcel_export_item(it, legacy_stock, unit_parents):
     unit = it.asset_unit
     inv = unit.inventory_item if unit else None
-    if inv is None and export_row is not None:
-        inv = _stock_for_export_line(export_row, it, unit)
+    if inv is not None and int(inv.tenant_id or DEFAULT_TENANT_ID) != get_current_tenant_id():
+        unit = inv = None
+    if inv is None and not it.asset_unit_id:
+        inv = it_get(ITInventoryItem, it.inventory_item_id) if it.inventory_item_id else legacy_stock
     hw_type = _parcel_nz(getattr(unit, "hw_type", None), getattr(inv, "hw_type", None))
     serial = _parcel_nz(it.serial_number, getattr(unit, "serial_number", None), getattr(unit, "asset_tag", None))
     brand = _parcel_nz(it.brand, getattr(unit, "brand", None))
@@ -1065,17 +1037,19 @@ def _serialize_parcel_export_item(it, export_row=None):
     laptop_code = ""
     if hw_type.lower() == "laptop":
         laptop_code = _parcel_nz(model, unit_code)
-    photo = _present_one_photo(_media_for_response(it, "individual_photo_json", "parcels"))
-    if not photo and unit is not None:
-        photo = _present_one_photo(_media_for_response(unit, "photos_json", "units"))
-    if not photo and inv is not None:
-        photo = _attach_stock_photo(it, inv)
+    shipment_photo = _present_one_photo(_media_for_response(it, "individual_photo_json", "parcels"))
+    asset_photo = None
+    if unit is not None:
+        asset_photo = _present_one_photo(unit.photos_json)
+    if not asset_photo and inv is not None and (unit is None or inv.id in unit_parents):
+        asset_photo = _present_one_photo(inv.photos_json)
     purchase = None
     if inv and inv.purchase_date:
         purchase = inv.purchase_date.isoformat()
     return {
         "id": it.id,
-        "assetUnitId": it.asset_unit_id,
+        "assetUnitId": unit.id if unit else None,
+        "inventoryItemId": inv.id if inv else None,
         "assetName": name,
         "serialNo": serial,
         "brand": brand,
@@ -1090,12 +1064,16 @@ def _serialize_parcel_export_item(it, export_row=None):
         "laptopCode": laptop_code,
         "projectCode": _parcel_nz(getattr(unit, "project_code", None)),
         "purchaseDate": purchase,
-        "individualPhoto": photo,
+        "assetPhoto": asset_photo,
+        "shipmentPhoto": shipment_photo,
+        "individualPhoto": asset_photo or shipment_photo,
     }
 
 
 def _serialize_parcel_export(e):
     items = list(e.items or [])
+    legacy_stock = _legacy_parcel_stock(e) if items else None
+    unit_parents = _legacy_unit_parents([line.asset_unit for line in items if line.asset_unit and not line.asset_unit.photos_json])
     return {
         "id": e.id,
         "exportCode": e.export_code,
@@ -1107,7 +1085,7 @@ def _serialize_parcel_export(e):
         "photos": _present_photos(_media_for_response(e, "parcel_photos_json", "parcels")),
         "inventoryCategory": (e.inventory_category or "").strip() or None,
         "count": len(items),
-        "assets": [_serialize_parcel_export_item(it, e) for it in items],
+        "assets": [_serialize_parcel_export_item(it, legacy_stock, unit_parents) for it in items],
     }
 
 
@@ -1737,7 +1715,9 @@ def create_inventory_item():
     if inv_lower == "transport assets" and category.strip().lower() != "vehicle":
         category = "Vehicle"
 
-    initial_quantity = int(data.get("initial_quantity") or 0)
+    initial_quantity = _stock_quantity(data.get("initial_quantity", 0), minimum=0)
+    if initial_quantity is None:
+        return _err("initial_quantity must be a non-negative whole number")
     is_qty_managed = _is_qty_managed_inventory(category, inventory_category)
     if is_qty_managed and initial_quantity < 1:
         return _err("initial_quantity must be >= 1 for quantity-based stock items")
@@ -1817,8 +1797,19 @@ def get_inventory_item(item_id):
         .order_by(ITAssetUnit.id.desc())
         .all()
     )
+    payload = _serialize_inventory_item(item)
+    if not units and not payload["photos"]:
+        shipments = it_query(ITParcelExportItem).join(ITParcelExport).filter(
+            ITParcelExportItem.inventory_item_id == item.id,
+            ITParcelExportItem.asset_unit_id.is_(None),
+        ).order_by(ITParcelExport.exported_at.desc(), ITParcelExportItem.id.desc())
+        for shipment in shipments:
+            photo = _present_one_photo(shipment.individual_photo_json)
+            if photo:
+                payload["displayPhotos"] = [photo]
+                break
     return _ok({
-        "item": _serialize_inventory_item(item),
+        "item": payload,
         "units": serialize_listed_units(units),
     })
 
@@ -1826,10 +1817,15 @@ def get_inventory_item(item_id):
 @it_bp.route("/inventory/items/<int:item_id>", methods=["PATCH"])
 @jwt_required()
 def update_inventory_item(item_id):
-    item = it_get(ITInventoryItem, item_id)
+    item = it_get(ITInventoryItem, item_id, for_update=True)
     if not item:
         return _err("Inventory item not found", 404)
     data = request.get_json(silent=True) or {}
+    quantity_fields = ("total_quantity", "available_quantity", "assigned_quantity", "not_working_quantity", "repair_quantity")
+    for field in quantity_fields:
+        if field in data and data[field] is not None:
+            if _stock_quantity(data[field], minimum=0) != int(getattr(item, field) or 0):
+                return _err("Use an inventory stock operation to change quantities")
     for key, attr in (
         ("name", "name"),
         ("category", "category"),
@@ -1856,18 +1852,6 @@ def update_inventory_item(item_id):
     if "purchase_date" in data:
         item.purchase_date = _parse_date(data.get("purchase_date"))
 
-    for key, attr in (
-        ("total_quantity", "total_quantity"),
-        ("available_quantity", "available_quantity"),
-        ("assigned_quantity", "assigned_quantity"),
-        ("not_working_quantity", "not_working_quantity"),
-        ("repair_quantity", "repair_quantity"),
-    ):
-        if key in data and data.get(key) is not None:
-            try:
-                setattr(item, attr, max(0, int(data.get(key) or 0)))
-            except (TypeError, ValueError):
-                return _err(f"{key} must be an integer")
     db.session.commit()
     return _ok({"item": _serialize_inventory_item(item)}, "Inventory item updated")
 
@@ -1925,7 +1909,7 @@ def _qty_activity_fields(action_code, remark, *, quantity, item_name, reason_cod
 @jwt_required()
 def inventory_quantity_status(item_id):
     """Move available quantity to Repair, Not Working, or Dead Assets for qty-managed lines."""
-    item = it_get(ITInventoryItem, item_id)
+    item = it_get(ITInventoryItem, item_id, for_update=True)
     if not item:
         return _err("Inventory item not found", 404)
     if not _is_qty_managed_inventory(item.category, item.inventory_category):
@@ -1940,12 +1924,9 @@ def inventory_quantity_status(item_id):
             "action must be repair, notWorking, removed, completeRepair, "
             "notWorkingToRepair, retireNotWorking, or retireRepair"
         )
-    try:
-        qty = int(data.get("quantity") or 1)
-    except (TypeError, ValueError):
-        return _err("quantity must be an integer")
-    if qty < 1:
-        return _err("quantity must be >= 1")
+    qty = _stock_quantity(data.get("quantity", 1))
+    if qty is None:
+        return _err("quantity must be a positive whole number")
 
     available = int(item.available_quantity or 0)
     repair_qty = int(item.repair_quantity or 0)
@@ -1961,7 +1942,8 @@ def inventory_quantity_status(item_id):
     }[action]
     if source < 1:
         return _err("No quantity left for this action.")
-    qty = min(qty, source)
+    if qty > source:
+        return _err("Requested quantity exceeds the stock available for this action", 409)
     remark = (data.get("remark") or data.get("notes") or data.get("reason") or "").strip()
     actor = _current_admin()
     deleted_by = (
@@ -2087,6 +2069,8 @@ def serialize_listed_units(rows, summary=False):
     from .itam.timeline_service import latest_by_unit_ids, timeline_enabled
 
     payload = [_serialize_asset_unit(r, summary) for r in rows]
+    if not summary and payload:
+        _add_unit_photo_fallbacks(rows, payload)
     if laptop_workspace():
         for entry in payload:
             entry.update(category="Hardware", hwType="Laptop")
@@ -2384,18 +2368,27 @@ def create_units_bulk():
     )
 
 
+def _lock_inventory_unit(unit_id):
+    unit = it_get(ITAssetUnit, unit_id)
+    if not unit or not it_get(ITInventoryItem, unit.inventory_item_id, for_update=True):
+        return None
+    return it_get(ITAssetUnit, unit_id, for_update=True)
+
+
 @it_bp.route("/units/<int:unit_id>/status", methods=["PATCH"])
 @jwt_required()
 def update_unit_status(unit_id):
     from .itam.transition_service import action_for_unit_status, extract_remark_fields
 
-    unit = it_get(ITAssetUnit, unit_id)
+    unit = _lock_inventory_unit(unit_id)
     if not unit:
         return _err("Unit not found", 404)
     data = request.get_json(silent=True) or {}
-    status = (data.get("status") or "").strip()
-    if not status:
-        return _err("status is required")
+    raw_status = data.get("status")
+    status = raw_status.strip().lower().replace("_", "-") if isinstance(raw_status, str) else ""
+    status = {"in-repair": "repair", "inrepair": "repair", "notworking": "not-working"}.get(status, status)
+    if status not in {"available", "assigned", "repair", "not-working", "exported", "dead", "deleted", "retired"}:
+        return _err("Invalid asset unit status")
 
     fields = extract_remark_fields(data)
     from_status = unit.status
@@ -2590,7 +2583,7 @@ def assign_unit():
     if not unit_id or (not assigned_to_admin_id and not assigned_to_emp_id):
         return _err("unit_id and assigned_to_admin_id/assigned_to_emp_id are required")
 
-    unit = it_get(ITAssetUnit, unit_id)
+    unit = _lock_inventory_unit(unit_id)
     target_admin = get_admin_in_tenant(assigned_to_admin_id) if assigned_to_admin_id else None
     if not target_admin and assigned_to_emp_id:
         target_admin = tenant_admin_query().filter(
@@ -2605,6 +2598,8 @@ def assign_unit():
         return _err("Unit is already assigned")
     if (unit.status or "").lower() == "daily_out":
         return _err("Unit is on loan checkout")
+    if (unit.status or "").lower() != "available":
+        return _err("Unit is not available to assign", 409)
     from .models.daily_checkout import DailyUnitHold
 
     if DailyUnitHold.query.get(unit.id):
@@ -2819,8 +2814,8 @@ def create_software_licenses():
     data = request.get_json(silent=True) or {}
     inventory_id = data.get("inventory_item_id")
     name = (data.get("name") or "").strip()
-    quantity = int(data.get("quantity") or 0)
-    if not inventory_id or not name or quantity < 1:
+    quantity = _stock_quantity(data.get("quantity"))
+    if not inventory_id or not name or quantity is None:
         return _err("inventory_item_id, name and quantity>=1 are required")
     inv = it_get(ITInventoryItem, inventory_id)
     if not inv:
@@ -3027,7 +3022,9 @@ def create_return_request():
     unit_id = data.get("asset_unit_id")
     license_id = data.get("software_license_id")
     inventory_id = data.get("inventory_item_id")
-    quantity = int(data.get("quantity") or 1)
+    quantity = _stock_quantity(data.get("quantity", 1))
+    if quantity is None:
+        return _err("quantity must be a positive whole number")
     return_destination = (data.get("return_destination") or "available").strip().lower()
     photos, err = _stored_media(data.get("photos") or [], "returns")
     if err:
@@ -3061,8 +3058,6 @@ def create_return_request():
         item = it_get(ITInventoryItem, inventory_id)
         if not item:
             return _err("Inventory item not found", 404)
-        if quantity < 1:
-            return _err("quantity must be >= 1")
         qa = ITInventoryQuantityAssignment.query.filter_by(
             inventory_item_id=item.id,
             assigned_to_admin_id=actor.id,
@@ -3263,11 +3258,21 @@ def reject_return_request(request_id):
 @jwt_required()
 def complete_return_request(request_id):
     actor = _current_admin()
-    row = it_get(ITAssetReturnRequest, request_id)
+    row = it_get(ITAssetReturnRequest, request_id, for_update=True)
     if not row:
         return _err("Return request not found", 404)
     if row.status != "approved":
         return _err("Only approved requests can be completed")
+
+    item = allocation = None
+    if row.inventory_item_id:
+        item = it_get(ITInventoryItem, row.inventory_item_id, for_update=True)
+        if not item:
+            return _err("Inventory item not found", 404)
+        qty = int(row.quantity or 0)
+        allocation = _inventory_quantity_allocation(item, row.requester_admin_id)
+        if not _can_return_inventory_quantity(item, allocation, qty):
+            return _err("Return quantity exceeds the employee's current assignment", 409)
 
     from .itam.transition_service import extract_remark_fields
 
@@ -3369,34 +3374,24 @@ def complete_return_request(request_id):
             db.session.add(assignment)
             _recalc_inventory_counts(lic.inventory_item_id)
 
-    if row.inventory_item_id and int(row.quantity or 0) > 0:
-        item = it_get(ITInventoryItem, row.inventory_item_id)
-        if item:
-            qty = int(row.quantity or 0)
-            qa = ITInventoryQuantityAssignment.query.filter_by(
-                inventory_item_id=item.id,
-                assigned_to_admin_id=row.requester_admin_id,
-            ).first()
-            if qa:
-                qa.quantity = max(0, int(qa.quantity or 0) - qty)
-                if qa.quantity == 0:
-                    db.session.delete(qa)
-            item.assigned_quantity = max(0, int(item.assigned_quantity or 0) - qty)
-            if to_removed:
-                db.session.add(
-                    ITRemovedAsset(
-                        removed_code=_next_code("RIT", ITRemovedAsset, "removed_code"),
-                        inventory_item_id=item.id,
-                        owner_admin_id=row.requester_admin_id,
-                        removed_by_admin_id=actor.id if actor else None,
-                        name=row.asset_name or item.name,
-                        category=row.category or item.category,
-                        reason=row.reason,
-                        photos_json=return_photos,
-                    )
+    if item is not None:
+        _deduct_inventory_allocation(item, allocation, qty)
+        if to_removed:
+            item.total_quantity = int(item.total_quantity or 0) - qty
+            db.session.add(
+                ITRemovedAsset(
+                    removed_code=_next_code("RIT", ITRemovedAsset, "removed_code"),
+                    inventory_item_id=item.id,
+                    owner_admin_id=row.requester_admin_id,
+                    removed_by_admin_id=actor.id if actor else None,
+                    name=row.asset_name or item.name,
+                    category=row.category or item.category,
+                    reason=row.reason,
+                    photos_json=return_photos,
                 )
-            else:
-                item.available_quantity = int(item.available_quantity or 0) + qty
+            )
+        else:
+            item.available_quantity = int(item.available_quantity or 0) + qty
 
     row.status = "completed"
     row.receipt_confirmed_by_admin_id = actor.id if actor else None
@@ -3432,45 +3427,64 @@ def renew_software_license(license_id):
     return _ok({"license": _serialize_license(lic)}, "Software license renewed")
 
 
+def _inventory_quantity_allocation(item, admin_id):
+    return ITInventoryQuantityAssignment.query.filter_by(
+        inventory_item_id=item.id, assigned_to_admin_id=admin_id,
+    ).with_for_update().first()
+
+
+def _can_return_inventory_quantity(item, allocation, quantity):
+    return (
+        allocation is not None
+        and 0 < quantity <= int(allocation.quantity or 0)
+        and quantity <= int(item.assigned_quantity or 0)
+        and quantity <= int(item.total_quantity or 0)
+    )
+
+
+def _deduct_inventory_allocation(item, allocation, quantity):
+    allocation.quantity -= quantity
+    if allocation.quantity == 0:
+        db.session.delete(allocation)
+    item.assigned_quantity -= quantity
+
+
 @it_bp.route("/assignments/inventory-quantity", methods=["POST"])
 @jwt_required()
 def assign_inventory_quantity():
     data = request.get_json(silent=True) or {}
     inventory_item_id = data.get("inventory_item_id")
-    quantity = int(data.get("quantity") or 0)
+    quantity = _stock_quantity(data.get("quantity"))
     action = (data.get("action") or "assign").strip().lower()
     assigned_to_admin_id = data.get("assigned_to_admin_id")
     assigned_to_emp_id = (data.get("assigned_to_emp_id") or "").strip()
-    target_admin = None
-    actor = _current_admin()
-
-    if not inventory_item_id or quantity < 1:
+    if not inventory_item_id or quantity is None:
         return _err("inventory_item_id and quantity>=1 are required")
     if action not in ("assign", "return"):
         return _err("action must be assign or return")
 
-    item = it_get(ITInventoryItem, inventory_item_id)
+    if not assigned_to_admin_id and not assigned_to_emp_id:
+        return _err("An employee is required for both assignments and returns")
+    target_admin = get_admin_in_tenant(assigned_to_admin_id) if assigned_to_admin_id else None
+    if not target_admin and assigned_to_emp_id:
+        target_admin = tenant_admin_query().filter(
+            db.func.lower(db.func.coalesce(Admin.emp_id, "")) == assigned_to_emp_id.lower()
+        ).first()
+    if not target_admin:
+        return _err("Target admin not found", 404)
+    actor = _current_admin()
+    item = it_get(ITInventoryItem, inventory_item_id, for_update=True)
     if not item:
         return _err("Inventory item not found", 404)
 
+    if not _is_qty_managed_inventory(item.category, item.inventory_category):
+        return _err("Use the individual asset assignment for this inventory item")
+    row = _inventory_quantity_allocation(item, target_admin.id)
     if action == "assign":
-        if not assigned_to_admin_id and not assigned_to_emp_id:
-            return _err("assigned_to_admin_id/assigned_to_emp_id is required for assign", 400)
-        target_admin = get_admin_in_tenant(assigned_to_admin_id) if assigned_to_admin_id else None
-        if not target_admin and assigned_to_emp_id:
-            target_admin = tenant_admin_query().filter(
-                db.func.lower(db.func.coalesce(Admin.emp_id, "")) == assigned_to_emp_id.lower()
-            ).first()
-        if not target_admin:
-            return _err("Target admin not found", 404)
         if int(item.available_quantity or 0) < quantity:
             return _err("Not enough available quantity", 400)
         item.available_quantity = int(item.available_quantity or 0) - quantity
         item.assigned_quantity = int(item.assigned_quantity or 0) + quantity
-        row = ITInventoryQuantityAssignment.query.filter_by(
-            inventory_item_id=item.id,
-            assigned_to_admin_id=target_admin.id,
-        ).first()
         if row:
             row.quantity = int(row.quantity or 0) + quantity
         else:
@@ -3482,25 +3496,10 @@ def assign_inventory_quantity():
                 )
             )
     else:
-        if int(item.assigned_quantity or 0) < quantity:
-            return _err("Return quantity exceeds assigned quantity", 400)
-        item.assigned_quantity = int(item.assigned_quantity or 0) - quantity
+        if not _can_return_inventory_quantity(item, row, quantity):
+            return _err("Return quantity exceeds the employee's current assignment", 409)
+        _deduct_inventory_allocation(item, row, quantity)
         item.available_quantity = int(item.available_quantity or 0) + quantity
-        if assigned_to_admin_id or assigned_to_emp_id:
-            target_admin = get_admin_in_tenant(assigned_to_admin_id) if assigned_to_admin_id else None
-            if not target_admin and assigned_to_emp_id:
-                target_admin = tenant_admin_query().filter(
-                    db.func.lower(db.func.coalesce(Admin.emp_id, "")) == assigned_to_emp_id.lower()
-                ).first()
-            if target_admin:
-                row = ITInventoryQuantityAssignment.query.filter_by(
-                    inventory_item_id=item.id,
-                    assigned_to_admin_id=target_admin.id,
-                ).first()
-                if row:
-                    row.quantity = max(0, int(row.quantity or 0) - quantity)
-                    if row.quantity == 0:
-                        db.session.delete(row)
 
     db.session.commit()
     if action == "assign" and target_admin:
@@ -3645,7 +3644,9 @@ def _stock_deploy_impl():
         inventory_item_id = int(data.get("inventory_item_id"))
     except (TypeError, ValueError):
         return _err("inventory_item_id is required", 400)
-    quantity = int(data.get("quantity") or 0)
+    quantity = _stock_quantity(data.get("quantity", 0), minimum=0)
+    if quantity is None:
+        return _err("quantity must be a whole number")
     location = (data.get("deployment_location") or data.get("location") or "").strip()
     custodian_name = (data.get("custodian_name") or "").strip() or None
     custodian_emp_id = (data.get("custodian_emp_id") or "").strip() or None
@@ -3655,7 +3656,7 @@ def _stock_deploy_impl():
     if not location:
         return _err("deployment_location is required", 400)
 
-    item = it_get(ITInventoryItem, inventory_item_id)
+    item = it_get(ITInventoryItem, inventory_item_id, for_update=True)
     if not item:
         return _err("Inventory item not found", 404)
 
@@ -3671,7 +3672,7 @@ def _stock_deploy_impl():
             uid = int(asset_unit_id)
         except (TypeError, ValueError):
             return _err("asset_unit_id is required for vehicles and installed equipment", 400)
-        unit = it_get(ITAssetUnit, uid)
+        unit = it_get(ITAssetUnit, uid, for_update=True)
         if not unit or unit.inventory_item_id != item.id:
             return _err("Asset unit not found for this item", 404)
         if (unit.status or "").lower() != "available":
@@ -3784,17 +3785,20 @@ def _stock_return_impl():
         deployment_id = int(data.get("deployment_id"))
     except (TypeError, ValueError):
         return _err("deployment_id is required", 400)
-    quantity = int(data.get("quantity") or 0)
-    if quantity < 1:
-        return _err("quantity must be >= 1", 400)
+    quantity = _stock_quantity(data.get("quantity"))
+    if quantity is None:
+        return _err("quantity must be a positive whole number")
 
     row = it_get(ITOfficeStockDeployment, deployment_id)
     if not row:
         return _err("Deployment not found", 404)
-    item = it_get(ITInventoryItem, row.inventory_item_id)
+    item = it_get(ITInventoryItem, row.inventory_item_id, for_update=True)
     if not item or _inventory_deploy_mode(item) is None:
         return _err("Inventory item not found", 404)
-    if int(row.quantity or 0) < quantity:
+    row = it_get(ITOfficeStockDeployment, deployment_id, for_update=True)
+    if not row:
+        return _err("Deployment not found", 404)
+    if int(row.quantity or 0) < quantity or (not row.asset_unit_id and int(item.assigned_quantity or 0) < quantity):
         return _err("Return quantity exceeds issued quantity", 400)
 
     fields = extract_remark_fields(data)
@@ -3824,7 +3828,7 @@ def _stock_return_impl():
     if row.asset_unit_id:
         if quantity != 1:
             return _err("Return quantity must be 1 for a single vehicle or equipment unit", 400)
-        unit = it_get(ITAssetUnit, row.asset_unit_id)
+        unit = it_get(ITAssetUnit, row.asset_unit_id, for_update=True)
         if unit:
             unit.status = "available"
             unit.assigned_to_admin_id = None
@@ -3845,7 +3849,7 @@ def _stock_return_impl():
         row.quantity = int(row.quantity or 0) - quantity
         if row.quantity <= 0:
             db.session.delete(row)
-        item.assigned_quantity = max(0, int(item.assigned_quantity or 0) - quantity)
+        item.assigned_quantity -= quantity
         item.available_quantity = int(item.available_quantity or 0) + quantity
 
     db.session.commit()
@@ -4390,6 +4394,55 @@ def parcel_monthly_summary():
     return _ok({"year": year, "months": months, "totals": totals})
 
 
+def _prepare_parcel_export_items(items):
+    lines = []
+    stock_quantities = {}
+    unit_parents = {}
+    for line in items:
+        if not isinstance(line, dict):
+            return None, _err("Every parcel item must be an object")
+        unit_id, stock_id = _resolve_parcel_export_item_ids(line)
+        supplied_unit = line.get("asset_unit_id") is not None or _coerce_optional_int(line.get("id")) is not None
+        supplied_stock = line.get("inventory_item_id") is not None or _inventory_id_from_export_slot(line.get("id")) is not None
+        if (supplied_unit and unit_id is None) or (supplied_stock and stock_id is None):
+            return None, _err("Parcel item is no longer in inventory", 404)
+        if unit_id is not None:
+            if unit_id in unit_parents:
+                return None, _err("A serialized asset can appear only once per shipment", 409)
+            unit_snapshot = it_get(ITAssetUnit, unit_id)
+            if unit_snapshot is None:
+                return None, _err("Parcel asset is no longer in inventory", 404)
+            if stock_id is not None and stock_id != unit_snapshot.inventory_item_id:
+                return None, _err("Parcel asset does not belong to the selected inventory item")
+            unit_parents[unit_id] = unit_snapshot.inventory_item_id
+        elif stock_id is not None:
+            stock_quantities[stock_id] = stock_quantities.get(stock_id, 0) + 1
+        elif not str(line.get("asset_name") or line.get("assetName") or "").strip():
+            return None, _err("An unlinked parcel item requires an asset name")
+        lines.append((line, unit_id, stock_id))
+
+    stock = {}
+    for item_id in sorted(set(stock_quantities) | set(unit_parents.values())):
+        item = it_get(ITInventoryItem, item_id, for_update=True)
+        if not item:
+            return None, _err("Parcel item is no longer in inventory", 404)
+        stock[item_id] = item
+    units = {}
+    for unit_id in sorted(unit_parents):
+        unit = it_get(ITAssetUnit, unit_id, for_update=True)
+        if not unit or unit.inventory_item_id != unit_parents[unit_id] or (unit.status or "").lower() != "available":
+            return None, _err("A selected asset is no longer available for export", 409)
+        units[unit_id] = unit
+    for item_id, quantity in stock_quantities.items():
+        item = stock[item_id]
+        if item.category.lower() == "software" or ITAssetUnit.query.filter_by(inventory_item_id=item_id).first():
+            return None, _err("Select an individual unit for this asset")
+        _apply_qty_managed_counts(item)
+        if quantity > min(int(item.available_quantity or 0), int(item.total_quantity or 0)):
+            return None, _err("Requested shipment exceeds available stock", 409)
+    return (lines, stock, units, stock_quantities), None
+
+
 @it_bp.route("/parcels/exports", methods=["POST"])
 @jwt_required()
 def create_parcel_export():
@@ -4401,6 +4454,10 @@ def create_parcel_export():
     items = data.get("items") or data.get("assets") or []
     if not isinstance(items, list) or not items:
         return _err("items/assets must be a non-empty array")
+    prepared, err = _prepare_parcel_export_items(items)
+    if err:
+        return err
+    lines, stock_items, units, inventory_export_qty = prepared
 
     exported_by_name = (
         (data.get("exported_by_name") or data.get("exportedBy") or "").strip() or None
@@ -4425,10 +4482,9 @@ def create_parcel_export():
     db.session.flush()
 
     created_items = []
-    inventory_export_qty = {}
-    for it in items:
-        asset_unit_id, inventory_item_id = _resolve_parcel_export_item_ids(it)
-        unit_snapshot = it_get(ITAssetUnit, asset_unit_id) if asset_unit_id else None
+    actor = _current_admin()
+    for it, asset_unit_id, inventory_item_id in lines:
+        unit_snapshot = units.get(asset_unit_id)
         make_val = (it.get("make") or "").strip() or None
         if not make_val and unit_snapshot and unit_snapshot.make:
             make_val = (unit_snapshot.make or "").strip() or None
@@ -4444,6 +4500,8 @@ def create_parcel_export():
         asset_name = (it.get("asset_name") or it.get("assetName") or "").strip()
         if not asset_name and unit_snapshot:
             asset_name = (unit_snapshot.asset_name or "").strip()
+        if not asset_name and inventory_item_id is not None:
+            asset_name = stock_items[inventory_item_id].name
         photo, photo_err = _stored_media(
             it.get("individual_photo") or it.get("individualPhoto"), "parcels"
         )
@@ -4457,8 +4515,8 @@ def create_parcel_export():
             source = None
             if unit_snapshot is not None and unit_snapshot.photos_json:
                 source = unit_snapshot.photos_json
-            elif linked_inventory_id:
-                stock = it_get(ITInventoryItem, linked_inventory_id)
+            elif unit_snapshot is None and linked_inventory_id:
+                stock = stock_items.get(linked_inventory_id)
                 if stock is not None and stock.photos_json:
                     source = stock.photos_json
             if source:
@@ -4479,41 +4537,29 @@ def create_parcel_export():
             individual_photo_json=photo,
         )
         if not export_item.asset_name:
-            continue
+            db.session.rollback()
+            return _err("Every parcel item requires an asset name")
         db.session.add(export_item)
-        linked_inventory_id = inventory_item_id
-        if asset_unit_id:
-            unit = it_get(ITAssetUnit, asset_unit_id)
-            if unit:
-                linked_inventory_id = unit.inventory_item_id
-                unit.status = "exported"
-                unit.exported_to = destination
-                unit.exported_at = row.exported_at
-                _recalc_inventory_counts(unit.inventory_item_id)
-        elif inventory_item_id:
-            inventory_export_qty[inventory_item_id] = (
-                inventory_export_qty.get(inventory_item_id, 0) + 1
+        if unit_snapshot:
+            err = _apply_lifecycle_or_err(
+                unit_snapshot, lifecycle_status="Exported", custody_type="NONE",
+                actor_admin_id=actor.id if actor else None,
             )
+            if err:
+                db.session.rollback()
+                return err
+            unit_snapshot.status = "exported"
+            unit_snapshot.exported_to = destination
+            unit_snapshot.exported_at = row.exported_at
         created_items.append((export_item, linked_inventory_id))
 
-    if not created_items:
-        db.session.rollback()
-        return _err("No valid parcel items found")
-
+    for item_id in sorted({unit.inventory_item_id for unit in units.values()}):
+        _recalc_inventory_counts(item_id)
     for inv_id, qty in inventory_export_qty.items():
-        item = it_get(ITInventoryItem, inv_id)
-        if not item or qty < 1:
-            continue
-        if _is_qty_managed_inventory(item.category, item.inventory_category):
-            item.available_quantity = max(0, int(item.available_quantity or 0) - qty)
-            item.total_quantity = max(0, int(item.total_quantity or 0) - qty)
-        else:
-            units = ITAssetUnit.query.filter_by(inventory_item_id=inv_id).count()
-            if units == 0:
-                item.available_quantity = max(0, int(item.available_quantity or 0) - qty)
-                item.total_quantity = max(0, int(item.total_quantity or 0) - qty)
+        item = stock_items[inv_id]
+        item.available_quantity -= qty
+        item.total_quantity -= qty
 
-    actor = _current_admin()
     export_remark = f"Parcel export {row.export_code} to {destination}"
     if len(export_remark.strip()) < 20:
         export_remark = f"{export_remark} — shipment recorded for parcel log"
@@ -5453,6 +5499,7 @@ def repair_bills_xlsx():
 
 
 from . import it_inventory_screens  # noqa: E402,F401  (registers the inventory screen routes on it_bp)
+from .itam import inventory_import  # noqa: E402,F401  (registers CSV inventory intake)
 from . import it_assets_screen  # noqa: E402,F401  (registers the Asset Management screen route on it_bp)
 from .inventory_purchase import (  # noqa: E402
     cancel_request as cancel_inventory_purchase,

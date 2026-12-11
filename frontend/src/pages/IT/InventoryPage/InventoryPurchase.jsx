@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useInventoryNavigation, useInventoryQuery } from './inventoryNavigation';
 import { useRefreshOnNavigate } from '../../../hooks/useRefreshOnNavigate';
 import { INV_CATEGORIES } from '../inventoryCategories';
 import { isUploadAbort, useInventoryUpload } from './InventoryUploadLock';
@@ -44,7 +44,8 @@ const EMPTY = {
 };
 
 export default function InventoryPurchase({ source = 'inventory' }) {
-  const navigate = useNavigate();
+  const { open } = useInventoryNavigation();
+  const [params, update] = useInventoryQuery();
   const { runUpload, busy: uploadBusy } = useInventoryUpload();
   const [rows, setRows] = useState([]);
   const emptyForm = source === 'it' ? { ...EMPTY, category: 'Laptop' } : EMPTY;
@@ -53,7 +54,7 @@ export default function InventoryPurchase({ source = 'inventory' }) {
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const [actingId, setActingId] = useState(null);
-  const [filter, setFilter] = useState('open');
+  const filter = params.get('status') || 'open';
 
   const load = async () => {
     const data = await readJson(await fetch(source === "it" ? `${API}?laptops=1` : API, { headers: authHeaders() }));
@@ -62,7 +63,7 @@ export default function InventoryPurchase({ source = 'inventory' }) {
 
   useRefreshOnNavigate(() => {
     load().catch((err) => setError(err.message || 'Could not load purchase requests'));
-  });
+  }, [source], { includeSearch: false });
 
   const visible = useMemo(() => {
     if (filter === 'all') return rows;
@@ -195,7 +196,7 @@ export default function InventoryPurchase({ source = 'inventory' }) {
               ['finance_approved', 'To receive'],
               ['all', 'All'],
             ].map(([key, label]) => (
-              <button key={key} type="button" className={filter === key ? 'is-on' : ''} onClick={() => setFilter(key)}>
+              <button key={key} type="button" className={filter === key ? 'is-on' : ''} onClick={() => update({ status: key === 'open' ? null : key })}>
                 {label}
               </button>
             ))}
@@ -228,7 +229,7 @@ export default function InventoryPurchase({ source = 'inventory' }) {
                   <button type="button" disabled={actingId === row.id} onClick={() => act(row.id, 'receive', { notes: 'Goods received' })}>
                     Mark received
                   </button>
-                  <button type="button" className="inv-pr__primary" onClick={() => navigate(`/it/inventory/add-assets?inv=${encodeURIComponent(row.source === 'it' ? 'IT Assets' : (row.category || 'IT Assets'))}&fromPr=${row.id}`)}>
+                  <button type="button" className="inv-pr__primary" onClick={() => open(`/it/inventory/add-assets?inv=${encodeURIComponent(row.source === 'it' ? 'IT Assets' : (row.category || 'IT Assets'))}&fromPr=${row.id}`)}>
                     Add assets
                   </button>
                 </>

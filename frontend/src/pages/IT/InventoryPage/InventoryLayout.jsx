@@ -1,14 +1,17 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Outlet, useLocation } from 'react-router-dom';
 import { Menu } from 'lucide-react';
 import InventorySidebar from './InventorySidebar';
 import { InventoryUploadProvider } from './InventoryUploadLock';
+import { useInventoryScroll } from './inventoryNavigation';
 import { AdminReturnBar } from '../../../components/layout/AdminReturnBar';
 import { isAdminVisitActive } from '../../../hooks/useAdminVisitNav';
 import '../../Admin/AdminLayout.css';
 
 export default function InventoryLayout() {
   const location = useLocation();
+  const contentRef = useRef(null);
+  useInventoryScroll(contentRef);
   const [navOpen, setNavOpen] = useState(false);
   const showAdminCrumb = isAdminVisitActive();
 
@@ -38,7 +41,7 @@ export default function InventoryLayout() {
             <Menu size={18} />
           </button>
         </header>
-        <div className="admin-platform__content">
+        <div className="admin-platform__content" ref={contentRef}>
           <AdminReturnBar visible={showAdminCrumb} />
           <Outlet />
         </div>

@@ -14,7 +14,7 @@ from .leave_proxy_service import LeaveProxyError, create_proxy_leave_application
 from .manager_utils import resolve_manager_contact_for_employee
 from .models.Admin_models import Admin
 from .models.attendance import AttendanceChangeRequest, LeaveApplication, LeaveBalance, Punch, PunchSession, WorkFromHomeApplication
-from .models.notification import Notification
+from .notification_service import record_notification, resolve_reminders
 from .models.query import Query
 from .tenant_context import current_admin, tenant_admin_ids, tenant_id_for_admin
 
@@ -82,12 +82,17 @@ def _punch(admin_id, day, *, lock=False):
     return (query.with_for_update() if lock else query).first()
 
 
-def _notify(admin_id, item, title, body):
+def _notify(admin_id, item, title, body, *, reminder=None):
     if admin_id:
-        db.session.add(Notification(
-            recipient_admin_id=admin_id, notif_type="attendance_change",
-            title=title, body=body, entity_type="attendance_change", entity_id=item.id,
-        ))
+        kind = "review" if reminder else "status"
+        record_notification(admin_id, "attendance_change", title, body, item.id,
+                            event=f"{kind}:{item.revision}", reminder=reminder)
+
+
+def _resolve_review(item):
+    resolve_reminders("attendance_change", item.id, ("review",), legacy_titles=(
+        "Attendance change to review", "Attendance change amended",
+    ))
 
 
 def _assigned_managers(employee):
@@ -162,6 +167,7 @@ def retire_open_source_changes(kind, source_id):
         item.status = "Outdated"
         item.active_key = None
         item.revision += 1
+        _resolve_review(item)
 
 
 def _stage(employee, kind, source, day, leave_type, reason, end=None):
@@ -233,7 +239,7 @@ def _notify_assignment(employee, item):
     if not managers:
         _refer_to_hr(item, "Assign a reporting manager so this request can be reviewed.")
     for manager in managers:
-        _notify(manager.id, item, "Attendance change to review", f"{_name(employee)} · {item.day.isoformat()}")
+        _notify(manager.id, item, "Attendance change to review", f"{_name(employee)} · {item.day.isoformat()}", reminder="review")
 
 
 def stage_worked_during_leave(admin_id, day, reason):
@@ -871,8 +877,9 @@ def amend_mine(change_id):
         "previous": previous, "day": day.isoformat(), "leave_type": proposed,
         "status": item.status, "at": utc_now().isoformat(),
     }]
+    _resolve_review(item)
     for manager in _assigned_managers(actor):
-        _notify(manager.id, item, "Attendance change amended", f"{_name(actor)} · {day.isoformat()}")
+        _notify(manager.id, item, "Attendance change amended", f"{_name(actor)} · {day.isoformat()}", reminder="review")
     db.session.commit()
     return jsonify(success=True, request=_serialize(item, actor, actor))
 
@@ -892,6 +899,7 @@ def withdraw(change_id):
     item.status = "Withdrawn"
     item.active_key = None
     item.revision += 1
+    _resolve_review(item)
     db.session.commit()
     return jsonify(success=True)
 
@@ -1042,6 +1050,8 @@ def _decide(change_id, actor, *, company_role=None, company_action=None):
         "action": action, "note": note, "previous": prior, "day": item.day.isoformat(), "leave_type": item.leave_type,
         "proposed_times": item.proposed_times, "status": item.status, "at": utc_now().isoformat(),
     }]
+    if item.status not in OPEN:
+        _resolve_review(item)
     _notify(employee.id, item, f"Attendance change · {item.status}", note or item.day.isoformat())
     if item.status == "Approved":
         from .attendance_realtime.publisher import queue_attendance_updated

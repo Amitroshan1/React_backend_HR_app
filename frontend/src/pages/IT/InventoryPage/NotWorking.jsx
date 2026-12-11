@@ -3,6 +3,7 @@ import { useState, useMemo, useCallback, useEffect } from "react";
 import { toast as rtToast } from "react-toastify";
 import { useRefreshOnNavigate } from "../../../hooks/useRefreshOnNavigate";
 import { usePagedList } from "../../../hooks/usePagedList";
+import { useInventoryListFilters } from "./inventoryNavigation";
 import Pager from "../../../components/Pager";
 import { isPagedScreenEnabled } from "../../../utils/pagedScreens";
 import {
@@ -191,15 +192,10 @@ export default function NotWorking({ inventoryCategory = "IT Assets" }) {
       ? "Asset tag / Serial"
       : getHardwareFields(inventoryCategory).serialNumber.label;
   const [units,          setUnits]          = useState([]);
-  const [activeCategory, setActiveCategory] = useState("All");
-  const [searchQuery,    setSearchQuery]    = useState("");
+  const { category: activeCategory, setCategory: setActiveCategory, search: searchQuery, setSearch: setSearchQuery, pagination } = useInventoryListFilters();
   const [removeTarget,   setRemoveTarget]   = useState(null);
   const [toast,          setToast]          = useState("");
   const { requestRemark } = useTransitionRemark();
-
-  useEffect(() => {
-    setActiveCategory("All");
-  }, [inventoryCategory]);
 
   const paged = useMemo(() => isPagedScreenEnabled("itNotWorking"), []);
   const listFilters = useMemo(
@@ -218,6 +214,7 @@ export default function NotWorking({ inventoryCategory = "IT Assets" }) {
     perPage: PER_PAGE,
     skip: !paged,
     matchesSearch: rowMatchesSearch,
+    ...pagination,
   });
   const { reload: reloadList, error: listError } = list;
 
@@ -247,7 +244,7 @@ export default function NotWorking({ inventoryCategory = "IT Assets" }) {
       reload();
     };
     load();
-  }, [inventoryCategory, reload]);
+  }, [inventoryCategory, reload], { includeSearch: false });
 
   const showToast = useCallback((msg) => {
     setToast(msg);
@@ -499,8 +496,8 @@ export default function NotWorking({ inventoryCategory = "IT Assets" }) {
         filters={
           <InventoryFiltersInner>
             <InventoryFilterSearch
-              value={paged ? list.searchInput : searchQuery}
-              onChange={paged ? list.setSearchInput : setSearchQuery}
+              value={searchQuery}
+              onChange={setSearchQuery}
               placeholder="Search by brand, name or serial…"
             />
             {showCategoryTabs && (

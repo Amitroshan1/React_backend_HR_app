@@ -3,6 +3,7 @@ import { useState, useCallback, useEffect, useMemo } from "react";
 import { toast } from "react-toastify";
 import { useRefreshOnNavigate } from "../../../hooks/useRefreshOnNavigate";
 import { usePagedList } from "../../../hooks/usePagedList";
+import { useInventoryListFilters } from "./inventoryNavigation";
 import Pager from "../../../components/Pager";
 import { isPagedScreenEnabled } from "../../../utils/pagedScreens";
 import {
@@ -402,8 +403,7 @@ function ActionModal({ asset, onClose, onActionDone, prepare = noPreparation }) 
 // ─────────────────────────────────────────────────────────────────────────────
 
 export default function RemovedITAssets() {
-  const [activeFilter,  setActiveFilter ] = useState("All");
-  const [search,        setSearch       ] = useState("");
+  const { category: activeFilter, setCategory: setActiveFilter, search, setSearch, pagination } = useInventoryListFilters();
   const [assets,        setAssets       ] = useState([]);
   const [selectedAsset, setSelectedAsset] = useState(null);
 
@@ -420,6 +420,7 @@ export default function RemovedITAssets() {
     perPage: PER_PAGE,
     skip: !paged,
     matchesSearch: assetMatchesSearch,
+    ...pagination,
   });
   const { reload: reloadList, error: listError } = list;
 
@@ -450,7 +451,7 @@ export default function RemovedITAssets() {
       reload();
     };
     load();
-  }, [reload]);
+  }, [reload], { includeSearch: false });
 
   const filteredAssets = assets.filter((asset) => {
     const matchCat    = activeFilter === "All" || asset.category === activeFilter;
@@ -499,8 +500,8 @@ export default function RemovedITAssets() {
         filters={
           <InventoryFiltersInner>
             <InventoryFilterSearch
-              value={paged ? list.searchInput : search}
-              onChange={paged ? list.setSearchInput : setSearch}
+              value={search}
+              onChange={setSearch}
               placeholder="Search assets or owners…"
             />
             <InventoryCategoryTabs

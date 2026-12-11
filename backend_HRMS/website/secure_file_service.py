@@ -424,6 +424,12 @@ def authorize_upload_access(admin: Admin, rel: str, claims: Optional[dict] = Non
         )
         return (True, "ok") if any(filename in _parse_query_attachments(row.photo) for row in rows) else (False, "Access denied")
 
+    if rel.startswith(("itam/inventory/", "itam/units/", "itam/parcels/")):
+        from .plan_features import can_access_it_or_inventory_panel
+
+        if can_access_it_or_inventory_panel(claims):
+            return True, "ok"
+
     # Unknown prefix: privileged only (same as Accounts /file/)
     if privileged:
         return True, "ok"

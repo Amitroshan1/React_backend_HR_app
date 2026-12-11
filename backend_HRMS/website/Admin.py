@@ -6,12 +6,15 @@ import json
 import os
 from datetime import date, datetime, timedelta
 from calendar import monthrange
+from math import ceil
 
 from flask import Blueprint, current_app, jsonify, request
 from flask_jwt_extended import jwt_required, get_jwt, get_jwt_identity
 from sqlalchemy import func
+from sqlalchemy.exc import IntegrityError
 
 from . import db
+from .datetime_utils import utc_now
 from .models.Admin_models import Admin
 from .models.attendance import LeaveApplication, Punch, WorkFromHomeApplication
 from .models.query import Query
@@ -44,6 +47,12 @@ from .models.deployed_customer import (
     slugify_company,
     suggest_database_name,
     status_can_transition,
+)
+from .models.subscription import CompanySubscription
+from .subscription_service import (
+    SubscriptionError, catalog_payload, list_subscriptions, locked_subscription,
+    new_subscription, open_subscription, price_terms, save_catalog, subscription_payload,
+    update_company_subscription,
 )
 
 
@@ -1252,8 +1261,10 @@ def _parse_date(value):
         return None
 
 
-def _unique_slug(desired: str, *, exclude_id=None) -> str:
+def _unique_slug(desired: str, *, exclude_id=None, tenant_id=None) -> str:
     """Ensure slug is unique on vendor master; append -2, -3, … if needed."""
+    from .models.tenant import Tenant
+
     base = slugify_company(desired) if desired else "company"
     # Prefer underscore slug already from slugify; keep as-is.
     candidate = base[:64]
@@ -1262,7 +1273,10 @@ def _unique_slug(desired: str, *, exclude_id=None) -> str:
         q = DeployedCustomer.query.filter_by(slug=candidate)
         if exclude_id is not None:
             q = q.filter(DeployedCustomer.id != exclude_id)
-        if q.first() is None:
+        tenants = Tenant.query.filter_by(slug=candidate)
+        if tenant_id is not None:
+            tenants = tenants.filter(Tenant.id != tenant_id)
+        if q.first() is None and tenants.first() is None:
             return candidate
         suffix = f"_{n}"
         candidate = f"{base[: max(1, 64 - len(suffix))]}{suffix}"
@@ -1291,7 +1305,7 @@ def _unique_tenant_slug(desired: str, *, exclude_id=None) -> str:
         n += 1
 
 
-def _sync_tenant_from_customer(row, *, create=False, update_country=False):
+def _sync_tenant_from_customer(row, *, create=False, update_country=False, tenant=None):
     """
     Bridge: DeployedCustomer create/update → Tenant (shared-DB source of truth).
     Returns the Tenant row (created or updated).
@@ -1303,7 +1317,8 @@ def _sync_tenant_from_customer(row, *, create=False, update_country=False):
     plan = normalize_tenant_plan(row.plan) or "essential"
     status = normalize_tenant_status(row.status) or "active"
 
-    tenant = Tenant.query.filter_by(slug=slug).first()
+    if tenant is None:
+        tenant = Tenant.query.filter_by(slug=slug).first()
     if tenant is None and not create:
         # Match by name if slug drifted
         tenant = Tenant.query.filter_by(name=row.company_name).first()
@@ -1325,7 +1340,7 @@ def _sync_tenant_from_customer(row, *, create=False, update_country=False):
     else:
         tenant.name = row.company_name or tenant.name
         if row.slug and row.slug != tenant.slug:
-            tenant.slug = _unique_tenant_slug(row.slug, exclude_id=tenant.id)
+            tenant.slug = row.slug
         tenant.plan = plan
         from .cache import NS_PLAN, bump
 
@@ -1405,6 +1420,26 @@ def _registry_meta():
     return plans, statuses
 
 
+@admin_bp.route("/subscription-catalog", methods=["GET", "PUT"])
+@jwt_required()
+@_admin_required
+def platform_subscription_catalog():
+    if not _can_manage_customer_registry():
+        return _customers_access_denied()
+    if request.method == "GET":
+        return jsonify(success=True, catalog=catalog_payload())
+    try:
+        catalog = save_catalog(request.get_json(silent=True))
+        db.session.commit()
+    except SubscriptionError as exc:
+        db.session.rollback()
+        return jsonify(success=False, message=str(exc)), exc.status
+    except IntegrityError:
+        db.session.rollback()
+        return jsonify(success=False, message="The catalog changed. Reload before saving."), 409
+    return jsonify(success=True, catalog=catalog)
+
+
 # --------------------------------------------------
 # Deployed customers (vendor master) — shared-DB SaaS bridge
 # --------------------------------------------------
@@ -1424,6 +1459,7 @@ def list_deployed_customers():
     from .models.tenant_kyb import TenantKybInvite
 
     tenants = {t.slug: t for t in Tenant.query.all() if t.slug}
+    subscriptions, seat_counts = list_subscriptions()
     latest_invite = {}
     for invite in TenantKybInvite.query.order_by(TenantKybInvite.id.desc()).all():
         if invite.tenant_id not in latest_invite:
@@ -1441,6 +1477,10 @@ def list_deployed_customers():
         kyc = (tenant.kyc_status or "not_required") if tenant else "not_required"
         payload["kyc_status"] = kyc
         payload["tenant_id"] = tenant.id if tenant else None
+        if tenant:
+            payload["subscription"] = subscription_payload(
+                subscriptions.get(tenant.id), key, seat_counts.get(tenant.id, 0)
+            )
         invite = latest_invite.get(tenant.id) if tenant else None
         payload["kyb_revision"] = invite.revision if invite else None
         payload["kyb_submitted_at"] = isoformat_api(invite.submitted_at) if invite else None
@@ -1474,6 +1514,8 @@ def create_deployed_customer():
     if not _can_manage_customer_registry():
         return _customers_access_denied()
     data = request.get_json(silent=True) or {}
+    if not isinstance(data, dict):
+        return jsonify(success=False, message="Enter company registration details."), 400
     company_name = (data.get("company_name") or "").strip()
     if not company_name:
         return jsonify({"success": False, "message": "Company name is required"}), 400
@@ -1501,7 +1543,7 @@ def create_deployed_customer():
         }), 400
 
     kyb_email = (data.get("kyb_email") or data.get("contact_email") or data.get("admin_email") or "").strip().lower()
-    if send_kyb_invite and (not kyb_email or "@" not in kyb_email):
+    if send_kyb_invite and (not kyb_email or "@" not in kyb_email or len(kyb_email) > 200):
         return jsonify({
             "success": False,
             "message": "Onboarding email is required to send the verification link",
@@ -1546,6 +1588,16 @@ def create_deployed_customer():
     if len(country) > 100:
         return jsonify({"success": False, "message": "Country must be 100 characters or fewer"}), 400
 
+    try:
+        subscription = new_subscription(plan, data, country, status)
+    except SubscriptionError as exc:
+        return jsonify(success=False, message=str(exc)), exc.status
+    if subscription is not None:
+        if not admin_email:
+            return jsonify(success=False, message="The initial company Admin is required for a subscription."), 400
+        if not country:
+            return jsonify(success=False, message="Select the company country before setting subscription terms."), 400
+
     row = DeployedCustomer(
         company_name=company_name,
         slug=slug,
@@ -1571,6 +1623,11 @@ def create_deployed_customer():
             mobile=admin_mobile,
             performed_by=(get_jwt() or {}).get("email") or "platform",
         )
+    if subscription is not None:
+        db.session.flush()
+        subscription.tenant_id = tenant.id
+        subscription.setup_admin_id = tenant_admin.id if tenant_admin else None
+        db.session.add(subscription)
     kyb_raw = None
     kyb_invite = None
     kyb_email_sent = False
@@ -1598,6 +1655,7 @@ def create_deployed_customer():
             to_email=kyb_email,
             company_name=company_name,
             raw_token=kyb_raw,
+            **({"valid_days": subscription.setup_days} if subscription else {}),
         )
         if not kyb_email_sent:
             current_app.logger.error(
@@ -1608,6 +1666,7 @@ def create_deployed_customer():
             )
     payload = row.to_dict()
     payload["tenant_id"] = tenant.id
+    payload["subscription"] = subscription_payload(subscription, row.status)
     body = {
         "success": True,
         "message": (
@@ -1666,6 +1725,9 @@ def get_deployed_customer(customer_id):
     if tenant:
         customer["kyc_status"] = tenant.kyc_status or "not_required"
         customer["tenant_id"] = tenant.id
+        customer["subscription"] = subscription_payload(
+            db.session.get(CompanySubscription, tenant.id), row.status
+        )
     kyb = None
     if tenant:
         from .tenant_kyb_service import kyb_review_payload
@@ -1693,8 +1755,8 @@ def resend_customer_kyb_invite(customer_id):
     if not row:
         return jsonify({"success": False, "message": "Customer not found"}), 404
     from .models.tenant import Tenant
-    from .tenant_kyb_service import issue_kyb_invite, kyb_link
-    from .email import send_company_kyb_invite_email
+    from .tenant_kyb_service import KybError, issue_kyb_invite, kyb_link
+    from .email import send_company_kyb_changes_email, send_company_kyb_invite_email
 
     tenant = Tenant.query.filter_by(slug=row.slug).first()
     if tenant is None:
@@ -1702,26 +1764,36 @@ def resend_customer_kyb_invite(customer_id):
     if (tenant.kyc_status or "").lower() == "verified":
         return jsonify({"success": False, "message": "KYB is already verified"}), 409
     data = request.get_json(silent=True) or {}
-    to_email = (data.get("kyb_email") or row.contact_email or "").strip().lower()
-    if not to_email or "@" not in to_email:
-        return jsonify({"success": False, "message": "Onboarding email is required"}), 400
+    if not isinstance(data, dict) or ("kyb_email" in data and not isinstance(data["kyb_email"], str)):
+        return jsonify(success=False, message="Enter a valid onboarding email."), 400
     actor_id = None
     try:
         actor_id = int(get_jwt_identity())
     except (TypeError, ValueError):
         actor_id = None
-    invite, raw = issue_kyb_invite(tenant=tenant, to_email=to_email, actor_id=actor_id)
+    try:
+        invite, raw = issue_kyb_invite(tenant=tenant, to_email=data.get("kyb_email"), actor_id=actor_id, resend=True)
+    except KybError as exc:
+        db.session.rollback()
+        return jsonify(success=False, message=exc.message), exc.status_code
     tenant.status = "provisioning"
     row.status = "provisioning"
     db.session.commit()
-    sent, err = send_company_kyb_invite_email(
-        to_email=to_email, company_name=tenant.name, raw_token=raw
-    )
+    if invite.status == "needs_fix":
+        sent, err = send_company_kyb_changes_email(
+            to_email=invite.sent_to_email, company_name=tenant.name, raw_token=raw, note=invite.review_note,
+        )
+    else:
+        sent, err = send_company_kyb_invite_email(
+            to_email=invite.sent_to_email, company_name=tenant.name, raw_token=raw,
+            **({"valid_days": max(1, ceil((invite.expires_at - utc_now()).total_seconds() / 86400))}
+               if db.session.get(CompanySubscription, tenant.id) else {}),
+        )
     return jsonify({
         "success": True,
         "kyb": {
-            "status": "invite_sent",
-            "email": to_email,
+            "status": invite.status,
+            "email": invite.sent_to_email,
             "email_sent": bool(sent),
             "email_error": err or "",
             "invite_url": kyb_link(raw),
@@ -1851,6 +1923,21 @@ def update_deployed_customer(customer_id):
     if not row:
         return jsonify({"success": False, "message": "Customer not found"}), 404
     data = request.get_json(silent=True) or {}
+    if not isinstance(data, dict):
+        return jsonify(success=False, message="Enter company changes."), 400
+    from .models.tenant import Tenant
+
+    bound_tenant = Tenant.query.filter_by(slug=row.slug).first() if row.slug else None
+    if bound_tenant is None and row.company_name:
+        bound_tenant = Tenant.query.filter_by(name=row.company_name).first()
+    if bound_tenant is not None and bound_tenant.id == DEFAULT_TENANT_ID:
+        return jsonify(success=False, message="The platform workspace cannot be managed as a customer."), 409
+    subscription = locked_subscription(db.session, bound_tenant.id) if bound_tenant else None
+    if subscription is not None:
+        db.session.refresh(row, with_for_update=True)
+        db.session.refresh(bound_tenant, with_for_update=True)
+    previous_status = row.status
+    previous_plan = row.plan
 
     if "plan" in data:
         new_plan = _parse_plan(data.get("plan"))
@@ -1870,11 +1957,8 @@ def update_deployed_customer(customer_id):
             }), 400
         row.plan = new_plan
         from .cache import NS_PLAN, bump
-        from .models.tenant import Tenant
-
-        tenant = Tenant.query.filter_by(slug=row.slug).first() if row.slug else None
-        if tenant is not None:
-            bump(NS_PLAN, tenant.id)
+        if bound_tenant is not None:
+            bump(NS_PLAN, bound_tenant.id)
 
     if "company_name" in data:
         name = (data.get("company_name") or "").strip()
@@ -1883,8 +1967,8 @@ def update_deployed_customer(customer_id):
 
     if "slug" in data:
         slug_in = (data.get("slug") or "").strip().lower()
-        if slug_in:
-            row.slug = _unique_slug(slug_in, exclude_id=row.id)
+        if slug_in and slug_in != row.slug:
+            row.slug = _unique_slug(slug_in, exclude_id=row.id, tenant_id=bound_tenant.id if bound_tenant else None)
 
     if "app_url" in data:
         row.app_url = (data.get("app_url") or "").strip() or None
@@ -1920,10 +2004,7 @@ def update_deployed_customer(customer_id):
                 ),
             }), 400
         if new_status == "active":
-            from .models.tenant import Tenant
-
-            pending = Tenant.query.filter_by(slug=row.slug).first() if row.slug else None
-            kyc = (getattr(pending, "kyc_status", None) or "not_required").lower()
+            kyc = (getattr(bound_tenant, "kyc_status", None) or "not_required").lower()
             if kyc in ("invite_sent", "in_progress", "submitted", "needs_fix"):
                 return jsonify({
                     "success": False,
@@ -1938,12 +2019,21 @@ def update_deployed_customer(customer_id):
     if mailbox_error:
         return jsonify({"success": False, "message": mailbox_error}), 400
 
-    tenant = _sync_tenant_from_customer(row, update_country="country" in data)
+    try:
+        if subscription is not None:
+            update_company_subscription(subscription, row, previous_status, previous_plan, data)
+        elif data.get("subscription_action"):
+            raise SubscriptionError("This company has no subscription terms.", 409)
+    except SubscriptionError as exc:
+        db.session.rollback()
+        return jsonify(success=False, message=str(exc)), exc.status
+    tenant = _sync_tenant_from_customer(row, update_country="country" in data, tenant=bound_tenant)
     for column, value in mailboxes.items():
         setattr(tenant, column, value)
     db.session.commit()
     payload = row.to_dict()
     payload["tenant_id"] = tenant.id if tenant else None
+    payload["subscription"] = subscription_payload(subscription, row.status)
     return jsonify({
         "success": True,
         "message": "Customer updated",
@@ -2000,6 +2090,11 @@ def provision_deployed_customer(customer_id):
     row = DeployedCustomer.query.get(customer_id)
     if not row:
         return jsonify({"success": False, "message": "Customer not found"}), 404
+    from .models.tenant import Tenant
+
+    tenant = Tenant.query.filter_by(slug=row.slug).first() if row.slug else None
+    if tenant and db.session.get(CompanySubscription, tenant.id):
+        return jsonify(success=False, message="Manage this shared workspace from its subscription settings."), 409
 
     data = request.get_json(silent=True) or {}
     from .customer_provisioning import ProvisionError, provision_customer, provision_enabled

@@ -1,6 +1,6 @@
 
 import { useState, useCallback, useMemo, useEffect } from "react";
-import { useNavigate, useSearchParams } from "react-router-dom";
+import { useInventoryNavigation, useInventoryQuery } from "./inventoryNavigation";
 import { toast } from "react-toastify";
 import ClickableImage from "../../../components/ClickableImage";
 import {
@@ -38,6 +38,8 @@ import {
 import OfficeStockForm from "./OfficeStockForm";
 import TransportVehicleForm from "./TransportVehicleForm";
 import InfrastructureAddForm from "./InfrastructureAddForm";
+import InventoryBulkUpload from "./InventoryBulkUpload";
+import { InventoryFormActions } from "./InventoryFormActions";
 import "./AddnewAssets.css";
 
 // ─── Constants ────────────────────────────────────────────────────────────────
@@ -304,7 +306,7 @@ function PhotoModal({ photos, onClose, onRemovePhoto }) {
 // ─── InventoryAssetsForm ──────────────────────────────────────────────────────
 
 function InventoryAssetsForm({ inventoryCategory }) {
-  const navigate = useNavigate();
+  const { open, back } = useInventoryNavigation();
   const { runUpload, busy } = useInventoryUpload();
   const config = INVENTORY_CATEGORY_CONFIG[inventoryCategory] || INVENTORY_CATEGORY_CONFIG["IT Assets"];
   const itemCategories = config.itemCategories;
@@ -389,6 +391,7 @@ function InventoryAssetsForm({ inventoryCategory }) {
   const isAddingNewHwType = hwType === ADD_NEW_HW_TYPE_VALUE;
   const isAddingNewAccType = accType === ADD_NEW_HW_TYPE_VALUE;
   const isAddingNewConsType = consType === ADD_NEW_HW_TYPE_VALUE;
+  const selectedImportType = { Hardware: hwType, Accessories: accType, Consumables: consType }[category];
 
   const effectiveHwType = useMemo(() => {
     if (isAddingNewHwType) return customHwType.trim();
@@ -622,7 +625,7 @@ function InventoryAssetsForm({ inventoryCategory }) {
         const unitLabel = vehicleMode ? "vehicle" : effectiveHwType;
         if (createdIds.length === 1) {
           toast.success(`${addedCount} ${unitLabel}${addedCount !== 1 ? "s" : ""} added. You can edit details here.`);
-          navigate(inventoryAssetPath(createdIds[0], inventoryCategory, { edit: 1 }));
+          open(inventoryAssetPath(createdIds[0], inventoryCategory, { edit: 1 }));
           return;
         }
         setSuccessMsg(
@@ -655,7 +658,7 @@ function InventoryAssetsForm({ inventoryCategory }) {
         await syncITDataFromAPI();
         if (createdIds.length === 1) {
           toast.success(`${totalLicenses} Software license${totalLicenses !== 1 ? "s" : ""} added. You can edit details here.`);
-          navigate(inventoryAssetPath(createdIds[0], inventoryCategory, { edit: 1 }));
+          open(inventoryAssetPath(createdIds[0], inventoryCategory, { edit: 1 }));
           return;
         }
         setSuccessMsg(`✅ ${totalLicenses} Software license${totalLicenses !== 1 ? "s" : ""} added.`);
@@ -677,7 +680,7 @@ function InventoryAssetsForm({ inventoryCategory }) {
         const totalQty = validated.reduce((sum, r) => sum + (parseInt(r.quantity, 10) || 0), 0);
         if (createdIds.length === 1) {
           toast.success(`${effectiveAccType || "Accessories"} added. You can edit details here.`);
-          navigate(inventoryAssetPath(createdIds[0], inventoryCategory, { edit: 1 }));
+          open(inventoryAssetPath(createdIds[0], inventoryCategory, { edit: 1 }));
           return;
         }
         setSuccessMsg(
@@ -701,7 +704,7 @@ function InventoryAssetsForm({ inventoryCategory }) {
         const totalQty = validated.reduce((sum, r) => sum + (parseInt(r.quantity, 10) || 0), 0);
         if (createdIds.length === 1) {
           toast.success(`${effectiveConsType || "Consumables"} added. You can edit details here.`);
-          navigate(inventoryAssetPath(createdIds[0], inventoryCategory, { edit: 1 }));
+          open(inventoryAssetPath(createdIds[0], inventoryCategory, { edit: 1 }));
           return;
         }
         setSuccessMsg(
@@ -724,7 +727,7 @@ function InventoryAssetsForm({ inventoryCategory }) {
         const totalQty = validated.reduce((sum, r) => sum + (parseInt(r.quantity, 10) || 0), 0);
         if (createdIds.length === 1) {
           toast.success("Asset added. You can edit details here.");
-          navigate(inventoryAssetPath(createdIds[0], inventoryCategory, { edit: 1 }));
+          open(inventoryAssetPath(createdIds[0], inventoryCategory, { edit: 1 }));
           return;
         }
         setSuccessMsg(
@@ -755,7 +758,7 @@ function InventoryAssetsForm({ inventoryCategory }) {
     isAddingNewHwType,
     isAddingNewAccType,
     isAddingNewConsType,
-    navigate,
+    open,
     busy,
   ]);
 
@@ -974,8 +977,13 @@ function InventoryAssetsForm({ inventoryCategory }) {
             </span>
           </div>
 
+          {selectedImportType && selectedImportType !== ADD_NEW_HW_TYPE_VALUE && (
+            <InventoryBulkUpload key={`${inventoryCategory}:${category}:${selectedImportType}`}
+              inventoryCategory={inventoryCategory} category={category} assetType={selectedImportType} />
+          )}
+
           {/* ── Step 2: Asset Table ── */}
-          <section className="ana-section ana-section-table">
+          <section className="ana-section">
             <div className="ana-section-head">
               <span className="ana-section-num">02</span>
               <h2>
@@ -1217,35 +1225,14 @@ function InventoryAssetsForm({ inventoryCategory }) {
             <button type="button" className="ana-btn-add-row" onClick={addRow}>
               + Add Row
             </button>
+            <InventoryFormActions
+              onCancel={() => back(`${BASE}?cat=${encodeURIComponent(inventoryCategory)}`)}
+              onSave={handleSubmit}
+              disabled={busy}
+              invalid={!allValid && submitted}
+              notice={successMsg}
+            />
           </section>
-
-          {/* Footer */}
-          <div className="ana-footer">
-            <div className="ana-footer-info">
-              {!allValid && submitted && (
-                <span className="ana-footer-warn">
-                  Fix validation errors above before submitting
-                </span>
-              )}
-              {successMsg && (
-                <span className="ana-footer-success">{successMsg}</span>
-              )}
-            </div>
-            <div className="ana-footer-actions">
-              <button
-                type="button"
-                className="ana-btn-cancel"
-                onClick={() =>
-                  navigate(`${BASE}?cat=${encodeURIComponent(inventoryCategory)}`)
-                }
-              >
-                Cancel
-              </button>
-              <button type="button" className="ana-btn-submit" onClick={handleSubmit} disabled={busy}>
-                Save to Inventory
-              </button>
-            </div>
-          </div>
         </main>
       </div>
 
@@ -1268,33 +1255,24 @@ function InventoryAssetsForm({ inventoryCategory }) {
 const FORM_ENABLED_KEYS = new Set(ASSET_TYPE_TABS.map((t) => t.key));
 
 export default function AddNewAssets() {
-  const navigate = useNavigate();
-  const [searchParams, setSearchParams] = useSearchParams();
+  const { back } = useInventoryNavigation();
+  const [searchParams, update] = useInventoryQuery();
   const invFromUrl = searchParams.get("inv");
-  const initialKey = inventoryCategoryToKey(
+  const activeType = inventoryCategoryToKey(
     isValidInventoryCategory(invFromUrl) ? invFromUrl : "IT Assets",
   );
-  const [activeType, setActiveType] = useState(initialKey);
-
-  useEffect(() => {
-    if (isValidInventoryCategory(invFromUrl)) {
-      setActiveType(inventoryCategoryToKey(invFromUrl));
-    }
-  }, [invFromUrl]);
-
   const activeInventoryCategory = keyToInventoryCategory(activeType);
   const formEnabled = FORM_ENABLED_KEYS.has(activeType);
 
   const selectType = (key) => {
-    setActiveType(key);
-    setSearchParams({ inv: keyToInventoryCategory(key) }, { replace: true });
+    update({ inv: keyToInventoryCategory(key) });
   };
 
   return (
     <div className="ana-outer">
       <div className="ana-top-bar">
-        <button className="ana-back" onClick={() => navigate(`${BASE}?cat=${encodeURIComponent(activeInventoryCategory)}`)}>
-          ← Back to Inventory Management
+        <button className="ana-back" onClick={() => back(`${BASE}?cat=${encodeURIComponent(activeInventoryCategory)}`)}>
+          ← Back
         </button>
         <h1 className="ana-top-title">Add New Assets</h1>
       </div>

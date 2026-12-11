@@ -262,14 +262,51 @@ def register_tenant_guards(app, jwt) -> None:
     - URLs naming an employee of another tenant answer 404.
     """
     from flask import jsonify, request
+    from . import db
+    from .models.subscription import CompanySubscription
+    from .subscription_service import SubscriptionError, trial_expired
+
+    @app.errorhandler(SubscriptionError)
+    def _subscription_error(exc):
+        db.session.rollback()
+        return jsonify(success=False, code="SUBSCRIPTION_RESTRICTED", message=str(exc)), exc.status
 
     @jwt.token_verification_loader
     def _jwt_is_login_token(_jwt_header, jwt_data):
-        return is_session_token(jwt_data) and tenant_is_accessible(jwt_data.get("tenant_id"))
+        tenant_id = jwt_data.get("tenant_id") or DEFAULT_TENANT_ID
+        if not is_session_token(jwt_data) or not tenant_is_accessible(tenant_id):
+            return False
+        if int(tenant_id) != DEFAULT_TENANT_ID:
+            subscription = db.session.get(CompanySubscription, int(tenant_id))
+            if subscription is not None:
+                from .models.Admin_models import Admin
+                from .offboarding_service import employee_login_allowed
+
+                try:
+                    admin_id = int(jwt_data.get(app.config["JWT_IDENTITY_CLAIM"]))
+                except (TypeError, ValueError):
+                    admin_id = None
+                admin = db.session.get(Admin, admin_id) if admin_id is not None else None
+                if not employee_login_allowed(admin) or tenant_id_for_admin(admin) != int(tenant_id):
+                    request.environ["hrms.inactive_subscription_session"] = True
+                    return False
+            if trial_expired(subscription) and request.endpoint not in {
+                "auth.refresh_session", "auth.logout_session", "auth.request_sensitive_otp",
+                "auth.verify_sensitive_otp",
+            }:
+                if request.method not in {"GET", "HEAD", "OPTIONS"}:
+                    raise SubscriptionError("Your trial has ended. This workspace is read-only.", 403)
+                request.environ["hrms.expired_trial_read"] = True
+        return True
 
     @jwt.token_verification_failed_loader
     def _jwt_not_login_token(_jwt_header, jwt_payload):
-        if is_session_token(jwt_payload):
+        if request.environ.get("hrms.inactive_subscription_session"):
+            resp = jsonify(
+                success=False, code="invalid_session", error_code="SESSION_EXPIRED",
+                message="This account no longer has access.",
+            )
+        elif is_session_token(jwt_payload):
             resp = jsonify(success=False, code=TENANT_BLOCKED_CODE, message=TENANT_BLOCKED_MESSAGE)
         else:
             resp = jsonify(success=False, message="Invalid session token")

@@ -1,9 +1,10 @@
-import { useState } from 'react';
+import { useInventoryQuery } from './inventoryNavigation';
 import { DepartmentNocPanel } from '../../Manager/comps/DepartmentNocPanel';
 import './InventoryNocRequests.css';
 
 export default function InventoryNocRequests() {
-  const [statusFilter, setStatusFilter] = useState('Pending');
+  const [params, update] = useInventoryQuery();
+  const statusFilter = params.get('status') || 'Pending';
 
   return (
     <div className="inv-noc">
@@ -19,7 +20,7 @@ export default function InventoryNocRequests() {
               key={key}
               type="button"
               className={statusFilter === key ? 'is-on' : ''}
-              onClick={() => setStatusFilter(key)}
+              onClick={() => update({ status: key === 'Pending' ? null : key })}
             >
               {key === 'Uploaded' ? 'Cleared' : key}
             </button>

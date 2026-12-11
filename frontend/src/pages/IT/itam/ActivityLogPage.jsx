@@ -4,6 +4,7 @@ import { formatDateTimeDDMMYYYY } from "../../../utils/dateFormat";
 import { downloadActivityLogExcelAPI, fetchActivityLogAPI } from "../Data";
 import { ACTION_LABELS, activityActionsForScope } from "./contracts";
 import { INV_CATEGORIES } from "../inventoryCategories";
+import { positiveInt, useInventoryNavigation, useInventoryQuery } from "../InventoryPage/inventoryNavigation";
 import "./ActivityLogPage.css";
 
 function monthRange(ym) {
@@ -67,20 +68,23 @@ function deviceDetailLines(row) {
 
 export default function ActivityLogPage({ defaultScope = "inventory", embedded = false, initialMonth = "" }) {
   const navigate = useNavigate();
+  const { back } = useInventoryNavigation();
+  const [params, update] = useInventoryQuery();
   const isInventory = defaultScope === "inventory";
   const isParcel = defaultScope === "parcel";
   const lockScope = isParcel || embedded;
   const backTo = isInventory ? "/it/inventory" : "/it";
 
-  const [scope, setScope] = useState(defaultScope);
-  const [month, setMonth] = useState(() =>
-    /^\d{4}-\d{2}$/.test(initialMonth || "") ? initialMonth : "",
-  );
-  const [action, setAction] = useState("");
-  const [category, setCategory] = useState("");
-  const [q, setQ] = useState("");
-  const [qApplied, setQApplied] = useState("");
-  const [page, setPage] = useState(1);
+  const scopeParam = params.get("scope");
+  const scope = !lockScope && ["inventory", "it", "all"].includes(scopeParam) ? scopeParam : defaultScope;
+  const monthParam = params.get("month") ?? initialMonth;
+  const month = /^\d{4}-\d{2}$/.test(monthParam || "") ? monthParam : "";
+  const actionOptions = useMemo(() => activityActionsForScope(scope), [scope]);
+  const action = actionOptions.includes(params.get("action")) ? params.get("action") : "";
+  const category = INV_CATEGORIES.includes(params.get("category")) ? params.get("category") : "";
+  const qApplied = params.get("q") || "";
+  const [q, setQ] = useState(qApplied);
+  const page = positiveInt(params.get("page"));
   const [rows, setRows] = useState([]);
   const [pagination, setPagination] = useState({ page: 1, limit: 50, total: 0, totalPages: 1 });
   const [loading, setLoading] = useState(true);
@@ -88,18 +92,7 @@ export default function ActivityLogPage({ defaultScope = "inventory", embedded =
   const [error, setError] = useState("");
   const [exporting, setExporting] = useState(false);
 
-  useEffect(() => {
-    setScope(defaultScope);
-  }, [defaultScope]);
-
-  useEffect(() => {
-    if (/^\d{4}-\d{2}$/.test(initialMonth || "")) {
-      setMonth(initialMonth);
-      setPage(1);
-    }
-  }, [initialMonth]);
-
-  const actionOptions = useMemo(() => activityActionsForScope(scope), [scope]);
+  useEffect(() => setQ(qApplied), [qApplied]);
 
   const range = useMemo(() => monthRange(month), [month]);
 
@@ -180,7 +173,7 @@ export default function ActivityLogPage({ defaultScope = "inventory", embedded =
       <div className="alog-container">
         {!embedded ? (
           <header className="alog-topbar">
-            <button type="button" className="alog-back" onClick={() => navigate(backTo)}>
+            <button type="button" className="alog-back" onClick={() => isInventory ? back(backTo) : navigate(backTo)}>
               ← Back
             </button>
             <div className="alog-title-block">
@@ -219,11 +212,7 @@ export default function ActivityLogPage({ defaultScope = "inventory", embedded =
                 onChange={(e) => {
                   const nextScope = e.target.value;
                   const nextActions = activityActionsForScope(nextScope);
-                  setPage(1);
-                  setScope(nextScope);
-                  if (action && !nextActions.includes(action)) {
-                    setAction("");
-                  }
+                  update({ scope: nextScope, action: nextActions.includes(action) ? action : null, page: null });
                 }}
               >
                 <option value="inventory">Inventory movements</option>
@@ -238,20 +227,14 @@ export default function ActivityLogPage({ defaultScope = "inventory", embedded =
               type="month"
               value={month}
               aria-label={month ? "Month" : "All months"}
-              onChange={(e) => {
-                setPage(1);
-                setMonth(e.target.value);
-              }}
+              onChange={(e) => update({ month: e.target.value, page: null })}
             />
           </label>
           <label>
             Action
             <select
               value={action}
-              onChange={(e) => {
-                setPage(1);
-                setAction(e.target.value);
-              }}
+              onChange={(e) => update({ action: e.target.value, page: null })}
             >
               <option value="">All actions</option>
               {actionOptions.map((code) => (
@@ -266,10 +249,7 @@ export default function ActivityLogPage({ defaultScope = "inventory", embedded =
               Category
               <select
                 value={category}
-                onChange={(e) => {
-                  setPage(1);
-                  setCategory(e.target.value);
-                }}
+                onChange={(e) => update({ category: e.target.value, page: null })}
               >
                 <option value="">All categories</option>
                 {INV_CATEGORIES.map((c) => (
@@ -292,18 +272,14 @@ export default function ActivityLogPage({ defaultScope = "inventory", embedded =
               onChange={(e) => setQ(e.target.value)}
               onKeyDown={(e) => {
                 if (e.key === "Enter") {
-                  setPage(1);
-                  setQApplied(q.trim());
+                  update({ q: q.trim(), page: null });
                 }
               }}
             />
             <button
               type="button"
               className="alog-btn"
-              onClick={() => {
-                setPage(1);
-                setQApplied(q.trim());
-              }}
+              onClick={() => update({ q: q.trim(), page: null })}
             >
               Search
             </button>
@@ -394,7 +370,7 @@ export default function ActivityLogPage({ defaultScope = "inventory", embedded =
               type="button"
               className="alog-btn alog-btn--ghost"
               disabled={page <= 1 || loading}
-              onClick={() => setPage((p) => Math.max(1, p - 1))}
+              onClick={() => update({ page: page - 1 })}
             >
               Previous
             </button>
@@ -405,7 +381,7 @@ export default function ActivityLogPage({ defaultScope = "inventory", embedded =
               type="button"
               className="alog-btn alog-btn--ghost"
               disabled={page >= pagination.totalPages || loading}
-              onClick={() => setPage((p) => p + 1)}
+              onClick={() => update({ page: page + 1 })}
             >
               Next
             </button>

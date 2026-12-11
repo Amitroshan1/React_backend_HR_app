@@ -73,6 +73,7 @@ def app(tmp_path):
             Admin(id=3, tenant_id=2, email="acc@x.com", emp_id="A1", first_name="Two Acc", emp_type=ACCOUNTS, **common),
             Admin(id=4, tenant_id=2, email="beta@x.com", emp_id="E1", first_name="Beta", emp_type="Engineering", **common),
             Admin(id=5, tenant_id=2, email="hr@x.com", emp_id="H1", first_name="Two HR", emp_type=HR_TYPE, **common),
+            Admin(id=7, tenant_id=1, email="hr@x.com", emp_id="H1", first_name="One HR", emp_type=HR_TYPE, **common),
         ])
         db.session.flush()
         claim = ExpenseClaimHeader(
@@ -116,7 +117,8 @@ def _allowed(app, admin_id, rel):
     from website.secure_file_service import authorize_upload_access
 
     with app.test_request_context():
-        return authorize_upload_access(db.session.get(Admin, admin_id), rel, {})[0]
+        admin = db.session.get(Admin, admin_id)
+        return authorize_upload_access(admin, rel, {"emp_type": admin.emp_type, "tenant_id": admin.tenant_id})[0]
 
 
 @pytest.mark.parametrize(
@@ -125,10 +127,10 @@ def _allowed(app, admin_id, rel):
         # (path, tenant-1 caller allowed?, tenant-2 caller allowed?) — privileged callers 1 and 3.
         ("payslips/p2.pdf", True, False),
         ("payslips/p4.pdf", False, True),
-        ("noc/n2.pdf", True, False),
+        ("noc/n2.pdf", False, False),
         ("signatures/2/v1.png", True, False),
         ("expenses/E1_40_1_taxi.pdf", False, True),
-        ("queries/q40_abc.pdf", False, True),
+        ("queries/q40_abc.pdf", False, False),
         ("assets/E1/pic.png", True, False),
         ("t2-banner.png", False, True),
         ("tenants/2/news/abc/t2.txt", False, True),
@@ -139,6 +141,14 @@ def _allowed(app, admin_id, rel):
 def test_privileged_roles_only_reach_own_tenant_files(app, rel, tenant1_admin, tenant2_admin):
     assert _allowed(app, 1, rel) is tenant1_admin
     assert _allowed(app, 3, rel) is tenant2_admin
+
+
+def test_hr_files_require_department_access_and_the_correct_company(app):
+    assert _allowed(app, 7, "noc/n2.pdf") is True
+    assert _allowed(app, 5, "noc/n2.pdf") is False
+    assert _allowed(app, 5, "queries/q40_abc.pdf") is True
+    assert _allowed(app, 7, "queries/q40_abc.pdf") is False
+    assert _allowed(app, 4, "queries/q40_abc.pdf") is True
 
 
 def test_employee_media_is_tenant_scoped(app):

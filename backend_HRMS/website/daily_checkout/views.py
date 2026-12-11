@@ -180,6 +180,11 @@ def inbox():
         return _ok({"requests": [serialize_request(r) for r in rows]})
     params = laptop_list_params(FULL_LIST)
     query = it_query(DailyCheckoutRequest)
+    if "request_id" in request.args:
+        request_id = request.args.get("request_id", type=int)
+        if not request_id or request_id < 1:
+            return _err("Invalid request ID", 400)
+        query = query.filter(DailyCheckoutRequest.id == request_id)
     if status:
         query = query.filter(db.func.lower(DailyCheckoutRequest.status) == status.strip().lower())
     page = params.page or 1

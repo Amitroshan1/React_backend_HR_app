@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useCallback, useEffect, useRef } from 'react';
+import React, { useState, useMemo, useCallback, useEffect } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { FiSun, FiStar, FiRefreshCw, FiPlus } from 'react-icons/fi';
 import { ApplyLeaveModal } from './ApplyLeaveModal';
@@ -10,6 +10,8 @@ import { formatDate } from '../../utils/dateFormat';
 import { getAccessToken } from "../../utils/authSession";
 import { formatLeaveDays, isLikelyNetworkError, parseLeaveDays } from "../../utils/networkStatus";
 import { useNetworkOnline } from "../../hooks/useNetworkOnline";
+import { useEmployeeRequestHistory } from "./useEmployeeRequestHistory";
+import { RequestHistoryMore } from "./RequestHistoryMore";
 
 const API_BASE_URL = "/api/leave";
 
@@ -32,18 +34,19 @@ export const Leaves= () => {
     const navigate = useNavigate();
     const { userData, refreshUserData, shellStatus } = useUser();
     const online = useNetworkOnline();
-    const [requests, setRequests] = useState([]);
     const [isModalOpen, setIsModalOpen] = useState(false);
-    const [loadingRequests, setLoadingRequests] = useState(true);
     const [period, setPeriod] = useSearchParams();
     const filterYear = period.get("year") || "";
     const filterMonth = period.get("month") || "";
-    const [yearBounds, setYearBounds] = useState(null);
-    const [usage, setUsage] = useState(null);
-    const [requestsError, setRequestsError] = useState(false);
+    const history = useEmployeeRequestHistory(`${API_BASE_URL}/LeaveDetails?${period}`);
+    const { yearBounds, usage, loading: loadingRequests, reload: fetchLeaveRequests } = history;
+    const requests = history.requests.map(app => ({
+        id: app.id, type: app.leave_type, from: app.start_date, to: app.end_date,
+        paidDays: app.deducted_days ?? 0, unpaidDays: app.extra_days ?? 0,
+        status: app.status || "Pending", reason: app.reason || "",
+    }));
     const [cancellingId, setCancellingId] = useState(null);
     const [changeSource, setChangeSource] = useState(null);
-    const requestController = useRef(null);
     const currentYear = new Date().getFullYear();
     const [firstYear, lastYear] = yearBounds || [currentYear, currentYear];
     const yearOptions = Array.from({ length: lastYear - firstYear + 1 }, (_, index) => lastYear - index);
@@ -111,42 +114,7 @@ export const Leaves= () => {
         ];
     }, [userData.leave_balance, navigate, shellStatus]);
 
-    const fetchLeaveRequests = useCallback(async () => {
-        requestController.current?.abort();
-        const controller = new AbortController();
-        requestController.current = controller;
-        setLoadingRequests(true);
-        setRequestsError(false);
-        try {
-            const token = getAccessToken();
-            const response = await fetch(`${API_BASE_URL}/LeaveDetails?${period}`, {
-                headers: token ? { Authorization: `Bearer ${token}` } : {},
-                signal: controller.signal,
-            });
-            if (!response.ok) throw new Error("Leave history could not be loaded");
-            const result = await response.json();
-            if (controller.signal.aborted) return;
-            setRequests(result.applications.map(app => ({
-                id: app.id, type: app.leave_type, from: app.start_date, to: app.end_date,
-                paidDays: app.deducted_days ?? 0, unpaidDays: app.extra_days ?? 0,
-                status: app.status || "Pending", reason: app.reason || "",
-            })));
-            setYearBounds(result.history_year_bounds);
-            setUsage(result.usage);
-        } catch {
-            if (!controller.signal.aborted) {
-                setRequests([]);
-                setRequestsError(true);
-            }
-        } finally {
-            if (!controller.signal.aborted) setLoadingRequests(false);
-        }
-    }, [period]);
-
-    useEffect(() => () => requestController.current?.abort(), []);
-
     useRefreshOnNavigate(() => {
-        fetchLeaveRequests();
         refreshUserData({ force: false });
     });
 
@@ -374,7 +342,7 @@ export const Leaves= () => {
                 <div className="leave-table-container">
                     {loadingRequests ? (
                         <p role="status">Loading requests…</p>
-                    ) : requestsError ? (
+                    ) : history.error && !history.hasMore ? (
                         <p role="alert">Leave history could not be loaded. <button type="button" onClick={fetchLeaveRequests}>Retry</button></p>
                     ) : requests.length === 0 ? (
                         <p>No leave requests found{filterYear ? " for the selected period" : ""}.</p>
@@ -429,6 +397,7 @@ export const Leaves= () => {
                         </table>
                     )}
                 </div>
+                <RequestHistoryMore history={history} />
             </div>
             
             {changeSource && (

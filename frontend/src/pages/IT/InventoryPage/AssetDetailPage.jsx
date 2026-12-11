@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { useNavigate, useParams, useSearchParams } from "react-router-dom";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useLocation, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { toast } from "react-toastify";
 import {
   ArrowLeft,
@@ -10,6 +10,8 @@ import {
   X,
 } from "lucide-react";
 import ClickableImage from "../../../components/ClickableImage";
+import InventoryPhoto from "./InventoryPhoto";
+import { useInventoryNavigation } from "./inventoryNavigation";
 import { isItamFlagEnabled } from "../../../utils/itamFlags";
 import {
   deleteAssetUnitAPI,
@@ -119,6 +121,8 @@ export default function AssetDetailPage() {
   const { itemId } = useParams();
   const [searchParams] = useSearchParams();
   const navigate = useNavigate();
+  const { key: navigationKey, state: navigationState } = useLocation();
+  const { back } = useInventoryNavigation();
   const { requestRemark } = useTransitionRemark();
   const { runUpload, busy } = useInventoryUpload();
 
@@ -143,6 +147,12 @@ export default function AssetDetailPage() {
   const [deviceTypes, setDeviceTypes] = useState(["EVT", "DVT", "PVT", "DV"]);
   const draftPhotosRef = useRef([]);
   const photoDirtyRef = useRef(false);
+  const activeEntry = useRef(navigationKey);
+
+  useLayoutEffect(() => {
+    activeEntry.current = navigationKey;
+    return () => { activeEntry.current = null; };
+  }, [navigationKey]);
 
   useEffect(() => {
     fetchDeviceTypesAPI()
@@ -188,10 +198,7 @@ export default function AssetDetailPage() {
       const idx = hintIdx >= 0 ? hintIdx : 0;
       setUnitIndex(idx);
       setForm(formFrom(localItem, localUnits[idx] || null));
-      const initialPhotos = localUnits[idx]?.photos?.length
-        ? localUnits[idx].photos
-        : (localItem.photos || []);
-      replacePhotos(initialPhotos, false);
+      replacePhotos([], false);
       setTab("details");
       setEditing(startInEdit);
     } catch (err) {
@@ -220,7 +227,9 @@ export default function AssetDetailPage() {
   const brandModel = unit
     ? getUnitBrandModelDisplay(unit, inventoryCategory)
     : { primary: "—", secondary: "" };
-  const storedPhotos = unit?.photos?.length ? unit.photos : (item?.photos || []);
+  const photoOwner = unit || item;
+  const ownerPhotos = photoOwner?.photos || [];
+  const storedPhotos = ownerPhotos.length ? ownerPhotos : (photoOwner?.displayPhotos || []);
   const photos = draftPhotos.length || photoDirty ? draftPhotos : storedPhotos;
   const receipts = item?.receipts || [];
   const timelineOn = isItamFlagEnabled("itam_timeline_v1");
@@ -237,14 +246,14 @@ export default function AssetDetailPage() {
 
   const startEdit = () => {
     setForm(formFrom(item, unit));
-    replacePhotos(storedPhotos, false);
+    replacePhotos([], false);
     setEditing(true);
     setTab("details");
   };
 
   const cancelEdit = () => {
     setForm(formFrom(item, unit));
-    replacePhotos(storedPhotos, false);
+    replacePhotos([], false);
     setEditing(false);
   };
 
@@ -259,7 +268,7 @@ export default function AssetDetailPage() {
       const encoded = await runUpload("Preparing photos…", ({ signal, setProgress }) =>
         encodeInventoryFiles(files, { imagesOnly: true, signal, onProgress: setProgress }),
       );
-      replacePhotos((prev) => [...prev, ...encoded.map((e) => e.data)], true);
+      replacePhotos((prev) => [...encoded.map((e) => e.data), ...(photoDirtyRef.current ? prev : ownerPhotos)], true);
       if (!editing) setEditing(true);
     } catch (err) {
       if (!isUploadAbort(err)) toastITApiFailure(err, "Could not read that photo. Use a JPG or PNG.");
@@ -290,7 +299,7 @@ export default function AssetDetailPage() {
           location: form.location.trim() || null,
           notes: form.notes.trim() || null,
           purchase_date: form.purchaseDate || null,
-          ...(shouldSavePhotos ? { photos: photosToSave } : {}),
+          ...(shouldSavePhotos && !unit ? { photos: photosToSave } : {}),
         });
         let unitRes = null;
         if (unit?.id) {
@@ -327,10 +336,11 @@ export default function AssetDetailPage() {
       await syncITDataFromAPI().catch(() => {});
       notifyInventoryChange();
       toast.success("Asset saved.");
+      if (activeEntry.current !== navigationKey) return;
       setEditing(false);
       navigate(
         inventoryAssetPath(item.id, inventoryCategory, savedUnit?.id ? { unit: savedUnit.id } : {}),
-        { replace: true },
+        { replace: true, state: navigationState },
       );
       await load();
     } catch (err) {
@@ -369,7 +379,7 @@ export default function AssetDetailPage() {
         await syncRemovedITFromAPI({ quiet: true }).catch(() => {});
         notifyInventoryChange();
         toast.success("Moved to Dead Assets.");
-        navigate(deadAssetsPath(inventoryCategory));
+        if (activeEntry.current === navigationKey) navigate(deadAssetsPath(inventoryCategory), { replace: true });
       } catch (err) {
         toastITApiFailure(err, "Could not remove this asset.");
       }
@@ -419,7 +429,7 @@ export default function AssetDetailPage() {
         await syncRemovedITFromAPI({ quiet: true }).catch(() => {});
         toast.success(res?.message || `${qty} moved to Dead Assets.`);
         setQtyAction(null);
-        navigate(deadAssetsPath(inventoryCategory));
+        if (activeEntry.current === navigationKey) navigate(deadAssetsPath(inventoryCategory), { replace: true });
         return;
       }
       const saved = res?.item ? toLocalInventory(res.item) : null;
@@ -450,7 +460,7 @@ export default function AssetDetailPage() {
   if (!item) {
     return (
       <div className="adp-page">
-        <button type="button" className="adp-back" onClick={() => navigate(backTo)}>
+        <button type="button" className="adp-back" onClick={() => back(backTo)}>
           <ArrowLeft size={16} /> Back to inventory
         </button>
         <p className="adp-muted">This asset was not found.</p>
@@ -476,7 +486,7 @@ export default function AssetDetailPage() {
   return (
     <div className="adp-page">
       <header className="adp-top">
-        <button type="button" className="adp-back" onClick={() => navigate(backTo)}>
+        <button type="button" className="adp-back" onClick={() => back(backTo)}>
           <ArrowLeft size={16} /> Back
         </button>
         <div className="adp-top-main">
@@ -519,10 +529,11 @@ export default function AssetDetailPage() {
               key={u.id || i}
               type="button"
               className={`adp-unit${i === unitIndex ? " adp-unit--on" : ""}`}
+              disabled={saving || uploadingPhotos || busy}
               onClick={() => {
                 setUnitIndex(i);
                 setForm(formFrom(item, u));
-                replacePhotos(u.photos?.length ? u.photos : (item.photos || []), false);
+                replacePhotos([], false);
                 setEditing(false);
               }}
             >
@@ -645,12 +656,12 @@ export default function AssetDetailPage() {
             ) : (
               <>
                 <div className="adp-photo-main">
-                  <ClickableImage src={photos[0]} alt="" />
+                  <InventoryPhoto src={photos[0]} alt="Asset photo" />
                 </div>
                 {photos.length > 1 && (
                   <div className="adp-photo-strip">
                     {photos.slice(1).map((src, i) => (
-                      <ClickableImage key={i} src={src} alt="" className="adp-thumb" />
+                      <InventoryPhoto key={i} src={src} alt={`Asset photo ${i + 2}`} className="adp-thumb" />
                     ))}
                   </div>
                 )}

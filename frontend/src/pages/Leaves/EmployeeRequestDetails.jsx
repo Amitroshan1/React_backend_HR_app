@@ -16,7 +16,6 @@ function DecisionHistory({ entries, empty }) {
         <li key={index}>
           <strong>{entry.status || entry.action}{entry.step && ` · ${entry.step}`}</strong>
           <span>{entry.name || "Reviewer not recorded"}{entry.actor_role && ` (${entry.actor_role})`} · {formatDateTimeIST(entry.at, "Date not recorded")}</span>
-          {entry.day && <span>Affected date {dateRange(entry.day, entry.end_day || entry.day)}</span>}
           {entry.previous?.start_date && entry.start_date && (
             <span>Dates: {dateRange(entry.previous.start_date, entry.previous.end_date)} → {dateRange(entry.start_date, entry.end_date)}</span>
           )}
@@ -86,22 +85,6 @@ export function EmployeeRequestDetails({ kind }) {
           <section className="request-detail-card">
             <h2><FiClock aria-hidden="true" /> Approval history</h2>
             <DecisionHistory entries={request.decisions} empty={request.status === "Pending" ? "Awaiting a decision." : "No approval history was recorded."} />
-          </section>
-          <section className="request-detail-card">
-            <h2>Attendance changes</h2>
-            {!request.changes.length && <p className="request-detail-muted">No attendance changes were requested for this request.</p>}
-            {request.changes.map(change => (
-              <article className="request-detail-change" key={change.id}>
-                <header><h3>{dateRange(change.start_date, change.end_date)}</h3><Status value={change.status} /></header>
-                <dl className="request-detail-facts">
-                  <div><dt>From</dt><dd>{change.original_type}{change.original_status && ` · ${change.original_status}`}</dd></div>
-                  <div><dt>{change.status === "Approved" ? "Approved outcome" : "Requested outcome"}</dt><dd>{change.outcome}</dd></div>
-                  <div><dt>Submitted</dt><dd>{formatDateTimeIST(change.created_at)}</dd></div>
-                </dl>
-                {change.reason && <><h4>Reason for change</h4><p className="request-detail-text">{change.reason}</p></>}
-                <DecisionHistory entries={change.decisions} empty="No decisions recorded for this change." />
-              </article>
-            ))}
           </section>
         </>
       )}

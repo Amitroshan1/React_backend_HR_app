@@ -47,6 +47,9 @@ const HEAVY_MEDIA_KEYS = new Set([
   "assignmentPhotos",
   "receipts",
   "individualPhoto",
+  "displayPhotos",
+  "assetPhoto",
+  "shipmentPhoto",
 ]);
 
 /** Keep short file/signed URLs. Drop inline data URLs so localStorage stays under quota. */
@@ -1056,16 +1059,17 @@ const _tokenHeaders = () => {
 };
 
 async function _itFetch(path, { method = "GET", body, headers = {}, signal } = {}) {
+  const multipart = body instanceof FormData;
   const res = await fetch(`${IT_API_BASE}${path}`, {
     method,
     signal,
     credentials: "include",
     headers: {
-      "Content-Type": "application/json",
+      ...(!multipart && { "Content-Type": "application/json" }),
       ..._tokenHeaders(),
       ...headers,
     },
-    body: body !== undefined ? JSON.stringify(body) : undefined,
+    body: multipart || body === undefined ? body : JSON.stringify(body),
   });
   const data = await res.json().catch(() => ({}));
   if (!res.ok || data?.success === false) {
@@ -1073,6 +1077,17 @@ async function _itFetch(path, { method = "GET", body, headers = {}, signal } = {
   }
   return data;
 }
+
+export const inventoryImportTemplateAPI = (selection) =>
+  _itFetch(`/inventory/items/bulk-import?${new URLSearchParams(selection)}`);
+
+export const inventoryImportAPI = (selection, file, reviewToken) => {
+  const body = new FormData();
+  Object.entries(selection).forEach(([key, value]) => body.set(key, value));
+  body.set("file", file);
+  if (reviewToken) body.set("review_token", reviewToken);
+  return _itFetch("/inventory/items/bulk-import", { method: "POST", body });
+};
 
 /** User-visible message from IT API / network errors (for react-toastify). */
 export function getITApiErrorMessage(
@@ -1108,7 +1123,8 @@ const _toLocalInventory = (item) => {
     inventory_category: item.inventory_category,
     inventoryCategory: item.inventory_category || item.inventoryCategory,
     hwType: item.hw_type || null,
-    photos: item.photos || [],
+    photos: _photoList(item.photos),
+    displayPhotos: _photoList(item.displayPhotos),
     totalQuantity: Number(item.totalQuantity ?? item.total_quantity ?? 0),
     availableQuantity: Number(item.availableQuantity ?? item.available_quantity ?? 0),
     assignedQuantity: Number(item.assignedQuantity ?? item.assigned_quantity ?? 0),
@@ -1156,7 +1172,8 @@ const _toLocalUnit = (u) => ({
         },
   assignedDate: u.assignedDate || null,
   assetTag: u.assetTag || "",
-  photos: u.photos || [],
+  photos: _photoList(u.photos),
+  displayPhotos: _photoList(u.displayPhotos),
   assignmentPhotos: u.assignmentPhotos || [],
   repairDate: u.repairDate || null,
   lastRemark: u.lastRemark || u.last_remark || null,
@@ -1260,6 +1277,7 @@ const _toLocalParcelExport = (r) => ({
   assets: (r.assets || []).map((a) => ({
     id: a.id,
     assetUnitId: a.assetUnitId ?? a.asset_unit_id ?? null,
+    inventoryItemId: a.inventoryItemId ?? null,
     assetName: a.assetName || "",
     serialNo: a.serialNo || a.serialNumber || "",
     brand: a.brand || "",
@@ -1275,6 +1293,8 @@ const _toLocalParcelExport = (r) => ({
     projectCode: a.projectCode || a.project_code || "",
     purchaseDate: a.purchaseDate || a.purchase_date || "",
     individualPhoto: _photoUrl(a.individualPhoto),
+    assetPhoto: _photoUrl(a.assetPhoto),
+    shipmentPhoto: _photoUrl(a.shipmentPhoto),
   })),
   photos: _photoList(r.photos),
 });
@@ -1504,12 +1524,13 @@ export const createHardwareUnitsAPI = async ({
       remark: remark || notes || null,
       units: rows.map((r) => {
         const unitNotes = String(r.remarks || r.notes || "").trim() || null;
-        const mobileTablet = isMobileTabletHwType(hwType);
+        const registeredAsset = category === "Vehicle" || category === "Equipment";
+        const mobileTablet = !registeredAsset && isMobileTabletHwType(hwType);
         const modelValue = mobileTablet ? (r.make || r.model || "") : r.model;
         const laptopCode = String(r.model || "").trim();
         return {
-          // Unique unit key is Laptop/Desktop Code (model), not serial.
-          unit_code: mobileTablet ? null : (laptopCode || r.serialNumber),
+          // Vehicle registration and equipment tags identify units, even when they share a model.
+          unit_code: mobileTablet ? null : (registeredAsset ? r.serialNumber : laptopCode || r.serialNumber),
           asset_name: assetName,
           category,
           hw_type: hwType,

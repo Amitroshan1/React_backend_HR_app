@@ -121,6 +121,9 @@ export function crumbsForAdminPath(pathname, search = '') {
     return [commandCenterCrumbItem(), { label: 'Platform Analytics' }];
   }
   if (p.startsWith('/admin/customers')) {
+    if (p === '/admin/customers/plans') {
+      return [commandCenterCrumbItem(), { label: 'Plans & Pricing' }];
+    }
     if (registerCompany) {
       return [
         commandCenterCrumbItem(),

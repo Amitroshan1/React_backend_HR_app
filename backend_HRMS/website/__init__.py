@@ -6,6 +6,8 @@ from flask_migrate import Migrate
 from flask_cors import CORS
 from flask_jwt_extended import JWTManager
 from dotenv import load_dotenv
+from sqlalchemy import inspect
+from sqlalchemy.exc import SQLAlchemyError
 import os
 
 # Load .env
@@ -37,6 +39,7 @@ def create_app():
     app.config['SECRET_KEY'] = os.getenv("SECRET_KEY")
     app.config['SQLALCHEMY_DATABASE_URI'] = os.getenv("DATABASE_URI")
     app.config['SQLALCHEMY_TRACK_MODIFICATIONS'] = False
+    app.config["NOTIFICATION_STATE_READY"] = False
 
     from .db_perf import engine_options_from_env, env_flag
 
@@ -277,6 +280,7 @@ def create_app():
     from .models.tenant_crypto_key import TenantCryptoKey  # noqa: F401
     from .models.payroll_finance_fact import PayrollFinanceFact  # noqa: F401
     from .models.tenant import Tenant  # noqa: F401 — register for db.create_all
+    from .models.subscription import CompanySubscription, SubscriptionCatalog
     from .models.tenant_kyb import (  # noqa: F401 — register for db.create_all
         TenantKybDocument,
         TenantKybInvite,
@@ -301,7 +305,7 @@ def create_app():
     from .models.education import Education, UploadDoc
     from .models.family_models import FamilyDetails
     from .models.prev_com import PreviousCompany
-    from .models.notification import Notification
+    from .models.notification import Notification, NotificationState
     from .models.master_data import MasterData
     from .models.leave_accrual_log import LeaveAccrualLog
     from .models.holiday_calendar import HolidayCalendar
@@ -3058,6 +3062,16 @@ def create_app():
         except Exception as e:
             app.logger.warning("schema align skipped: %s", e)
         try:
+            try:
+                NotificationState.__table__.create(bind=db.engine, checkfirst=True)
+            except SQLAlchemyError:
+                # Another worker may have created the table during startup.
+                if not inspect(db.engine).has_table(NotificationState.__tablename__):
+                    raise
+            app.config["NOTIFICATION_STATE_READY"] = True
+        except SQLAlchemyError:
+            app.logger.exception("Notification delivery state table is unavailable")
+        try:
             _ensure_upload_doc_identity_columns()
             _ensure_ctc_breakup_columns()
             _ensure_parcel_name_columns()
@@ -3106,6 +3120,8 @@ def create_app():
             _backfill_admin_employment_status()
             _ensure_deployed_customers_table()
             _ensure_tenants_table()
+            SubscriptionCatalog.__table__.create(bind=db.engine, checkfirst=True)
+            CompanySubscription.__table__.create(bind=db.engine, checkfirst=True)
             from .tenant_migrations import ensure_company_country_columns, ensure_tenant_kyc_status_column
 
             ensure_company_country_columns(db.engine, app.logger)

@@ -1,11 +1,11 @@
 
 import { useState, useMemo, useEffect, useCallback } from "react";
-import { useNavigate, useSearchParams } from "react-router-dom";
+import { positiveInt, useInventoryNavigation, useInventoryQuery } from "../inventoryNavigation";
 import { toast } from "react-toastify";
 import { useRefreshOnNavigate } from "../../../../hooks/useRefreshOnNavigate";
-import ClickableImage from "../../../../components/ClickableImage";
+import InventoryPhoto from "../InventoryPhoto";
 import { openImageInNewTab } from "../../../../utils/openImageInNewTab";
-import {getInventoryFromStorage, getParcelExports, getParcelImports, toastITApiFailure, syncParcelsFromAPI} from "../../Data";
+import {getParcelExports, getParcelImports, toastITApiFailure, syncParcelsFromAPI} from "../../Data";
 import {
   formatParcelBrandModel,
   getParcelAssetDisplayName,
@@ -56,16 +56,6 @@ function photoSrc(value) {
     return src;
   }
   return "";
-}
-
-function linePhoto(shipment, line) {
-  const own = photoSrc(line?.individualPhoto);
-  if (own) return own;
-  const name = String(line?.assetName || shipment?.assetName || "").trim().toLowerCase();
-  if (!name) return "";
-  const rows = getInventoryFromStorage() || [];
-  const match = rows.find((row) => String(row?.name || "").trim().toLowerCase() === name);
-  return photoSrc(match?.photos);
 }
 
 // ─── Shared modal primitives ──────────────────────────────────────────────────
@@ -178,11 +168,6 @@ function PhotoGalleryModal({ photos, title, onClose }) {
 function DetailsModal({ asset, onClose }) {
   if (!asset) return null;
 
-  const photoBySerial = {};
-  asset.assets?.forEach((a) => {
-    if (a.serialNo) photoBySerial[a.serialNo] = a.individualPhoto || null;
-  });
-
   const serialNumbers = asset.serialNumbers?.length
     ? asset.serialNumbers
     : asset.assets?.map((a) => a.serialNo).filter(Boolean) ?? [];
@@ -217,10 +202,10 @@ function DetailsModal({ asset, onClose }) {
                 {asset.assets.map((a, idx) => (
                   <li key={a.id || idx} className="pcl-sn-item-rich">
                     <div className="pcl-sn-photo-cell">
-                      {linePhoto(asset, a)
+                      {a.individualPhoto
                         ? (
-                          <ClickableImage
-                            src={linePhoto(asset, a)}
+                          <InventoryPhoto
+                            src={a.individualPhoto}
                             alt={a.assetName || a.serialNo || "Exported asset"}
                             className="pcl-sn-indiv-photo"
                           />
@@ -245,6 +230,12 @@ function DetailsModal({ asset, onClose }) {
                       {a.purchaseDate ? (
                         <div className="pcl-sn-asset-meta">Purchase: {formatDate(a.purchaseDate)}</div>
                       ) : null}
+                      {a.assetPhoto && a.shipmentPhoto && a.assetPhoto !== a.shipmentPhoto && (
+                        <div className="pcl-sn-asset-meta">
+                          <span>Shipment photo</span>
+                          <InventoryPhoto src={a.shipmentPhoto} alt="Shipment photo" className="pcl-sn-indiv-photo" />
+                        </div>
+                      )}
                       <span className="pcl-sn-code">{a.serialNo || a.unitCode || "—"}</span>
                     </div>
                   </li>
@@ -259,18 +250,6 @@ function DetailsModal({ asset, onClose }) {
               <ul className="pcl-sn-list pcl-sn-list-rich">
                 {serialNumbers.map((sn) => (
                   <li key={sn} className="pcl-sn-item-rich">
-                    <div className="pcl-sn-photo-cell">
-                      {photoSrc(photoBySerial[sn])
-                        ? (
-                          <ClickableImage
-                            src={photoSrc(photoBySerial[sn])}
-                            alt={sn}
-                            className="pcl-sn-indiv-photo"
-                          />
-                        )
-                        : <div className="pcl-sn-no-photo">No Photo</div>
-                      }
-                    </div>
                     <span className="pcl-sn-code">{sn}</span>
                   </li>
                 ))}
@@ -307,8 +286,8 @@ function ImportDetailsModal({ asset, onClose }) {
 
 // ─── Main Component ───────────────────────────────────────────────────────────
 export default function Parcel() {
-  const navigate = useNavigate();
-  const [searchParams, setSearchParams] = useSearchParams();
+  const { open, back } = useInventoryNavigation();
+  const [searchParams, update] = useInventoryQuery();
   const tabParam = searchParams.get("tab");
   const view = tabParam === "log" ? "log" : tabParam === "history" ? "history" : "parcels";
   const isLog = view === "log";
@@ -316,24 +295,12 @@ export default function Parcel() {
   const monthFilter = /^\d{4}-\d{2}$/.test(searchParams.get("month") || "")
     ? searchParams.get("month")
     : "";
-  const recordsSide = searchParams.get("side") === "exported" ? "exported" : "imported";
+  const activeTab = searchParams.get("side") === "exported" ? "exported" : "imported";
+  const exportCategory = searchParams.get("category") || "All";
+  const search = searchParams.get("q") || "";
 
   const [importedData, setImportedData] = useState([]);
   const [exportedData, setExportedData] = useState([]);
-  const [manualTab,         setManualTab]         = useState(null);
-  const [exportCategory,    setExportCategory]    = useState("All");
-  const [search,            setSearch]            = useState("");
-  const [page,              setPage]              = useState(1);
-  const navKey = `${view}|${monthFilter}|${recordsSide}`;
-  const [navSeen, setNavSeen] = useState(navKey);
-  if (navSeen !== navKey) {
-    setNavSeen(navKey);
-    setManualTab(null);
-    setExportCategory("All");
-    setSearch("");
-    setPage(1);
-  }
-  const activeTab = manualTab || recordsSide;
 
   const [detailAsset,   setDetailAsset]   = useState(null);
   const [importDetail,  setImportDetail]  = useState(null);
@@ -348,9 +315,9 @@ export default function Parcel() {
       if ((extra.side === "exported" || extra.side === "imported") && extra.month) {
         params.side = extra.side;
       }
-      setSearchParams(params);
+      open({ pathname: "/it/inventory/parcels", search: new URLSearchParams(params).toString() });
     },
-    [setSearchParams],
+    [open],
   );
 
   const clearMonthFilter = useCallback(() => {
@@ -374,7 +341,7 @@ export default function Parcel() {
     }
   }, []);
 
-  useRefreshOnNavigate(loadData);
+  useRefreshOnNavigate(loadData, [], { includeSearch: false });
 
   useEffect(() => {
     window.addEventListener("inventory-updated", loadData);
@@ -436,25 +403,13 @@ export default function Parcel() {
   }, [rawData, search, activeTab, exportCategory]);
 
   const totalPages = Math.max(1, Math.ceil(filtered.length / PER_PAGE));
+  const page = Math.min(positiveInt(searchParams.get("page")), totalPages);
   const paginated  = filtered.slice((page - 1) * PER_PAGE, page * PER_PAGE);
 
   // ── Handlers ───────────────────────────────────────────────────────────────
-  const handleTabChange = useCallback((tab) => {
-    setManualTab(tab);
-    setExportCategory("All");
-    setSearch("");
-    setPage(1);
-  }, []);
-
-  const handleExportCategoryChange = useCallback((catId) => {
-    setExportCategory(catId);
-    setPage(1);
-  }, []);
-
-  const handleSearchChange = (e) => {
-    setSearch(e.target.value);
-    setPage(1);
-  };
+  const handleTabChange = (side) => update({ side, category: null, q: null, page: null });
+  const handleExportCategoryChange = (category) => update({ category: category === "All" ? null : category, page: null });
+  const handleSearchChange = (e) => update({ q: e.target.value, page: null });
 
   const openDetailModal = (row) => {
     if (activeTab === "exported") setDetailAsset(row);
@@ -467,7 +422,7 @@ export default function Parcel() {
 
       {/* Top Bar */}
       <div className="pcl-topbar">
-        <button type="button" className="pcl-back-btn" onClick={() => navigate("/it/inventory")}>
+        <button type="button" className="pcl-back-btn" onClick={() => back(isLog || isHistory ? "/it/inventory/parcels" : "/it/inventory")}>
           ← Back
         </button>
         <div className="pcl-topbar-right">
@@ -549,14 +504,14 @@ export default function Parcel() {
           <button
             type="button"
             className="pcl-btn-import"
-            onClick={() => navigate("/it/inventory/add-import")}
+            onClick={() => open("/it/inventory/add-import")}
           >
             + Add in Import
           </button>
           <button
             type="button"
             className="pcl-btn-export"
-            onClick={() => navigate("/it/inventory/ready-export")}
+            onClick={() => open("/it/inventory/ready-export")}
           >
             ✈ Ready for Export
           </button>
@@ -605,7 +560,7 @@ export default function Parcel() {
             <button
               type="button"
               className="pcl-search-clear"
-              onClick={() => { setSearch(""); setPage(1); }}
+              onClick={() => update({ q: null, page: null })}
               aria-label="Clear search"
             >
               ×
@@ -719,7 +674,7 @@ export default function Parcel() {
               type="button"
               className="pcl-page-btn"
               disabled={page === 1}
-              onClick={() => setPage((p) => p - 1)}
+              onClick={() => update({ page: page - 1 })}
             >
               ← Prev
             </button>
@@ -728,7 +683,7 @@ export default function Parcel() {
               type="button"
               className="pcl-page-btn"
               disabled={page === totalPages}
-              onClick={() => setPage((p) => p + 1)}
+              onClick={() => update({ page: page + 1 })}
             >
               Next →
             </button>

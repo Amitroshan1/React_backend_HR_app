@@ -209,19 +209,10 @@ def _ensure_leave_balance(admin_id):
     return leave_balance, True
 
 
-def _notify_employee(admin_id, title, body, entity_key_id=None):
-    from ..models.notification import Notification
+def _notify_employee(admin_id, title, body, *, event):
+    from ..notification_service import record_notification
 
-    db.session.add(
-        Notification(
-            recipient_admin_id=admin_id,
-            notif_type="leave_accrual",
-            title=title,
-            body=body,
-            entity_type="leave_accrual",
-            entity_id=entity_key_id,
-        )
-    )
+    record_notification(admin_id, "leave_accrual", title, body, None, event=event)
 
 
 def _month_name(run_date_or_month, year=None):
@@ -407,12 +398,14 @@ def _send_credit_notifications(admin, run_date, credit_notes, leave_balance):
                     f"Privilege leave carried forward: {pl_carried:g} days "
                     f"(maximum {PL_CARRY_FORWARD_CAP:g})."
                 ),
+                event=f"year_reset:{run_date.year}",
             )
         if parts:
             _notify_employee(
                 admin.id,
                 f"Leave credited for {month_label}",
                 " ".join(parts),
+                event=f"credit:{run_date:%Y-%m}:" + "+".join(sorted(kind for kind, _, _ in credit_notes if kind != "YEAR_RESET")),
             )
         LeaveAccrualLog.query.filter(
             LeaveAccrualLog.admin_id == admin.id,

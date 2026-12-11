@@ -53,6 +53,7 @@ export function InventoryFileCell({
   const uploading = Boolean(row[meta.uploadingKey]) || busy;
   const pending = row[meta.pendingKey] || [];
   const count = (row[field] || []).length;
+  const fieldLabel = field === "receipts" ? "Receipt" : "Photos";
 
   const handleChange = (e) => {
     onUpload(row.id, field, e.target.files, { imagesOnly });
@@ -60,7 +61,7 @@ export function InventoryFileCell({
   };
 
   return (
-    <td className="ana-td-photos">
+    <td className="ana-td-photos" data-label={fieldLabel}>
       <div className="ana-photo-cell">
         <label
           className={`ana-photo-btn ${uploading ? "is-uploading" : ""}`}
@@ -70,7 +71,8 @@ export function InventoryFileCell({
             type="file"
             accept={accept}
             multiple
-            style={{ display: "none" }}
+            className="ana-inventory-file-input"
+            aria-label={`Upload ${fieldLabel.toLowerCase()}`}
             disabled={uploading}
             onChange={handleChange}
           />

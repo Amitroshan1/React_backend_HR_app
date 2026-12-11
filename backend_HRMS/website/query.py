@@ -421,35 +421,19 @@ def _can_access_query(admin, query_obj, *, write=False):
     return _can_access_inbox_department(admin, query_obj.department, write=write)
 
 
-def _create_notifications_for_admins(admins, title, body, query_id):
-    if not admins:
-        return
-    for recipient in admins:
-        db.session.add(
-            Notification(
-                recipient_admin_id=recipient.id,
-                notif_type="query",
-                title=title,
-                body=body,
-                entity_type="query",
-                entity_id=query_id,
-            )
-        )
+def _create_notifications_for_admins(admins, title, body, query_id, *, event="created"):
+    from .notification_service import record_notification
+
+    for recipient in admins or ():
+        record_notification(recipient.id, "query", title, body, query_id, event=event)
 
 
-def _create_query_notification_to_owner(query_obj, title, body, actor_admin_id=None):
+def _create_query_notification_to_owner(query_obj, title, body, actor_admin_id=None, *, event):
+    from .notification_service import record_notification
+
     if actor_admin_id and query_obj.admin_id == actor_admin_id:
         return
-    db.session.add(
-        Notification(
-            recipient_admin_id=query_obj.admin_id,
-            notif_type="query",
-            title=title,
-            body=body,
-            entity_type="query",
-            entity_id=query_obj.id,
-        )
-    )
+    record_notification(query_obj.admin_id, "query", title, body, query_obj.id, event=event)
 
 
 
@@ -995,6 +979,8 @@ def reply_query(query_id):
         ).update({Query.status: "Open"}, synchronize_session=False)
 
     db.session.add(reply)
+    db.session.flush()
+    event = f"reply:{reply.id}"
 
     if user_type == "DEPARTMENT":
         _create_query_notification_to_owner(
@@ -1002,6 +988,7 @@ def reply_query(query_id):
             title=f"Reply on Query: {query_obj.title}",
             body=f"{admin.first_name or admin.email} replied to your query.",
             actor_admin_id=admin.id,
+            event=event,
         )
     else:
         recipients = _department_recipients(query_obj.department, exclude_admin_id=admin.id, tenant_id=tenant_id_for_admin(admin))
@@ -1010,6 +997,7 @@ def reply_query(query_id):
             title=f"Employee Reply: {query_obj.title}",
             body=f"{admin.first_name or admin.email} replied on a {query_obj.department} query.",
             query_id=query_obj.id,
+            event=event,
         )
 
     db.session.commit()
@@ -1057,6 +1045,7 @@ def close_query_api(query_id):
         title=f"Query Closed: {query_obj.title}",
         body=f"{_QUERY_CLOSED_NOTICE_PREFIX}{closed_by_admin.email}.",
         actor_admin_id=closed_by_admin.id,
+        event="closed",
     )
 
     db.session.commit()

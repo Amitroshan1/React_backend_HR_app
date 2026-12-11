@@ -139,6 +139,50 @@
     flex: 0 0 auto;
 }
 
+.notification-shortcut {
+    position: relative;
+    display: grid;
+    place-items: center;
+    width: 38px;
+    height: 38px;
+    flex-shrink: 0;
+    border-radius: 10px;
+    color: #355566;
+    background: #edf3f5;
+}
+
+.notification-shortcut:hover,
+.notification-shortcut[aria-current="page"] {
+    background: #dcefeb;
+    color: #075d54;
+}
+
+.notification-shortcut__badge {
+    position: absolute;
+    top: -5px;
+    right: -5px;
+    border: 2px solid #fff;
+    border-radius: 999px;
+    background: #0e665d;
+    color: #fff;
+    padding: 1px 4px;
+    font-size: 0.65rem;
+    line-height: 1.2;
+    font-weight: 700;
+}
+
+.live-notification-link {
+    margin-top: 4px;
+    padding: 0;
+    border: 0;
+    color: #1e5c89;
+    background: transparent;
+    font: inherit;
+    font-weight: 600;
+    text-decoration: underline;
+    cursor: pointer;
+}
+
 .header-logout-btn {
     display: inline-flex;
     align-items: center;

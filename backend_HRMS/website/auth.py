@@ -20,7 +20,7 @@ from sqlalchemy import func
 from sqlalchemy.exc import IntegrityError
 from .email import send_login_alert_email, send_login_otp_email, send_sensitive_otp_email
 from .models.Admin_models import Admin
-from .tenant_context import current_admin, get_admin_in_tenant, tenant_id_for_admin
+from .tenant_context import current_admin, get_admin_in_tenant, get_current_tenant_id, tenant_id_for_admin
 from .models.otp import OTP
 from . import db
 import hashlib
@@ -972,6 +972,21 @@ def _homepage_profile_gaps(admin, employee, leave_balance, managers):
     return gaps
 
 
+@auth.route("/workspace-subscription", methods=["GET"])
+@jwt_required()
+def workspace_subscription():
+    from .models.subscription import CompanySubscription
+    from .subscription_service import trial_expired
+
+    subscription = db.session.get(CompanySubscription, get_current_tenant_id())
+    if subscription is None or subscription.paid_at or subscription.trial_ends_at is None:
+        return jsonify(subscription=None)
+    return jsonify(subscription={
+        "trial_ends_at": isoformat_api(subscription.trial_ends_at),
+        "read_only": trial_expired(subscription),
+    })
+
+
 @auth.route('/employee/module-access', methods=['GET'])
 @jwt_required()
 def employee_effective_module_access():
@@ -1071,13 +1086,17 @@ def _employee_homepage_impl():
     overnight_attendance_date = None
     punch_row_for_detail = None
 
-    try:
-        _repair_attendance_for_homepage(admin.id)
-    except Exception:
-        db.session.rollback()
+    from .subscription_service import workspace_trial_read_only
+
+    read_only = workspace_trial_read_only()
+    if not read_only:
+        try:
+            _repair_attendance_for_homepage(admin.id)
+        except Exception:
+            db.session.rollback()
 
     global_open = open_punch_session_for_admin(admin.id)
-    if global_open and global_open.punch_id:
+    if not read_only and global_open and global_open.punch_id:
         pp = global_open.punch
         if pp:
             try:
@@ -1109,7 +1128,7 @@ def _employee_homepage_impl():
             punch_date=today,
         ).first()
 
-        if punch and punch.id:
+        if not read_only and punch and punch.id:
             try:
                 if ensure_punch_sessions_backfill(punch):
                     db.session.commit()
@@ -1170,12 +1189,12 @@ def _employee_homepage_impl():
     # 4. LEAVE BALANCE + USAGE (from LeaveBalance table)
     # ------------------------
     leave_balance = LeaveBalance.query.filter_by(admin_id=admin.id).first()
-    if admin:
+    if admin and not read_only:
         sync_comp_balance_for_admin(admin.id)
     comp_balance = get_effective_comp_balance(admin.id) if admin else 0.0
-    if leave_balance and sync_leave_balance_totals(leave_balance):
-        pass
-    if admin:
+    if admin and not read_only:
+        if leave_balance:
+            sync_leave_balance_totals(leave_balance)
         try:
             db.session.commit()
         except Exception:

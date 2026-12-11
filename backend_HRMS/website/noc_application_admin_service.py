@@ -204,20 +204,12 @@ def apply_noc_application_decision(row: EmployeeProfileChangeRequest, status: st
     if application is None:
         return
     application.status = "Approved" if status == "approved" else "Rejected"
-    if status == "approved":
-        try:
-            from .models.notification import Notification
+    from .notification_service import record_notification, resolve_reminders
 
-            db.session.add(Notification(
-                recipient_admin_id=application.admin_id,
-                notif_type="noc_application",
-                title="Your NOC / letter is ready",
-                body=(
-                    f"Admin approved your {REQUEST_TYPE_LABELS.get(application.request_type, 'NOC')} request. "
-                    "You can download it from Apply NOC."
-                ),
-                entity_type="noc_application",
-                entity_id=application.id,
-            ))
-        except Exception:
-            current_app.logger.warning("NOC approval notification failed", exc_info=True)
+    resolve_reminders("noc_application", application.id, ("pending",), legacy_prefix="New ")
+    if status == "approved":
+        record_notification(
+            application.admin_id, "noc_application", "Your NOC / letter is ready",
+            f"Admin approved your {REQUEST_TYPE_LABELS.get(application.request_type, 'NOC')} request. "
+            "You can download it from Apply NOC.", application.id, event="approved",
+        )

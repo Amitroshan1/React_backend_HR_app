@@ -3,6 +3,7 @@ import { useState, useMemo, useCallback, useEffect } from "react";
 import { toast as rtToast } from "react-toastify";
 import { useRefreshOnNavigate } from "../../../hooks/useRefreshOnNavigate";
 import { usePagedList } from "../../../hooks/usePagedList";
+import { useInventoryListFilters } from "./inventoryNavigation";
 import Pager from "../../../components/Pager";
 import { isPagedScreenEnabled } from "../../../utils/pagedScreens";
 import {
@@ -138,12 +139,7 @@ export default function RemovedAssets({ inventoryCategory = "IT Assets" }) {
   const categoryTabs = getInventoryStatusCategoryTabs(inventoryCategory);
   const showCategoryTabs = showInventoryStatusCategoryTabs(inventoryCategory);
   const [records,        setRecords]        = useState([]);
-  const [activeCategory, setActiveCategory] = useState("All");
-
-  useEffect(() => {
-    setActiveCategory("All");
-  }, [inventoryCategory]);
-  const [searchQuery,    setSearchQuery]    = useState("");
+  const { category: activeCategory, setCategory: setActiveCategory, search: searchQuery, setSearch: setSearchQuery, pagination } = useInventoryListFilters();
   const [detailAsset,    setDetailAsset]    = useState(null);
   // undefined = modal closed | null = wipe all | object = wipe single
   const [wipeTarget,     setWipeTarget]     = useState(undefined);
@@ -165,6 +161,7 @@ export default function RemovedAssets({ inventoryCategory = "IT Assets" }) {
     perPage: PER_PAGE,
     skip: !paged,
     matchesSearch: recordMatchesSearch,
+    ...pagination,
   });
   const { reload: reloadList, error: listError } = list;
 
@@ -189,7 +186,7 @@ export default function RemovedAssets({ inventoryCategory = "IT Assets" }) {
   useRefreshOnNavigate(() => {
     // The paged list refetches by itself when the tab or category changes.
     if (!paged) reloadLocal();
-  }, [inventoryCategory]);
+  }, [inventoryCategory], { includeSearch: false });
 
   const showToast = useCallback((msg) => {
     setToast(msg);
@@ -272,8 +269,8 @@ export default function RemovedAssets({ inventoryCategory = "IT Assets" }) {
         filters={
           <InventoryFiltersInner>
             <InventoryFilterSearch
-              value={paged ? list.searchInput : searchQuery}
-              onChange={paged ? list.setSearchInput : setSearchQuery}
+              value={searchQuery}
+              onChange={setSearchQuery}
               placeholder="Search by brand or serial…"
             />
             {showCategoryTabs && (

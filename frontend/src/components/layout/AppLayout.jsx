@@ -25,10 +25,11 @@ import { isAdminDepartmentPath } from "../../pages/Admin/adminVisit";
 import { Headers } from "../../pages/Headers"; // Adjust path as needed
 import { useUser } from "./UserContext"; // Import the hook
 import { AppFooter } from "./AppFooter";
-import { useFloatingNotifications } from "../../hooks/useFloatingNotifications";
+import { useLiveNotifications } from "../../hooks/useLiveNotifications";
 // import "../../pages/style/Dashboard.css"
 import "../../pages/Dashboard/Dashboard.css"
 import { getAccessToken, hasSignedInHint, isSessionRefreshInFlight } from "../../utils/authSession";
+import WorkspaceTrialNotice from "./WorkspaceTrialNotice";
 import { withFileCacheBust } from "../../utils/secureFileUrl";
 import { normalizePhotoUrl } from "../../utils/userPhoto";
 import { TransitionRemarkProvider } from "../../pages/IT/itam/TransitionRemarkModal";
@@ -40,8 +41,7 @@ export const AppLayout = () => {
     const { userData, loadingUser, photoVersion, refreshUserData, profileStatus } = useUser();
     const prevPathRef = useRef(null);
     const hasToken = typeof window !== "undefined" && hasSignedInHint();
-
-    useFloatingNotifications(hasToken && !loadingUser);
+    useLiveNotifications(hasToken && !loadingUser, userData?.user?.id);
 
     useEffect(() => {
         if (!hasToken || loadingUser) return;
@@ -289,6 +289,7 @@ export const AppLayout = () => {
             <Headers username={username} role={empType} user={headerUser} hasManagerAccess={userData.user?.has_manager_access} profilePic={profilePicWithCache} profileUnavailable={profileUnavailable} /> 
             
             <div className={`content-area${isInventoryPage ? " content-area--inventory" : ""}${isAdminShell ? " content-area--admin-shell" : ""}`}>
+                <WorkspaceTrialNotice tenantId={headerUser.tenant_id} />
                 <AdminReturnBar visible={showAdminReturnBar} />
                 <TransitionRemarkProvider>
                     <Outlet />

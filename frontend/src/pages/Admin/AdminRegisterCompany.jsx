@@ -1,10 +1,12 @@
 import { useCallback, useEffect, useState } from 'react';
-import { useLocation, useNavigate } from 'react-router-dom';
+import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { useRefreshOnNavigate } from '../../hooks/useRefreshOnNavigate';
 import './AdminCustomers.css';
+import './AdminSubscriptionCatalog.css';
 import CountryField from './CountryField';
 import { canManageCustomerRegistry } from './customerRegistryAccess';
 import { getAccessToken } from "../../utils/authSession";
+import { CURRENCIES, currencyForCountry, monthlyPrice, requestCatalog } from './subscriptionCatalog';
 
 const API_CUSTOMERS = '/api/admin/customers';
 
@@ -16,7 +18,7 @@ const FALLBACK_PLANS = [
 
 const FALLBACK_STATUSES = [
   { id: 'provisioning', label: 'Provisioning' },
-  { id: 'active', label: 'Active' },
+  { id: 'active', label: 'Open workspace now' },
 ];
 
 const emptyForm = () => ({
@@ -25,6 +27,10 @@ const emptyForm = () => ({
   plan: 'essential',
   status: 'active',
   country: '',
+  billing_currency: '',
+  launch_mode: 'trial',
+  quoted_monthly_amount: '',
+  contract_seats: '',
   go_live_date: '',
   notes: '',
   admin_email: '',
@@ -50,8 +56,7 @@ export default function AdminRegisterCompany() {
   const navigate = useNavigate();
   const location = useLocation();
   const [form, setForm] = useState(emptyForm);
-  const [plans, setPlans] = useState(FALLBACK_PLANS);
-  const [statuses, setStatuses] = useState(FALLBACK_STATUSES);
+  const [catalog, setCatalog] = useState(null);
   const [error, setError] = useState('');
   const [saving, setSaving] = useState(false);
   const [ready, setReady] = useState(false);
@@ -70,12 +75,7 @@ export default function AdminRegisterCompany() {
         navigate('/admin', { replace: true });
         return;
       }
-      const res = await fetch(API_CUSTOMERS, { headers: headers() });
-      const data = await res.json().catch(() => ({}));
-      if (res.ok && data.success) {
-        if (data.plans?.length) setPlans(data.plans);
-        if (data.statuses?.length) setStatuses(data.statuses);
-      }
+      setCatalog(await requestCatalog());
     } catch (err) {
       setError(err.message || 'Could not load registration options');
     } finally {
@@ -105,8 +105,15 @@ export default function AdminRegisterCompany() {
     }));
   };
 
+  const currency = form.billing_currency || currencyForCountry(form.country);
+  const terms = catalog?.plans[form.plan];
+  const enterprise = form.plan === 'enterprise';
+  const amount = (enterprise && form.quoted_monthly_amount) || terms?.prices[currency];
+  const paidSeats = (enterprise && form.contract_seats) || terms?.paid_seats;
+
   const submit = async (event) => {
     event.preventDefault();
+    if (!catalog?.version || saving) return;
     if (!form.company_name.trim()) {
       setError('Company name is required');
       return;
@@ -130,6 +137,11 @@ export default function AdminRegisterCompany() {
         company_name: form.company_name.trim(),
         slug: form.slug.trim() || undefined,
         plan: form.plan,
+        catalog_version: catalog.version,
+        billing_currency: currency,
+        launch_mode: form.launch_mode,
+        ...(enterprise && form.quoted_monthly_amount && { quoted_monthly_amount: form.quoted_monthly_amount }),
+        ...(enterprise && form.contract_seats && { contract_seats: Number(form.contract_seats) }),
         status: form.send_kyb_invite ? 'provisioning' : (form.status || 'active'),
         send_kyb_invite: Boolean(form.send_kyb_invite),
         skip_kyb: !form.send_kyb_invite,
@@ -158,12 +170,11 @@ export default function AdminRegisterCompany() {
       const message =
         `Registered ${data.customer?.company_name || 'company'} (${data.customer?.plan_label})` +
         (tid ? ` — tenant #${tid}` : '') +
-        (firstAdmin && !form.send_kyb_invite ? ` — admin ${firstAdmin.email} (${firstAdmin.emp_id}) can log in with OTP` : '') +
-        (kyb?.email_sent ? ` — verification link emailed to ${kyb.email}` : '') +
-        (kyb && !kyb.email_sent
-          ? ` — email was not sent${kyb.email_error ? ` (${kyb.email_error})` : ''}${kyb.invite_url ? `. Copy this link: ${kyb.invite_url}` : ''}`
-          : '');
-      navigate('/admin/customers', { state: { message } });
+        (firstAdmin && data.customer?.status === 'active' ? ` — ${firstAdmin.email} can sign in with OTP` : '') +
+        (data.customer?.subscription?.trial_ends_at ? ' — trial started' : '') +
+        (kyb?.email_sent ? ` — verification link emailed to ${kyb.email}` : '');
+      const verificationLink = kyb?.invite_url && !kyb.email_sent ? kyb : null;
+      navigate('/admin/customers', { state: { message, verificationLink } });
     } catch (err) {
       setError(err.message || 'Failed to register company');
     } finally {
@@ -177,15 +188,19 @@ export default function AdminRegisterCompany() {
         <header className="cust-hero">
           <div className="cust-hero__main">
             <h1>Register company</h1>
-            <p>
-              Creates a tenant in the shared database. Everyone uses the same app URL.
-              Isolation is by tenant after login.
-            </p>
+            <p>Set up a customer workspace, its subscription, and the first company Admin.</p>
           </div>
         </header>
 
         {!ready ? (
           <p className="cust-panel__empty">Loading form…</p>
+        ) : !catalog?.version ? (
+          <>
+            {error ? <p className="cust-error" role="alert">{error}</p> : (
+              <p className="subscription-terms">Publish your plan rates in <Link to="/admin/customers/plans">Plans &amp; Pricing</Link> before registering a company.</p>
+            )}
+            {error && <button type="button" className="cust-btn cust-btn--ghost" onClick={loadMeta}>Retry</button>}
+          </>
         ) : (
           <form onSubmit={submit} className="cust-form cust-form--page">
             <section className="cust-form-section">
@@ -223,7 +238,7 @@ export default function AdminRegisterCompany() {
                       setForm((current) => ({ ...current, plan: event.target.value }))
                     }
                   >
-                    {plans.map((plan) => (
+                    {FALLBACK_PLANS.map((plan) => (
                       <option key={plan.id} value={plan.id}>{plan.label}</option>
                     ))}
                   </select>
@@ -237,9 +252,7 @@ export default function AdminRegisterCompany() {
                       setForm((current) => ({ ...current, status: event.target.value }))
                     }
                   >
-                    {statuses
-                      .filter((status) => ['provisioning', 'active'].includes(status.id))
-                      .map((status) => (
+                    {FALLBACK_STATUSES.map((status) => (
                         <option key={status.id} value={status.id}>{status.label}</option>
                       ))}
                   </select>
@@ -258,8 +271,58 @@ export default function AdminRegisterCompany() {
                 <CountryField
                   value={form.country}
                   required
-                  onChange={(country) => setForm((current) => ({ ...current, country }))}
+                  onChange={(country) => setForm((current) => ({
+                    ...current,
+                    country,
+                    quoted_monthly_amount: !current.billing_currency
+                      && currencyForCountry(country) !== currencyForCountry(current.country) ? '' : current.quoted_monthly_amount,
+                  }))}
                 />
+              </div>
+            </section>
+
+            <section className="cust-form-section">
+              <h3 className="cust-form-section__title">Subscription terms</h3>
+              <div className="cust-form-section__grid">
+                <label className="cust-field">
+                  Billing currency
+                  <select value={currency} onChange={(event) => setForm((current) => ({
+                    ...current, billing_currency: event.target.value, quoted_monthly_amount: '',
+                  }))}>
+                    {CURRENCIES.map((code) => <option key={code}>{code}</option>)}
+                  </select>
+                </label>
+                <label className="cust-field">
+                  Access when the workspace opens
+                  <select value={form.launch_mode} onChange={(event) => setForm((current) => ({
+                    ...current, launch_mode: event.target.value,
+                  }))}>
+                    <option value="trial">Start a free trial</option>
+                    <option value="paid">Activate agreed paid terms</option>
+                  </select>
+                </label>
+                {enterprise && (
+                  <>
+                    <label className="cust-field">
+                      Agreed monthly price ({currency})
+                      <input inputMode={currency === 'UGX' ? 'numeric' : 'decimal'}
+                        value={form.quoted_monthly_amount} required={!terms?.prices[currency]}
+                        onChange={(event) => setForm((current) => ({ ...current, quoted_monthly_amount: event.target.value }))} />
+                    </label>
+                    <label className="cust-field">
+                      Contract employee allowance
+                      <input type="number" min={catalog.trial_seats} max="100000" placeholder={String(terms?.paid_seats ?? '')}
+                        value={form.contract_seats}
+                        onChange={(event) => setForm((current) => ({ ...current, contract_seats: event.target.value }))} />
+                    </label>
+                  </>
+                )}
+                <p className="subscription-terms cust-field--full">
+                  <strong>{monthlyPrice(amount, currency)}</strong> · {paidSeats} paid employee seats
+                  {form.launch_mode === 'trial' && <> · {catalog.trial_days}-day trial for {catalog.trial_seats} employees</>}
+                  {(form.send_kyb_invite || form.status === 'provisioning') && <> · {catalog.setup_days} days to complete setup</>}
+                  <br />The initial setup Admin has a separate seat.
+                </p>
               </div>
             </section>
 
@@ -310,7 +373,7 @@ export default function AdminRegisterCompany() {
               <h3 className="cust-form-section__title">Company verification (KYB)</h3>
               <p className="cust-form-section__hint">
                 Customer gets a private link to confirm company name, contact, country, legal details, and
-                upload incorporation / GST / PAN proofs. Plan and slug stay as you set them. The company
+                upload verification documents for their registered country. The company
                 stays in provisioning until you approve after they submit.
               </p>
               <label className="cust-field cust-field--full">
@@ -377,7 +440,7 @@ export default function AdminRegisterCompany() {
               />
             </label>
 
-            {error ? <p className="cust-error">{error}</p> : null}
+            {error ? <p className="cust-error" role="alert">{error}</p> : null}
             <div className="cust-modal-actions">
               <button
                 type="button"
@@ -388,7 +451,7 @@ export default function AdminRegisterCompany() {
                 Cancel
               </button>
               <button type="submit" className="cust-btn cust-btn--primary" disabled={saving}>
-                {saving ? 'Creating tenant…' : 'Create tenant'}
+                {saving ? 'Registering…' : 'Register company'}
               </button>
             </div>
           </form>

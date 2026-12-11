@@ -4,7 +4,7 @@
 **Notifications:** `website/notifications.py` → **`/api/notifications`**  
 **Shared files:** `website/files.py` → **`/api/files`** + `secure_file_service.py`  
 **Also:** domain download routes (Accounts `/file/`, query/claim/day-use, gated `/static/uploads/`)  
-**UI:** Headers badge, `useFloatingNotifications`, `secureFileUrl.js`, `openBlobFile.js`, `SensitiveDataGate`  
+**UI:** Headers badges, `/notifications`, `secureFileUrl.js`, `openBlobFile.js`, `SensitiveDataGate`
 **Related:** [12 Queries](./12-QUERIES.md) · [14 IT day-use](./14-IT-ITAM.md) · [09 Accounts](./09-ACCOUNTS.md) · [10 Tax](./10-TAX-DECLARATION.md) · [02 Auth](./02-AUTH-AND-SESSION.md) · [ATTENDANCE_SSE.md](../ATTENDANCE_SSE.md)
 
 > In-app **Notification** rows ≠ email ≠ attendance **SSE**. Three different channels.
@@ -13,7 +13,7 @@
 
 ## 1. Purpose
 
-1. **In-app notifications** — DB inbox for badges/toasts (mainly `query` + `daily_checkout`)  
+1. **In-app notifications** — database inbox for history and unread badges
 2. **Private file delivery** — JWT and/or HMAC-signed URLs; never anonymous `/static/uploads`  
 3. **Sensitive salary/tax docs** — same OTP gate as Payslip/Tax routes (`require_sensitive_for_employee`)  
 4. **Domain-specific downloads** — query attachments, claim receipts, day-use PDFs, leave letters  
@@ -130,8 +130,9 @@ Payslip / Form16 / tax paths need **both**:
 
 | Method | Path | Notes |
 |--------|------|-------|
-| GET | `/` or `` | List; `?type=&limit=` (default 20). Prefer **trailing slash** `/api/notifications/` — redirect can drop `Authorization` |
+| GET | `/` or `` | History. Supports `type`, `limit` (default 20), `unread=1`, and `before` using the returned `next_cursor`. Prefer `/api/notifications/`. |
 | GET | `/unread-count` | Totals above |
+| POST | `/live` | Start a live window with an empty body, then send its `window` token to claim fresh alerts. Each alert can be claimed once for the recipient. |
 | POST | `/mark-read` | `ids` or `all` (+ optional `type`) |
 
 ### 5.2 `/api/files`
@@ -166,15 +167,22 @@ Create/reply/close
   → Open inbox / chat → mark-read
 ```
 
-### 6.2 Login toasts
+### 6.2 Notification inbox
 
 ```text
-AppLayout → useFloatingNotifications
-  → GET /api/notifications/?limit=15
-  → toast up to 3 unread where type !== "query"
+Header bell → /notifications
+  → GET /api/notifications/
+  → Open a workflow or explicitly mark one notification read
+  → Refresh the unread count
 ```
 
-Query replies intentionally skip login toasts (header + chat badges instead).
+Signing in leaves older alerts in the inbox. Query chat and the Query shortcut still use their own badge. Forms can continue to show immediate feedback when an action completes.
+
+### Live delivery rollout
+
+`LIVE_NOTIFICATIONS_ENABLED=1` enables the live endpoint on the backend. With the switch off, the inbox still stores and shows notifications. The first check establishes a window without showing history. A visible tab checks every ten seconds and starts a new window after being hidden, offline, or interrupted. Alerts older than 45 seconds stay in the inbox.
+
+`notification_states` is an additive table that stores the business event key, pop-up claim, and reminder resolution independently of `notifications.is_read`. The same business event can notify each eligible recipient once, while distinct steps of a request get separate event keys. Completed workflow reminders are displayed as Resolved in All and excluded from the unread count. Existing history remains available during rollout.
 
 ### 6.3 Open a private file
 
@@ -193,8 +201,8 @@ Cache-bust with `withFileCacheBust` (`_=`), **not** `?t=` on signed URLs (breaks
 
 | Piece | Location | Role |
 |-------|----------|------|
-| Header badge | `Headers.jsx` | Poll unread ~30s; Query shortcut |
-| Login toasts | `useFloatingNotifications.js` | Non-query unread |
+| Header badges | `Headers.jsx` | Poll unread counts and refresh after mark-read. |
+| Inbox | `Notifications/NotificationInbox.jsx` | Browse history, filter unread, and open the relevant workflow. |
 | Toast util | `utils/notify.js` | UI notifications (not DB) |
 | Mark-read | `Queries.jsx`, `DepartmentQueryInbox.jsx` | + `queryNotificationsUpdated` |
 | URL helpers | `secureFileUrl.js` | content / Accounts / signed / cache-bust |
@@ -271,7 +279,7 @@ files.py
 secure_file_service.py
 sensitive_data_auth.py
 email.py                          # parallel channel
-frontend: Headers, useFloatingNotifications, secureFileUrl, openBlobFile
+frontend: Headers, NotificationInbox, secureFileUrl, openBlobFile
 ```
 
 ---
@@ -281,7 +289,7 @@ frontend: Headers, useFloatingNotifications, secureFileUrl, openBlobFile
 - [ ] `GET /api/notifications/` with Bearer works; without trailing slash may 401 after redirect  
 - [ ] Query create → dept staff get unread; badge shows `query_unread_count`  
 - [ ] Mark-read clears badge; per-query mark-read works from chat  
-- [ ] Login toasts show day-use unread, not query replies  
+- [ ] Sign in with older unread alerts, then verify the history and bell count in the inbox.
 - [ ] Payslip file without sensitive OTP → denied; after OTP → OK  
 - [ ] Signed URL works in `<img>`; expired/tampered `sig` → denied  
 - [ ] Anonymous `/static/uploads/...` blocked  

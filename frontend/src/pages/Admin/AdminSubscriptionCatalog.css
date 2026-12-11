@@ -1,0 +1,51 @@
+.subscription-catalog, .subscription-inputs { display: grid; gap: 16px; }
+.subscription-editor { border: 0; padding: 0; margin: 0; min-width: 0; }
+.subscription-section-title { color: var(--cust-text); font-size: 1rem; font-weight: 750; margin-bottom: 12px; }
+.subscription-plan-grid, .subscription-policy-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 16px;
+}
+.subscription-card {
+  background: var(--cust-surface);
+  border: 1px solid var(--cust-border);
+  border-radius: 14px;
+  min-width: 0;
+  padding: 18px;
+  margin: 0;
+}
+.subscription-card h3 { color: var(--cust-text); margin: 0 0 4px; }
+.subscription-card header { border-bottom: 1px solid var(--cust-border); margin-bottom: 16px; padding-bottom: 12px; }
+.subscription-card p, .subscription-footer p { color: var(--cust-muted); font-size: .875rem; margin: 0; }
+.subscription-employee-field { border-top: 1px solid var(--cust-border); padding-top: 12px; }
+.subscription-policy-note { display: flex; gap: 8px; color: var(--cust-accent-dark); margin-bottom: 14px; }
+.subscription-policy-note svg { flex-shrink: 0; }
+.subscription-footer, .subscription-footer > div {
+  display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px;
+}
+.subscription-footer button { display: inline-flex; align-items: center; gap: 7px; }
+.subscription-feedback {
+  color: var(--cust-accent-dark);
+  background: #e6f4f2;
+  border-radius: 8px;
+  padding: 10px 14px;
+  margin: 0 0 14px;
+}
+.subscription-detail { display: grid; gap: 3px; margin-top: 6px; color: var(--cust-muted); font-size: .78rem; }
+.cust-status--trial { color: #165b85; background: #e8f4fb; }
+.cust-status--trial_expired, .cust-status--setup_overdue { color: #94400d; background: #fff1df; }
+.subscription-terms {
+  margin: 0;
+  background: #edf7f6;
+  border-radius: 9px;
+  padding: 12px;
+  color: var(--cust-text);
+  font-size: .875rem;
+}
+@media (max-width: 850px) {
+  .subscription-plan-grid { grid-template-columns: repeat(auto-fit, minmax(min(100%, 210px), 1fr)); }
+}
+@media (max-width: 600px) {
+  .subscription-policy-grid { grid-template-columns: 1fr; }
+  .subscription-footer > div { width: 100%; justify-content: flex-end; }
+}

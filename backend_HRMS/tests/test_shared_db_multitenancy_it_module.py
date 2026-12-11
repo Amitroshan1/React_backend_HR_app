@@ -22,9 +22,14 @@ from website.models.Admin_models import Admin  # noqa: E402
 from website.models.daily_checkout import DailyCheckoutRequest  # noqa: E402
 from website.models.it_models import (  # noqa: E402
     ITAssetTransition,
+    ITAssetReturnRequest,
     ITAssetUnit,
     ITDeletedAssetLog,
     ITInventoryItem,
+    ITInventoryQuantityAssignment,
+    ITOfficeStockDeployment,
+    ITParcelExport,
+    ITParcelExportItem,
     ITParcelImport,
     ITSupportTicket,
 )
@@ -107,6 +112,129 @@ def _it(app, tenant_id):
             additional_claims={"email": "it@x.com", "emp_type": "IT", "tenant_id": tenant_id},
         )
     return {"Authorization": f"Bearer {token}"}
+
+
+def _seed_stock(app, *, available=5, assigned=0, employee_quantity=0, inventory_category="IT Assets"):
+    with app.app_context():
+        db.session.add(ITInventoryItem(
+            id=50, tenant_id=1, inventory_code="INV-stock", name="USB cable",
+            category="Accessories", inventory_category=inventory_category,
+            total_quantity=available + assigned, available_quantity=available, assigned_quantity=assigned,
+        ))
+        if employee_quantity:
+            db.session.flush()
+            db.session.add(ITInventoryQuantityAssignment(
+                inventory_item_id=50, assigned_to_admin_id=2, quantity=employee_quantity,
+            ))
+        db.session.commit()
+
+
+def test_stock_edit_and_invalid_quantities_leave_counts_intact(app):
+    _seed_stock(app)
+    client, headers = app.test_client(), _it(app, 1)
+    path = "/api/it/inventory/items/50"
+    assert client.patch(path, json={"available_quantity": 20}, headers=headers).status_code == 400
+    assert client.patch(path, json={"name": "Braided cable"}, headers=headers).status_code == 200
+    for value in (0, 1.5, "many", True, None):
+        response = client.post(path + "/quantity-status", json={"action": "notWorking", "quantity": value}, headers=headers)
+        assert response.status_code == 400 and response.is_json
+    assert client.post(path + "/quantity-status", json={"action": "notWorking", "quantity": 6}, headers=headers).status_code == 409
+    response = client.post("/api/it/inventory/items", headers=headers, json={
+        "name": "Cable", "category": "Accessories", "initial_quantity": "many",
+    })
+    assert response.status_code == 400 and response.is_json
+    with app.app_context():
+        item = db.session.get(ITInventoryItem, 50)
+        assert (item.name, item.total_quantity, item.available_quantity, item.not_working_quantity) == ("Braided cable", 5, 5, 0)
+
+
+def test_returns_cannot_exceed_the_employee_allocation(app, monkeypatch):
+    from website import it
+
+    monkeypatch.setattr(it, "send_it_return_request_status_email", lambda **kwargs: None)
+    _seed_stock(app, available=0, assigned=3, employee_quantity=1)
+    with app.app_context():
+        db.session.add(ITAssetReturnRequest(
+            id=50, request_code="RET-stock", requester_admin_id=2, inventory_item_id=50,
+            reason="Returning previously assigned stock", quantity=2, status="approved",
+        ))
+        db.session.commit()
+    client, headers = app.test_client(), _it(app, 1)
+    path = "/api/it/assignments/inventory-quantity"
+    body = {"inventory_item_id": 50, "quantity": 2, "action": "return"}
+    assert client.post(path, json=body, headers=headers).status_code == 400
+    assert client.post(path, json={**body, "assigned_to_admin_id": 2}, headers=headers).status_code == 409
+    completion = "/api/it/return-requests/50/complete"
+    assert client.patch(completion, headers=headers).status_code == 409
+    with app.app_context():
+        item = db.session.get(ITInventoryItem, 50)
+        assert (item.available_quantity, item.assigned_quantity) == (0, 3)
+        assert ITInventoryQuantityAssignment.query.one().quantity == 1
+        request = db.session.get(ITAssetReturnRequest, 50)
+        assert request.status == "approved"
+        request.quantity = 1
+        db.session.commit()
+    assert client.patch(completion, headers=headers).status_code == 200
+    with app.app_context():
+        item = db.session.get(ITInventoryItem, 50)
+        assert (item.available_quantity, item.assigned_quantity) == (1, 2)
+        assert ITInventoryQuantityAssignment.query.count() == 0
+
+
+def test_parcel_export_rejects_duplicate_units_and_excess_stock_atomically(app):
+    _seed_stock(app, available=1)
+    app.config["itam_lifecycle_v1"] = True
+    client, headers = app.test_client(), _it(app, 1)
+    path = "/api/it/parcels/exports"
+    unit = {"asset_unit_id": 20}
+    stock = {"inventory_item_id": 50}
+
+    def export(items):
+        return client.post(path, json={"destination": "Test office", "items": items}, headers=headers)
+
+    assert export([unit, unit]).status_code == 409
+    assert export([unit, stock, stock]).status_code == 409
+    assert export([{"asset_unit_id": 40, "asset_name": "Other company unit"}]).status_code == 404
+    with app.app_context():
+        assert ITParcelExport.query.count() == 0
+        assert db.session.get(ITAssetUnit, 20).status == "available"
+        assert db.session.get(ITInventoryItem, 50).available_quantity == 1
+    assert export([unit, stock]).status_code == 201
+    assert export([unit]).status_code == 409
+    assert export([stock]).status_code == 409
+    with app.app_context():
+        assert ITParcelExport.query.count() == 1
+        assert ITParcelExportItem.query.count() == 2
+        unit = db.session.get(ITAssetUnit, 20)
+        assert (unit.status, unit.lifecycle_status) == ("exported", "Exported")
+        item = db.session.get(ITInventoryItem, 50)
+        assert (item.total_quantity, item.available_quantity) == (0, 0)
+
+
+def test_invalid_unit_status_leaves_unit_available(app):
+    client, headers = app.test_client(), _it(app, 1)
+    assert client.patch("/api/it/units/20/status", json={"status": "availble"}, headers=headers).status_code == 400
+    assert client.get("/api/it/units?status=available", headers=headers).get_json()["units"][0]["status"] == "available"
+
+
+def test_fixed_stock_deployment_and_return_validate_quantities(app):
+    _seed_stock(app, available=1, inventory_category="Fixed Assets")
+    client, headers = app.test_client(), _it(app, 1)
+    path = "/api/it/inventory-stock"
+    deploy = {"inventory_item_id": 50, "deployment_location": "Test office"}
+    assert client.post(path + "/deploy", json={**deploy, "quantity": 1.5}, headers=headers).status_code == 400
+    assert client.post(path + "/deploy", json={**deploy, "quantity": 1}, headers=headers).status_code == 201
+    assert client.post(path + "/deploy", json={**deploy, "quantity": 1}, headers=headers).status_code == 400
+    with app.app_context():
+        deployment_id = ITOfficeStockDeployment.query.one().id
+    returned = {"deployment_id": deployment_id, "quantity": 1}
+    assert client.post(path + "/return", json={**returned, "quantity": True}, headers=headers).status_code == 400
+    assert client.post(path + "/return", json=returned, headers=headers).status_code == 200
+    assert client.post(path + "/return", json=returned, headers=headers).status_code == 404
+    with app.app_context():
+        assert ITOfficeStockDeployment.query.count() == 0
+        item = db.session.get(ITInventoryItem, 50)
+        assert (item.available_quantity, item.assigned_quantity) == (1, 0)
 
 
 def test_inventory_lists_and_summary_are_tenant_scoped(app):
@@ -208,7 +336,7 @@ def test_day_use_it_notifications_stay_in_request_tenant(app):
     from website.daily_checkout.service import notify_it_staff
 
     with app.app_context():
-        notify_it_staff("Day-use overdue", "DU-2 is overdue", 40)
+        notify_it_staff("Day-use overdue", "DU-2 is overdue", 40, event="overdue")
         db.session.commit()
         assert [n.recipient_admin_id for n in Notification.query.all()] == [3]
 

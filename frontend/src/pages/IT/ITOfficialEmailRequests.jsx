@@ -4,6 +4,7 @@ import { useNavigate } from "react-router-dom";
 import { isAdminVisitActive } from "../../hooks/useAdminVisitNav";
 import { useUser } from "../../components/layout/UserContext";
 import { useRefreshOnNavigate } from "../../hooks/useRefreshOnNavigate";
+import { useNotificationRequest } from "../Notifications/useNotificationRequest";
 import { formatDateDDMMYYYY } from "../../utils/dateFormat";
 import "./ITOfficialEmailRequests.css";
 import { getAccessToken } from "../../utils/authSession";
@@ -13,6 +14,7 @@ const API_BASE = "/api";
 
 export default function ITOfficialEmailRequests() {
   const navigate = useNavigate();
+  const { requestId, clearRequest } = useNotificationRequest();
   const { user } = useUser();
   const [requests, setRequests] = useState([]);
   const [summary, setSummary] = useState({});
@@ -28,7 +30,7 @@ export default function ITOfficialEmailRequests() {
   const cycleKey = user?.id ? String(user.id) : "it";
 
   const load = useCallback(
-    async (status = filter) => {
+    async (status = requestId ? "all" : filter) => {
       setLoading(true);
       setError("");
       try {
@@ -48,12 +50,13 @@ export default function ITOfficialEmailRequests() {
         setLoading(false);
       }
     },
-    [filter],
+    [filter, requestId],
   );
 
-  useRefreshOnNavigate(() => { load(filter); }, [cycleKey]);
+  useRefreshOnNavigate(() => { load(); }, [cycleKey]);
+  const visibleRequests = requestId ? requests.filter((row) => row.id === requestId) : requests;
 
-  const selected = requests.find((row) => row.id === selectedId) || null;
+  const selected = visibleRequests.find((row) => row.id === selectedId) || null;
 
   const respond = async (e) => {
     e.preventDefault();
@@ -80,7 +83,7 @@ export default function ITOfficialEmailRequests() {
       setSelectedId(null);
       setGeneratedEmail("");
       setRemarks("");
-      await load(filter);
+      await load();
     } catch (err) {
       setError(err.message || "Could not save the generated email");
     } finally {
@@ -103,7 +106,7 @@ export default function ITOfficialEmailRequests() {
             <h1><MailCheck size={20} /> Generate email ID</h1>
             <p>Generate email IDs requested by HR and reply with the created email address.</p>
           </div>
-          <button type="button" className="it-oer-refresh" onClick={() => load(filter)} disabled={loading}>
+          <button type="button" className="it-oer-refresh" onClick={() => load()} disabled={loading}>
             <RefreshCw size={15} /> Refresh
           </button>
         </header>
@@ -112,7 +115,7 @@ export default function ITOfficialEmailRequests() {
         {notice ? <p className="it-oer-alert it-oer-alert--ok" role="status">{notice}</p> : null}
 
         <div className="it-oer-filters">
-          {[
+          {requestId ? <button type="button" onClick={() => { setFilter("all"); clearRequest(); }}>Show all requests</button> : [
             ["pending", "Pending", summary.pending],
             ["all", "All", summary.all],
             ["generated", "Generated", summary.generated],
@@ -133,10 +136,10 @@ export default function ITOfficialEmailRequests() {
           <section className="it-oer-panel">
             {loading ? (
               <p className="it-oer-muted">Loading requests…</p>
-            ) : requests.length === 0 ? (
+            ) : visibleRequests.length === 0 ? (
               <p className="it-oer-muted">No requests for this filter.</p>
             ) : (
-              requests.map((row) => (
+              visibleRequests.map((row) => (
                 <button
                   key={row.id}
                   type="button"

@@ -4034,6 +4034,8 @@ def send_company_kyb_changes_email(*, to_email, company_name, raw_token, note):
         if not sender_email:
             return False, "ZEPTO_SENDER_EMAIL not configured"
         url = kyb_link(raw_token)
+        if not url.startswith(("http://", "https://")):
+            return False, "KYB_PUBLIC_BASE_URL or BASE_URL must be set to send the onboarding link"
         display = (company_name or "your organisation").strip()
         safe_url = html.escape(url, quote=True)
         safe_note = html.escape((note or "")[:2000])

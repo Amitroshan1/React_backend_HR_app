@@ -1,6 +1,6 @@
 
 import { useState, useCallback } from "react";
-import { useNavigate } from "react-router-dom";
+import { useInventoryNavigation } from "../inventoryNavigation";
 import { toast as rtToast } from "react-toastify";
 import ClickableImage from "../../../../components/ClickableImage";
 import { createParcelImportsAPI, toastITApiFailure, syncParcelsFromAPI } from "../../Data";
@@ -184,7 +184,7 @@ function ImportCard({ row, index, isOnly, busy, onUpdate, onRemove, onPhotoUploa
 }
 
 export default function AddImportedAssets() {
-  const navigate = useNavigate();
+  const { back } = useInventoryNavigation();
   const { runUpload, busy } = useInventoryUpload();
 
   const [rows,        setRows]        = useState([createBlankRow()]);
@@ -292,7 +292,7 @@ export default function AddImportedAssets() {
     }
   };
 
-  const handleCancel = () => navigate(BACK_PATH);
+  const handleCancel = () => back(BACK_PATH);
   const invalidCount = isSubmitted ? rows.filter(hasErrors).length : 0;
 
   return (
