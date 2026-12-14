@@ -31,6 +31,40 @@ def app():
     return app
 
 
+@pytest.mark.parametrize("unread", [False, True])
+def test_inbox_default_batches_and_refresh(app, unread):
+    from website.db_perf import INBOX_INDEXES, ensure_indexes
+
+    with app.app_context():
+        assert ensure_indexes(db.engine, INBOX_INDEXES, app.logger) == ["ix_notifications_recipient_created_id"]
+        assert ensure_indexes(db.engine, INBOX_INDEXES, app.logger) == []
+        timestamp = utc_now()
+        db.session.add_all([
+            Notification(id=i, recipient_admin_id=1, notif_type="daily_checkout",
+                         title=str(i), created_at=timestamp, is_read=i == 320)
+            for i in range(300, 321)
+        ])
+        db.session.commit()
+
+    client = app.test_client()
+    headers = it_headers(app)
+
+    def page(**params):
+        response = client.get("/api/notifications/", headers=headers,
+                              query_string={"unread": int(unread), **params})
+        assert response.status_code == 200
+        return response.get_json()
+
+    first = page()
+    second = page(before=first["next_cursor"], limit=10)
+    last = page(before=second["next_cursor"], limit=10)
+    assert [len(p["notifications"]) for p in (first, second, last)] == [10, 10, 3 if unread else 4]
+    assert last["next_cursor"] is None
+    ids = [row["id"] for p in (first, second, last) for row in p["notifications"]]
+    assert ids == list(range(319 if unread else 320, 299, -1)) + [203, 202, 201]
+    assert page(limit=10) == first
+
+
 def test_history_pages_with_equal_timestamps_and_keeps_items_after_read(app):
     client = app.test_client()
     headers = it_headers(app)

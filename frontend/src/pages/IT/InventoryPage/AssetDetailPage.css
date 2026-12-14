@@ -303,6 +303,7 @@
 .adp-action--repair { color: #d97706; background: #fffbeb; border-color: #fcd34d; }
 .adp-action--nw { color: #dc2626; background: #fef2f2; border-color: #fecaca; }
 .adp-action--remove { color: #475569; background: #f8fafc; }
+.adp-action:disabled { opacity: .5; cursor: not-allowed; }
 .adp-action--review { color: #0f766e; background: #ecfdf5; border-color: #99f6e4; }
 
 @media (max-width: 800px) {

@@ -1049,16 +1049,16 @@ def create_app():
         except Exception as e:
             app.logger.warning("biometric hr index ensure skipped: %s", e)
 
-    def _ensure_it_perf_indexes():
-        """Composite indexes for IT / inventory lists (idempotent; DB_PERF_INDEXES=0 skips)."""
+    def _ensure_list_indexes():
+        """Composite indexes for IT, inventory and inbox lists (DB_PERF_INDEXES=0 skips)."""
         if not env_flag("DB_PERF_INDEXES", default=True):
             return
         try:
-            from .db_perf import IT_PERF_INDEXES, ensure_indexes
+            from .db_perf import INBOX_INDEXES, IT_PERF_INDEXES, ensure_indexes
 
-            ensure_indexes(db.engine, IT_PERF_INDEXES, app.logger)
+            ensure_indexes(db.engine, IT_PERF_INDEXES + INBOX_INDEXES, app.logger)
         except Exception as e:
-            app.logger.warning("IT performance indexes skipped: %s", e)
+            app.logger.warning("List performance indexes skipped: %s", e)
 
     def _cleanup_zero_qty_inventory_rows():
         """
@@ -3136,7 +3136,7 @@ def create_app():
             _ensure_admin_tenant_uniques()
             _ensure_manager_contact_tenant_id()
             _ensure_it_tenant_ids()
-            _ensure_it_perf_indexes()
+            _ensure_list_indexes()
             _ensure_news_feed_tenant_id()
             _ensure_leave_balance_defaults()
             _ensure_probation_review_columns()

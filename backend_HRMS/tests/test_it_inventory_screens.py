@@ -100,6 +100,40 @@ def _seed_screens():
     db.session.commit()
 
 
+def test_delete_only_empty_inventory_items():
+    from website.models.it_models import ITAssetReview
+
+    app = make_app()
+    with app.app_context():
+        db.create_all()
+        seed(n=1)
+        db.session.add_all([
+            ITInventoryItem(id=89001, tenant_id=1, name="Reviewed", category="Hardware", inventory_code="R1"),
+            ITInventoryItem(id=89002, tenant_id=2, name="Other", category="Hardware", inventory_code="R2"),
+        ])
+        db.session.flush()
+        db.session.add(ITAssetReview(inventory_item_id=89001, review_text="Keep this review"))
+        db.session.commit()
+    client = app.test_client()
+    headers = it_headers(app)
+    path = "/api/it/inventory/items"
+    created = client.post(path, headers=headers, json={"name": "Dummy", "category": "Hardware", "hw_type": "Laptop"})
+    assert created.status_code == 201, created.get_json()
+    url = f"{path}/{created.get_json()['item']['id']}"
+    assert client.delete(url).status_code == 401
+    assert client.get(url, headers=headers).get_json()["units"] == []
+    assert client.delete(url, headers=headers).status_code == 200
+    assert client.get(url, headers=headers).status_code == 404
+    assert client.delete(url, headers=headers).status_code == 404
+    assert client.delete(f"{path}/89002", headers=headers).status_code == 404
+    for item_id in (10, 11, 12, 13, 89001):
+        assert client.delete(f"{path}/{item_id}", headers=headers).status_code == 409
+    with app.app_context():
+        assert db.session.get(ITInventoryItem, 89002) is not None
+        assert ITAssetUnit.query.filter_by(inventory_item_id=10).count() > 0
+        assert ITAssetReview.query.filter_by(inventory_item_id=89001).count() == 1
+
+
 def _client(paging_on):
     app = make_app(extra_config={"API_PAGINATION_V1": paging_on})
     with app.app_context():

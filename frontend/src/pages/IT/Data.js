@@ -1456,6 +1456,9 @@ export const createInventoryItemAPI = async ({
 export const fetchInventoryItemAPI = async (itemId) =>
   _itFetch(`/inventory/items/${itemId}`);
 
+export const deleteEmptyInventoryItemAPI = (itemId) =>
+  _itFetch(`/inventory/items/${itemId}`, { method: "DELETE" });
+
 export const fetchUnitsForInventoryAPI = async (inventoryId) =>
   _itFetch(`/units?inventory_id=${encodeURIComponent(inventoryId)}&per_page=200`);
 

@@ -59,7 +59,7 @@ def list_notifications():
     if not admin:
         return jsonify({"success": False, "message": "Unauthorized user"}), 401
 
-    limit = min(100, max(1, request.args.get("limit", type=int) or 20))
+    limit = min(100, max(1, request.args.get("limit", type=int) or 10))
     notif_type = (request.args.get("type") or "").strip()
 
     q = visible_query_notifications(Notification.query.filter_by(recipient_admin_id=admin.id), admin)

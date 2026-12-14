@@ -15,6 +15,7 @@ import { useInventoryNavigation } from "./inventoryNavigation";
 import { isItamFlagEnabled } from "../../../utils/itamFlags";
 import {
   deleteAssetUnitAPI,
+  deleteEmptyInventoryItemAPI,
   createDeviceTypeAPI,
   fetchDeviceTypesAPI,
   fetchInventoryItemAPI,
@@ -361,6 +362,23 @@ export default function AssetDetailPage() {
         return;
       }
       setQtyAction({ actionKey, availableQty });
+      return;
+    }
+    if (!unit) {
+      if (actionKey !== "removed" || units.length || qtyBusy) return;
+      if (!window.confirm(`Permanently delete “${item.name}” from inventory? This empty record cannot be restored.`)) return;
+      setQtyBusy(true);
+      try {
+        await deleteEmptyInventoryItemAPI(item.id);
+        await syncITDataFromAPI().catch(() => {});
+        notifyInventoryChange();
+        toast.success("Empty inventory item deleted.");
+        if (activeEntry.current === navigationKey) navigate(backTo, { replace: true });
+      } catch (err) {
+        toastITApiFailure(err, "Could not delete this inventory item.");
+      } finally {
+        setQtyBusy(false);
+      }
       return;
     }
     if (actionKey === "removed") {
@@ -719,12 +737,14 @@ export default function AssetDetailPage() {
         <footer className="adp-footer">
           {STATUS_ACTIONS.map((opt) => {
             const noQty = qtyManaged && qtyManagedAvailable(item) < 1;
+            const needsUnit = !qtyManaged && !unit && (opt.key !== "removed" || units.length > 0);
             return (
               <button
                 key={opt.key}
                 type="button"
                 className={`adp-action ${opt.className}`}
-                disabled={noQty || qtyBusy}
+                disabled={noQty || needsUnit || qtyBusy}
+                title={needsUnit ? "Select an asset unit first" : undefined}
                 onClick={() => handleStatus(opt.key)}
               >
                 {opt.label}

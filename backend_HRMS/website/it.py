@@ -34,6 +34,7 @@ from .itam.media import persist_itam_media, present_itam_media
 from .models.it_models import (
     ITAssetAssignment,
     ITAssetReturnRequest,
+    ITAssetReview,
     ITAssetTransition,
     ITAssetUnit,
     ITDeviceType,
@@ -1812,6 +1813,38 @@ def get_inventory_item(item_id):
         "item": payload,
         "units": serialize_listed_units(units),
     })
+
+
+@it_bp.route("/inventory/items/<int:item_id>", methods=["DELETE"])
+@jwt_required()
+def delete_empty_inventory_item(item_id):
+    from sqlalchemy.exc import IntegrityError
+
+    item = it_get(ITInventoryItem, item_id, for_update=True)
+    if not item:
+        return _err("Inventory item not found", 404)
+    if (item.category.strip().lower() == "software"
+            or _is_qty_managed_inventory(item.category, item.inventory_category)
+            or any((item.total_quantity, item.available_quantity, item.assigned_quantity,
+                    item.not_working_quantity, item.repair_quantity))):
+        return _err("Only empty unit-based inventory items can be deleted.", 409)
+
+    # Check all references to the locked parent before any ORM cascades can run.
+    for model in (ITAssetUnit, ITSoftwareLicense, ITInventoryQuantityAssignment,
+                  ITOfficeStockDeployment, ITAssetReturnRequest, ITParcelExportItem,
+                  ITRemovedAsset, ITDeletedAssetLog, ITAssetTransition, ITAssetReview):
+        linked = (db.session.query(model.id).filter(model.inventory_item_id == item.id)
+                  .with_for_update().first())
+        if linked:
+            return _err("This item has linked units or history and cannot be deleted. Refresh inventory.", 409)
+
+    try:
+        db.session.delete(item)
+        db.session.commit()
+    except IntegrityError:
+        db.session.rollback()
+        return _err("This item is still referenced by another record.", 409)
+    return _ok(message="Empty inventory item deleted.")
 
 
 @it_bp.route("/inventory/items/<int:item_id>", methods=["PATCH"])

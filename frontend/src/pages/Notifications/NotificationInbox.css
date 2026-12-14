@@ -1,8 +1,52 @@
 .notification-inbox {
-  max-width: 960px;
+  max-width: 1100px;
   margin: 0 auto;
   padding: 24px clamp(12px, 3vw, 28px) 48px;
   color: #182e3d;
+}
+
+.notification-inbox__header {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: clamp(16px, 3vw, 26px);
+  margin-bottom: 18px;
+  background: linear-gradient(120deg, #102a3d, #135351);
+  border-radius: 18px;
+  color: white;
+}
+
+.notification-inbox__header h1 {
+  margin: 0 auto 0 0;
+  font-size: clamp(1.3rem, 3vw, 2rem);
+  letter-spacing: -.03em;
+  color: inherit;
+}
+
+.notification-inbox__bell, .notification-inbox__icon {
+  display: flex;
+  padding: 11px;
+  background: #ffffff20;
+  border-radius: 12px;
+}
+
+.notification-inbox__refresh {
+  background: #ffffff14;
+  color: white;
+  border: 1px solid #ffffff70;
+}
+
+.notification-inbox__filters {
+  padding: 4px;
+  background: #ebf2f5;
+  border: 1px solid #d9e4ec;
+  border-radius: 12px;
+}
+
+.notification-inbox__count {
+  font-size: .84rem;
+  color: #506479;
+  font-variant-numeric: tabular-nums;
 }
 
 .notification-inbox__toolbar,
@@ -21,6 +65,10 @@
 }
 
 .notification-inbox button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
   padding: 7px 12px;
   min-height: 36px;
   font: inherit;
@@ -32,13 +80,26 @@
 
 .notification-inbox__filters button {
   color: #364e5d;
-  background: #eaf0f3;
+  background: transparent;
   border: 1px solid transparent;
 }
 
 .notification-inbox__filters button[aria-pressed="true"] {
-  background: #0e665d;
-  color: #fff;
+  background: white;
+  border-color: #c6dedb;
+  color: #105c57;
+  box-shadow: 0 1px 3px #192f3f14;
+}
+
+.notification-inbox button:focus-visible {
+  outline: 3px solid #22b5aa;
+  outline-offset: 2px;
+}
+
+.notification-inbox button:enabled:hover {
+  background: #126864;
+  border-color: #126864;
+  color: white;
 }
 
 .notification-inbox__secondary,
@@ -49,9 +110,6 @@
 }
 
 .notification-inbox__open {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
   border-color: #a6d0c8;
   color: #075d54;
 }
@@ -66,18 +124,39 @@
   padding: 0;
   margin: 0;
   border: 1px solid #d6e1e8;
-  border-radius: 12px;
+  border-radius: 16px;
+  box-shadow: 0 5px 20px #1c394a09;
   overflow: hidden;
   background: #fff;
 }
 
 .notification-inbox__row {
-  display: flex;
-  justify-content: space-between;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
   align-items: center;
-  gap: 14px 20px;
-  padding: 16px;
+  gap: 12px 14px;
+  padding: 18px;
   border-inline-start: 3px solid transparent;
+}
+
+.notification-inbox__icon {
+  align-self: start;
+  color: #506479;
+  background: #eef3f7;
+}
+
+.notification-inbox__row--unread .notification-inbox__icon {
+  color: #126864;
+  background: #daedea;
+}
+
+.notification-inbox__content {
+  overflow-wrap: anywhere;
+}
+
+.notification-inbox__meta > span:first-child {
+  font-weight: 650;
+  color: #126864;
 }
 
 .notification-inbox__row + .notification-inbox__row {
@@ -109,6 +188,7 @@
 }
 
 .notification-inbox__row p {
+  font-size: .92rem;
   margin: 0;
   line-height: 1.45;
   color: #334e5e;
@@ -116,7 +196,8 @@
 }
 
 .notification-inbox__actions {
-  flex-shrink: 0;
+  justify-content: flex-end;
+  max-width: 270px;
 }
 
 .notification-inbox__empty,
@@ -130,8 +211,8 @@
   margin: 0 auto 8px;
 }
 
-.notification-inbox__more {
-  display: block;
+.notification-inbox button.notification-inbox__more {
+  display: flex;
   margin: 16px auto 0;
 }
 
@@ -143,9 +224,21 @@
   margin-bottom: 10px;
 }
 
-@media (max-width: 680px) {
+@media (max-width: 800px) {
   .notification-inbox__row {
-    flex-direction: column;
-    align-items: flex-start;
+    grid-template-columns: auto minmax(0, 1fr);
+    padding: 14px;
+    gap: 10px;
   }
+  .notification-inbox__actions { grid-column: 2; max-width: none; justify-content: flex-start; }
+  .notification-inbox__icon { padding: 8px; }
+}
+
+@media (max-width: 520px) {
+  .notification-inbox__refresh span { display: none; }
+  .notification-inbox__header { gap: 8px; padding: 12px; }
+  .notification-inbox__bell { padding: 7px; }
+  .notification-inbox__actions { grid-column: 1 / -1; }
+  .notification-inbox button { padding: 8px 10px; min-height: 40px; }
+  .notification-inbox__count { font-size: .78rem; }
 }

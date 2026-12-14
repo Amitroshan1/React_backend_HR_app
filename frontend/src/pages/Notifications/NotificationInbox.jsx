@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Bell, ArrowUpRight } from "lucide-react";
+import { Bell, ArrowUpRight, RefreshCw, ChevronDown, Check, CalendarClock, MessageSquare, Mail, Package, FileText } from "lucide-react";
 import { useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import { useUser } from "../../components/layout/UserContext";
 import { getAccessToken } from "../../utils/authSession";
@@ -7,6 +7,17 @@ import { formatDateTimeDDMMYYYY } from "../../utils/dateFormat";
 import { canAccessHrPanel, canAccessItPanel, isCompanyAdmin, isPlatformSuperAdmin } from "../../utils/planFeatures";
 import "./NotificationInbox.css";
 
+const PAGE_SIZE = 10;
+const TYPE_ICONS = {
+  query: MessageSquare,
+  attendance_change: CalendarClock,
+  leave_accrual: CalendarClock,
+  official_email_request: Mail,
+  daily_checkout: Package,
+  asset_assignment_request: Package,
+  noc_application: FileText,
+  tenant_kyb: FileText,
+};
 const TYPE_LABELS = {
   daily_checkout: "Loan assets",
   official_email_request: "Official email",
@@ -91,7 +102,7 @@ function Inbox({ user }) {
       setRows([]);
       setCursor(null);
     }
-    const query = new URLSearchParams({ limit: "20" });
+    const query = new URLSearchParams({ limit: String(PAGE_SIZE) });
     if (unreadOnly) query.set("unread", "1");
     if (before !== null) query.set("before", String(before));
     try {
@@ -141,15 +152,23 @@ function Inbox({ user }) {
 
   return (
     <section className="notification-inbox" aria-label="Notification inbox" aria-busy={loading}>
-      <header className="notification-inbox__toolbar">
+      <header className="notification-inbox__header">
+        <span className="notification-inbox__bell"><Bell aria-hidden="true" size={24} /></span>
+        <h1>Notifications</h1>
+        <button className="notification-inbox__refresh" type="button" disabled={loading || busyId !== null} onClick={() => load()} aria-label="Refresh">
+          <RefreshCw aria-hidden="true" size={16} /><span>Refresh</span>
+        </button>
+      </header>
+      <div className="notification-inbox__toolbar">
         <div className="notification-inbox__filters" role="group" aria-label="Filter notifications">
           <button type="button" aria-pressed={!unreadOnly} disabled={busyId !== null} onClick={() => setParams({})}>All</button>
           <button type="button" aria-pressed={unreadOnly} disabled={busyId !== null} onClick={() => setParams({ view: "unread" })}>Unread</button>
         </div>
-        <button className="notification-inbox__secondary" type="button" disabled={loading || busyId !== null} onClick={() => load()}>
-          Refresh
-        </button>
-      </header>
+        <span className="notification-inbox__count" role="status">
+          {(!loading || rows.length > 0) && !listError &&
+            `${rows.length} notification${rows.length === 1 ? "" : "s"} loaded`}
+        </span>
+      </div>
 
       {listError && <p className="notification-inbox__error" role="alert">{listError}</p>}
       {actionError && <p className="notification-inbox__error" role="alert">{actionError}</p>}
@@ -157,10 +176,12 @@ function Inbox({ user }) {
         <ul className="notification-inbox__list">
           {rows.map((row) => {
             const destination = getDestination(row, user);
+            const Icon = TYPE_ICONS[row.type] || Bell;
             const unread = !row.is_read && !row.resolved_at;
             return (
               <li key={row.id} className={`notification-inbox__row${unread ? " notification-inbox__row--unread" : ""}`}>
-                <div>
+                <span className="notification-inbox__icon"><Icon size={19} aria-hidden="true" /></span>
+                <div className="notification-inbox__content">
                   <div className="notification-inbox__meta">
                     <span>{TYPE_LABELS[row.type] || "Notification"}</span>
                     <time dateTime={row.created_at}>{formatDateTimeDDMMYYYY(row.created_at)}</time>
@@ -176,7 +197,7 @@ function Inbox({ user }) {
                       {destination.label}<ArrowUpRight aria-hidden="true" size={16} />
                     </button>}
                     {unread && <button type="button" className="notification-inbox__secondary" disabled={busyId !== null || loading} onClick={() => dismissUnread(row)}>
-                      {busyId === row.id ? "Saving…" : "Mark as read"}
+                      <Check size={16} aria-hidden="true" />{busyId === row.id ? "Saving…" : "Mark as read"}
                     </button>}
                   </div>
                 )}
@@ -194,7 +215,7 @@ function Inbox({ user }) {
       {loading && <p className="notification-inbox__status" role="status">Loading notifications…</p>}
       {cursor !== null && (
         <button className="notification-inbox__secondary notification-inbox__more" type="button" disabled={loading || busyId !== null} onClick={() => load(cursor)}>
-          Load more
+          Load more <ChevronDown size={16} aria-hidden="true" />
         </button>
       )}
     </section>

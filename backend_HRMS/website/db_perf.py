@@ -2,7 +2,7 @@
 Database performance settings that do not change any API response.
 
 - Connection pool tuning (DB_POOL_TUNING=1).
-- Composite indexes for IT / inventory list queries (DB_PERF_INDEXES, on by default).
+- Composite indexes for IT, inventory and inbox queries (DB_PERF_INDEXES, on by default).
 - Per-request timing + SQL query count log (PERF_REQUEST_LOG=1).
 """
 import os
@@ -42,6 +42,10 @@ def engine_options_from_env(database_uri):
 
 # (table, index name, columns). Skipped when the table or any column is missing
 # (for example tenant_id on single-company servers).
+INBOX_INDEXES = (
+    ("notifications", "ix_notifications_recipient_created_id", ("recipient_admin_id", "created_at", "id")),
+)
+
 IT_PERF_INDEXES = (
     ("it_asset_units", "ix_it_units_item_status", ("inventory_item_id", "status")),
     ("it_asset_units", "ix_it_units_status_hw", ("status", "hw_type")),
