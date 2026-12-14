@@ -1,4 +1,4 @@
-from datetime import date
+from datetime import date, datetime
 from io import BytesIO
 
 import pytest
@@ -11,7 +11,7 @@ from website import db, work_schedule
 from website.attendance_engine import load_attendance_month_context, resolve_day_status
 from website.leave_attendence import _compute_working_and_sandwich_days
 from website.models.Admin_models import Admin
-from website.models.attendance import LeaveApplication, WorkFromHomeApplication
+from website.models.attendance import LeaveApplication, Punch, WorkFromHomeApplication
 from website.models.holiday_calendar import HolidayCalendar
 from website.models.master_data import MasterData
 from website.models.monthly_payroll import MonthlyPayroll
@@ -49,6 +49,48 @@ def proposed(client, actor, **departments):
     data = client.get(API, headers=actor).get_json()
     return {"version": data["version"], "effective_month": data["effective_month"],
             "departments": {row["key"]: departments.get(row["key"], row["working"]) for row in data["departments"]}}
+
+
+@pytest.mark.parametrize("working,offs", [(False, 4), (True, 2)])
+def test_employee_day_credits_through_today(schedule_client, monkeypatch, working, offs):
+    from website import leave_attendence
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return cls(2026, 12, 14, 12, tzinfo=tz)
+
+    monkeypatch.setattr(leave_attendence, "datetime", Clock)
+    c = schedule_client
+    owner = headers(1, emp_type="Admin")
+    draft = proposed(c, owner, engineering=working)
+    draft["effective_month"] = "2026-12"
+    assert c.put(API, headers=owner, json=draft).status_code == 200
+    employee = db.session.get(Admin, 2)
+    employee.doj = date(2026, 12, 1)
+    # Sunday work contributes hours once. Monday is still pending.
+    for day in (1, 2, 3, 4, 6, 7, 8, 9, 10, 11, 14):
+        db.session.add(Punch(admin_id=2, punch_date=date(2026, 12, day),
+                             punch_in=datetime(2026, 12, day, 9),
+                             punch_out=datetime(2026, 12, day, 18) if day != 14 else None))
+    db.session.commit()
+
+    def summary(month):
+        response = c.get(f"/api/leave/attendance/summary?month={month}&year=2026", headers=headers(2))
+        assert response.status_code == 200
+        return response.get_json()
+
+    data = summary(12)
+    assert data == summary(12)
+    assert data["as_of"] == "2026-12-14"
+    assert data["total_working_days"] == 9
+    assert data["credited_weekly_off_days"] == offs
+    assert data["total_credited_days"] == 9 + offs
+    assert data["scheduled_working_days"] == (27 if working else 23)
+    assert data["expected_work_hours"] == ("243:00:00" if working else "207:00:00")
+    assert data["actual_work_hours"] == "90:00:00"
+    assert summary(11)["total_credited_days"] == 0
+    assert data["calendar"][13]["status"] == "PENDING_PUNCH_OUT"
 
 
 def test_preview_and_save_are_company_scoped_and_effective_dated(schedule_client):

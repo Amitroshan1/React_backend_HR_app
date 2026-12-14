@@ -420,7 +420,7 @@ const MonthYearSelector = ({ currentMonth, currentYear, setMonth, setYear }) => 
 
 
 // --- Calendar Day Cell Component ---
-const CalendarDayCell = ({ day, status, isFuture, date, details = {} }) => {
+const CalendarDayCell = ({ day, status, date, details = {} }) => {
     const [tip, setTip] = useState(null);
 
     if (status === 'empty' || day == null) {
@@ -442,6 +442,7 @@ const CalendarDayCell = ({ day, status, isFuture, date, details = {} }) => {
     const finalClassName = statusClassMap[status] || 'status-default';
 
     let displayStatus = status;
+    if (status === 'Week') displayStatus = 'Weekly off';
     if (status === 'Pres') displayStatus = 'Present';
     else if (status === 'Pend') displayStatus = 'Pending Punch Out';
     else if (status === 'Half') displayStatus = 'Half Day';
@@ -466,7 +467,7 @@ const CalendarDayCell = ({ day, status, isFuture, date, details = {} }) => {
 
     const showWorkHours = Boolean(details?.punch_in && details?.punch_out && details?.work_hours);
     const workHoursText = showWorkHours ? formatCalendarWorkHours(details.work_hours) : '';
-    const showStatusLabel = status !== 'Week';
+    const showStatusLabel = status !== 'Upcoming';
     const showInlineStatusAndHours = showStatusLabel && showWorkHours;
     const hasPunch = Boolean(details?.punch_in || details?.punch_out);
     const dateLabel = date ? formatDateDDMMYYYY(date) : String(day);
@@ -552,29 +553,26 @@ export const Attendance = () => {
       if (json.success && json.calendar) {
         const firstDay = new Date(yearNum, monthNum - 1, 1);
         const offset = firstDay.getDay();
-        const today = new Date();
-        today.setHours(0, 0, 0, 0);
         const paddedCalendar = [];
         for (let i = 0; i < offset; i++) {
           paddedCalendar.push({ day: null, status: 'empty' });
         }
         json.calendar.forEach((item) => {
-          const itemDate = new Date(item.date);
-          itemDate.setHours(0, 0, 0, 0);
-          const isFuture = itemDate > today;
-          let status = backendStatusToFrontend(item.status, item.details);
-          // For future dates with ABSENT status, keep as 'Abs' but mark as future
+          const status = item.status === 'ABSENT' && item.date > json.as_of
+            ? 'Upcoming'
+            : backendStatusToFrontend(item.status, item.details);
           paddedCalendar.push({
             day: item.day,
             date: item.date,
             status: status,
-            isFuture: isFuture && item.status === 'ABSENT',
             details: item.details || {},
           });
         });
         setData({
           summary: {
             presentDays: json.total_working_days ?? json.total_present_days ?? 0,
+            creditedDays: json.total_credited_days,
+            weeklyOffDays: json.credited_weekly_off_days,
             scheduledDays: json.scheduled_working_days,
             avgPunchIn: formatTimeFromTimedelta(json.average_punch_in),
             avgPunchOut: formatTimeFromTimedelta(json.average_punch_out),
@@ -648,10 +646,21 @@ export const Attendance = () => {
 
             {/* 1. TOP SUMMARY CARDS */}
             <div className="attendance-summary-grid">
-                {renderSummaryCard(<FiCalendar className="attendance-card-icon" />, `${data.summary.presentDays}`, 'Working Days', data.summary.scheduledDays != null ? `${data.summary.scheduledDays} scheduled` : '', 'attendance-card-blue')}
+                {renderSummaryCard(
+                    <FiCalendar className="attendance-card-icon" />,
+                    data.summary.creditedDays ?? data.summary.presentDays,
+                    'Credited Days',
+                    data.summary.weeklyOffDays != null
+                        ? `${data.summary.presentDays} attendance + ${data.summary.weeklyOffDays} weekly off${data.summary.weeklyOffDays === 1 ? '' : 's'}`
+                        : '',
+                    'attendance-card-blue'
+                )}
                 {renderSummaryCard(<FiArrowRight className="attendance-card-icon" />, `${data.summary.avgPunchIn}`, 'Average Punch In', data.summary.onTimeStatus, 'attendance-card-green')}
                 {renderSummaryCard(<FiArrowRight className="attendance-card-icon attendance-icon-flipped" />, `${data.summary.avgPunchOut}`, 'Average Punch Out', data.summary.overtimeStatus, 'attendance-card-orange')}
-                {renderSummaryCard(<MdOutlineWatchLater className="attendance-card-icon" />, `${data.summary.totalHours}`, 'Total Hours', `Target ${data.summary.targetHours}`, 'attendance-card-yellow')}
+                {renderSummaryCard(<MdOutlineWatchLater className="attendance-card-icon" />, data.summary.totalHours, 'Total Hours',
+                    data.summary.scheduledDays != null
+                        ? `Target ${data.summary.targetHours} · ${data.summary.scheduledDays} scheduled days`
+                        : `Target ${data.summary.targetHours}`, 'attendance-card-yellow')}
             </div>
 
             {/* 2. ATTENDANCE CALENDAR */}
@@ -692,7 +701,7 @@ export const Attendance = () => {
                     <span className="key-item status-half-day">Half Day</span>
                     <span className="key-item status-pending">Pending Punch Out</span>
                     <span className="key-item status-wfh">Work From Home</span>
-                    <span className="key-item status-weekend">Weekend</span>
+                    <span className="key-item status-weekend">Weekly off</span>
                     <span className="key-item status-public-holiday">Public Holiday</span>
                     <span className="key-item status-optional-holiday">Optional Holiday</span>
                 </div>
@@ -710,7 +719,6 @@ export const Attendance = () => {
                                 day={item.day}
                                 date={item.date}
                                 status={item.status}
-                                isFuture={item.isFuture || false}
                                 details={item.details || {}}
                             />
                         ))}

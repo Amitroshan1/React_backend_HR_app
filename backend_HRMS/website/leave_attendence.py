@@ -517,13 +517,12 @@ def attendance_summary():
 
 
 def _attendance_summary_impl():
-    email = get_jwt().get("email")
     admin = current_admin()
 
     if not admin:
         return jsonify({"success": False, "message": "Employee not found"}), 404
 
-    today = date.today()
+    today = datetime.now(IST).date()
 
     selected_month = request.args.get("month", today.month, type=int)
     selected_year = request.args.get("year", today.year, type=int)
@@ -572,9 +571,18 @@ def _attendance_summary_impl():
         if punch_out_seconds else None
     )
 
-    from .work_schedule import dates_in_span
+    from .work_schedule import dates_in_span, is_weekly_off
 
     scheduled_days = sum(ctx.is_calendar_working_day(day) for day in dates_in_span(ctx.first_day, ctx.last_day))
+    # Scheduled-day credits already exclude weekly offs, even when punched.
+    # Count each eligible off once, respecting unpaid leave on that date.
+    start = max(ctx.first_day, admin.doj or ctx.first_day)
+    end = min(ctx.working_days_end, admin.exit_date or ctx.last_day)
+    weekly_off_days = round(sum(
+        max(0.0, 1.0 - ctx.unpaid_leave_units.get(day, 0.0))
+        for day in dates_in_span(start, end)
+        if is_weekly_off(day, ctx.emp_type, ctx.tenant_id)
+    ), 1)
     expected_work_hours = scheduled_days * 9
     expected_work_seconds = expected_work_hours * 3600
     difference_seconds = total_work_seconds - expected_work_seconds
@@ -583,6 +591,9 @@ def _attendance_summary_impl():
     return jsonify({
         "success": True,
         "month": f"{calendar.month_name[selected_month]} {selected_year}",
+        "as_of": today.isoformat(),
+        "credited_weekly_off_days": weekly_off_days,
+        "total_credited_days": round(total_working_days + weekly_off_days, 1),
         "total_present_days": total_present_days,
         "total_working_days": total_working_days,
         "scheduled_working_days": scheduled_days,

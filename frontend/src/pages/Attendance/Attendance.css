@@ -614,7 +614,7 @@
 }
 
 .calendar-day-cell.status-weekend .day-status-label {
-  display: none;
+  color: var(--att-text-muted);
 }
 
 /* --- RESPONSIVE --- */
