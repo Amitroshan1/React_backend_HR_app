@@ -1829,22 +1829,34 @@ def delete_empty_inventory_item(item_id):
                     item.not_working_quantity, item.repair_quantity))):
         return _err("Only empty unit-based inventory items can be deleted.", 409)
 
-    # Check all references to the locked parent before any ORM cascades can run.
+    # Never cascade through live inventory. Historical rows keep their parent.
     for model in (ITAssetUnit, ITSoftwareLicense, ITInventoryQuantityAssignment,
-                  ITOfficeStockDeployment, ITAssetReturnRequest, ITParcelExportItem,
-                  ITRemovedAsset, ITDeletedAssetLog, ITAssetTransition, ITAssetReview):
+                  ITOfficeStockDeployment):
         linked = (db.session.query(model.id).filter(model.inventory_item_id == item.id)
                   .with_for_update().first())
         if linked:
-            return _err("This item has linked units or history and cannot be deleted. Refresh inventory.", 409)
+            return _err("This item still has units, licenses or allocated stock. Refresh inventory.", 409)
+
+    if (ITAssetReturnRequest.query.filter_by(inventory_item_id=item.id)
+            .filter(ITAssetReturnRequest.status.in_(("pending", "approved"))).with_for_update().first()):
+        return _err("Complete or reject the open return request before removing this item.", 409)
+
+    has_history = any(
+        db.session.query(model.id).filter(model.inventory_item_id == item.id).with_for_update().first()
+        for model in (ITRemovedAsset, ITDeletedAssetLog, ITAssetTransition, ITAssetReview,
+                      ITParcelExportItem, ITAssetReturnRequest)
+    )
 
     try:
-        db.session.delete(item)
+        if has_history:
+            item.archived_at = utc_now()
+        else:
+            db.session.delete(item)
         db.session.commit()
     except IntegrityError:
         db.session.rollback()
         return _err("This item is still referenced by another record.", 409)
-    return _ok(message="Empty inventory item deleted.")
+    return _ok(message="Removed from inventory. History preserved." if has_history else "Empty inventory item deleted.")
 
 
 @it_bp.route("/inventory/items/<int:item_id>", methods=["PATCH"])
@@ -2273,7 +2285,7 @@ def create_units_bulk():
     units = data.get("units") or []
     if not inventory_id or not isinstance(units, list) or not units:
         return _err("inventory_item_id and non-empty units array are required")
-    inv = it_get(ITInventoryItem, inventory_id)
+    inv = it_get(ITInventoryItem, inventory_id, for_update=True)
     if not inv:
         return _err("Inventory item not found", 404)
 
@@ -2850,7 +2862,7 @@ def create_software_licenses():
     quantity = _stock_quantity(data.get("quantity"))
     if not inventory_id or not name or quantity is None:
         return _err("inventory_item_id, name and quantity>=1 are required")
-    inv = it_get(ITInventoryItem, inventory_id)
+    inv = it_get(ITInventoryItem, inventory_id, for_update=True)
     if not inv:
         return _err("Inventory item not found", 404)
 

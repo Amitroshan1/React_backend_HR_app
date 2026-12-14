@@ -24,6 +24,7 @@ class ITInventoryItem(db.Model):
     # Units, licenses, quantity assignments and location deployments inherit this tenant.
     tenant_id = _tenant_column()
     inventory_code = db.Column(db.String(30), nullable=False, index=True)
+    archived_at = db.Column(db.DateTime, nullable=True)
 
     name = db.Column(db.String(150), nullable=False, index=True)
     category = db.Column(db.String(40), nullable=False, index=True)  # Hardware/Software/Accessories/Consumables

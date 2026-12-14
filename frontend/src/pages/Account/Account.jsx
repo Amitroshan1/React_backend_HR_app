@@ -8,6 +8,8 @@ import {
   Shield, Wallet, Building2, Scale, X
 } from 'lucide-react';
 import './Account.css';
+import PayableDays from './PayableDays';
+import { hasMonthlyHours, rosterUrl, workTime } from './payableDaysUtils';
 import { useUser } from '../../components/layout/UserContext';
 import { DepartmentNocPanel } from '../Manager/comps/DepartmentNocPanel';
 import { fetchDepartmentNocRequests } from '../Manager/api';
@@ -299,10 +301,16 @@ export const Account = ()  => {
     pending: 0,
     loading: true,
   });
+  const currentPeriod = new Date().toLocaleDateString('sv-SE', { timeZone: 'Asia/Kolkata' }).slice(0, 7);
   const [attendanceMonth, setAttendanceMonth] = useState(() => {
-    const now = new Date();
-    return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+    const saved = initialAccountContext.attendanceMonth;
+    return /^\d{4}-(0[1-9]|1[0-2])$/.test(saved) && saved >= '1900-01' && saved <= currentPeriod
+      ? saved : currentPeriod;
   });
+  const [roster, setRoster] = useState({});
+  const [breakdown, setBreakdown] = useState(null);
+  const rosterRequest = useRef(null);
+  useEffect(() => () => rosterRequest.current?.abort(), []);
   const [attendancePickerOpen, setAttendancePickerOpen] = useState(false);
   const [pendingAttendanceMonth, setPendingAttendanceMonth] = useState(attendanceMonth);
   const [attendanceDownloadMode, setAttendanceDownloadMode] = useState('accounts'); // 'accounts' or 'client'
@@ -587,11 +595,12 @@ export const Account = ()  => {
 
   useEffect(() => {
     localStorage.setItem('account_form16_context', JSON.stringify({
+      attendanceMonth,
       selectedDept,
       selectedCircle,
       selectedEmployee
     }));
-  }, [selectedDept, selectedCircle, selectedEmployee]);
+  }, [selectedDept, selectedCircle, selectedEmployee, attendanceMonth]);
 
   const formatCurrency = (value) => {
     try {
@@ -772,11 +781,19 @@ export const Account = ()  => {
     setSelectedCircle(circle);
     if (switchView) {
       setCurrentView('employees');
+      return;
     }
     const token = getAccessToken();
     if (!token) return;
+    rosterRequest.current?.abort();
+    const controller = new AbortController();
+    rosterRequest.current = controller;
+    setRoster({ loading: true });
+    setBreakdown(null);
     try {
-      const response = await fetch(`${API_BASE_URL}/employees-by-type-circle?emp_type=${encodeURIComponent(dept)}&circle=${encodeURIComponent(circle)}`, {
+      const response = await fetch(rosterUrl(API_BASE_URL, dept, circle, attendanceMonth), {
+        signal: controller.signal,
+        cache: 'no-store',
         method: 'GET',
         credentials: 'include',
         headers: {
@@ -787,6 +804,8 @@ export const Account = ()  => {
       if (!response.ok || !result.success) {
         throw errorFromApiResponse(response, result);
       }
+      if (controller.signal.aborted) return;
+      setRoster({ asOf: result.as_of, saturday: result.saturday_working });
       const mapped = (result.employees || []).map(emp => ({
         id: emp.emp_id || emp.id,
         empId: emp.emp_id || String(emp.id),
@@ -794,6 +813,9 @@ export const Account = ()  => {
         name: emp.first_name || 'N/A',
         email: emp.email || 'N/A',
         workingDays: emp.working_days ?? '-',
+        attendance: emp.attendance,
+        savedDays: emp.saved_days,
+        payrollStatus: emp.payroll_status,
         bank: emp.bank_details_path || 'N/A',
         bankDetailsAvailable: !!emp.bank_details_available,
         form16Available: !!emp.form16_available,
@@ -802,7 +824,8 @@ export const Account = ()  => {
       }));
       setEmployeesList(mapped);
     } catch (error) {
-      console.error('Employee list error:', error);
+      if (controller.signal.aborted) return;
+      setRoster({ error: getApiErrorMessage(error, 'Unable to load attendance.') });
       setEmployeesList([]);
     }
   };
@@ -1076,8 +1099,8 @@ export const Account = ()  => {
   };
 
   const handleConfirmAttendanceExcelDownload = async () => {
-    if (!pendingAttendanceMonth) {
-      alert('Please select month.');
+    if (!pendingAttendanceMonth || pendingAttendanceMonth < '1900-01' || pendingAttendanceMonth > currentPeriod) {
+      alert('Choose the current month or an earlier month.');
       return;
     }
 
@@ -1127,7 +1150,7 @@ export const Account = ()  => {
       link.click();
       link.remove();
       window.URL.revokeObjectURL(blobUrl);
-      setAttendanceMonth(pendingAttendanceMonth);
+      if (pendingAttendanceMonth <= currentPeriod) setAttendanceMonth(pendingAttendanceMonth);
       setAttendancePickerOpen(false);
     } catch (error) {
       console.error('Attendance excel error:', error);
@@ -1956,7 +1979,7 @@ export const Account = ()  => {
     if (currentView === 'employees' && selectedDept && selectedCircle) {
       handleCircleSelect(selectedDept, selectedCircle, false);
     }
-  }, [currentView, selectedDept, selectedCircle]);
+  }, [currentView, selectedDept, selectedCircle, attendanceMonth]);
 
   const handleAddForm16Click = (emp) => {
     const currentYear = new Date().getFullYear();
@@ -2178,11 +2201,11 @@ export const Account = ()  => {
       alert('Payroll is not included in your subscription plan.');
       return;
     }
-    const now = new Date();
-    const monthName = now.toLocaleString('en-US', { month: 'long' });
+    const [year, month] = attendanceMonth.split('-');
+    const monthName = new Date(Number(year), Number(month) - 1, 1).toLocaleString('en-US', { month: 'long' });
     setPreviousView('employees');
     setBulkPayrollMonth(monthName);
-    setBulkPayrollYear(String(now.getFullYear()));
+    setBulkPayrollYear(year);
     setBulkPayrollResult(null);
     setBulkPayrollError('');
     setPayrollRows([]);
@@ -3623,6 +3646,9 @@ export const Account = ()  => {
               {employeesList.length} {employeesList.length === 1 ? 'employee' : 'employees'}
             </span>
             <div className="emp-header-toolbar" ref={empHeaderToolbarRef}>
+              <button type="button" className="emp-toolbar-btn emp-toolbar-btn--client" onClick={handleDownloadAttendanceExcel}>
+                <Download size={16} aria-hidden /> Attendance Excel
+              </button>
               {hasFeature('account_for_client') ? (
                 <button
                   type="button"
@@ -3736,17 +3762,35 @@ export const Account = ()  => {
           </div>
         </div>
         
+        <div className="pay-period">
+          <label>Attendance month
+            <input type="month" value={attendanceMonth} min="1900-01" max={currentPeriod}
+              onChange={event => {
+                if (event.target.validity.valid && event.target.value) setAttendanceMonth(event.target.value);
+              }} />
+          </label>
+          {roster.loading ? <span role="status">Loading attendance…</span> : roster.error ?
+            <span role="alert">{roster.error}</span> : roster.asOf && (
+              <span>Through {formatDateDDMMYYYY(roster.asOf)} · Saturday {roster.saturday ? 'working' : 'off'} · Sunday off</span>
+            )}
+          {!roster.loading && employeesList.some(emp => !hasMonthlyHours(emp.attendance)) &&
+            <span role="alert">Monthly hours are missing from the Accounts response. Check the backend version and refresh.</span>}
+          <button type="button" disabled={roster.loading} onClick={() => handleCircleSelect(selectedDept, selectedCircle, false)}>Refresh</button>
+        </div>
+        {breakdown && <PayableDays employee={breakdown} close={() => setBreakdown(null)}
+          url={rosterUrl(API_BASE_URL, selectedDept, selectedCircle, attendanceMonth, breakdown.adminId)} />}
         <div className="table-responsive employees-results-wrap">
           <table className="results-table employees-results-table">
             <thead className="thead-teal">
               <tr>
                 <th>Employee</th>
                 <th className="emp-col-actions">Actions</th>
-                <th className="emp-col-working-days">Working days</th>
+                <th>Worked / monthly target</th>
+                <th className="emp-col-working-days">Payable days</th>
               </tr>
             </thead>
             <tbody>
-              {employeesList.map(emp => (
+              {!roster.loading && employeesList.map(emp => (
                 <tr key={emp.id}>
                   <td data-label="Employee">
                     <div className="emp-result-identity">
@@ -3795,8 +3839,20 @@ export const Account = ()  => {
                       ) : null}
                     </div>
                   </td>
-                  <td data-label="Working days">
-                    <span className="emp-working-days-pill">{emp.workingDays}</span>
+                  <td data-label="Worked / monthly target">
+                    {hasMonthlyHours(emp.attendance) ? <div className="pay-stat">
+                      <strong>{workTime(emp.attendance.seconds)} / {workTime(emp.attendance.month_target_seconds)}</strong>
+                      <small>{emp.attendance.month_scheduled_days} scheduled days · {emp.attendance.lop} LOP</small>
+                      {emp.attendance.pending > 0 && <small className="pay-loss">{emp.attendance.pending} incomplete {emp.attendance.pending === 1 ? 'punch' : 'punches'}</small>}
+                      {emp.attendance.provisional > 0 && <small>Today provisional</small>}
+                    </div> : <span>Hours unavailable</span>}
+                  </td>
+                  <td data-label="Payable days">
+                    <div className="pay-stat">
+                      <button type="button" className="emp-working-days-pill" onClick={() => setBreakdown(emp)}
+                        aria-label={`View ${emp.name} payable days, ${emp.workingDays}`}>{emp.workingDays} · Details</button>
+                      {emp.savedDays != null && <small>Saved {emp.savedDays} · {emp.payrollStatus}</small>}
+                    </div>
                   </td>
                 </tr>
               ))}
@@ -7580,6 +7636,8 @@ export const Account = ()  => {
               <input
                 id="attendance-month-popup"
                 type="month"
+                min="1900-01"
+                max={currentPeriod}
                 className="attendance-month-input"
                 value={pendingAttendanceMonth}
                 onChange={(e) => setPendingAttendanceMonth(e.target.value)}

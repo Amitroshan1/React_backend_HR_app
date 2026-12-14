@@ -293,9 +293,10 @@ def test_paid_half_day_and_short_punch_add_up_in_accounts():
         today=day, first_day=day, last_day=day, working_days_end=day,
     )
     context.worked_half_dates.add(day)
-    context.leave_units_accounts[day] = 0.5
+    context.paid_leave_units[day] = 0.5
     assert calculate_accounts_totals(context) == (1.0, 0.0)
-    context.accounts_lop_total = 0.5
+    context.paid_leave_units.clear()
+    context.unpaid_leave_units[day] = 0.5
     assert calculate_accounts_totals(context) == (1.0, 0.5)
 
 

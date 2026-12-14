@@ -40,6 +40,9 @@ def schedule_client(app, monkeypatch):
     monkeypatch.setattr(work_schedule, "_next_month", lambda: date(2025, 2, 1))
     db.session.get(Admin, 1).emp_type = "Admin"
     db.session.get(Admin, 3).emp_type = "Admin"
+    # These historical fixtures must be employed for the February 2025 tests.
+    for employee_id in (2, 4):
+        db.session.get(Admin, employee_id).doj = date(2025, 1, 1)
     db.session.add(MasterData(tenant_id=1, master_type="department", name="Research"))
     db.session.commit()
     return app.test_client()
@@ -88,9 +91,128 @@ def test_employee_day_credits_through_today(schedule_client, monkeypatch, workin
     assert data["total_credited_days"] == 9 + offs
     assert data["scheduled_working_days"] == (27 if working else 23)
     assert data["expected_work_hours"] == ("243:00:00" if working else "207:00:00")
+    assert data["target_hours_to_date"] == ("108:00:00" if working else "90:00:00")
     assert data["actual_work_hours"] == "90:00:00"
     assert summary(11)["total_credited_days"] == 0
     assert data["calendar"][13]["status"] == "PENDING_PUNCH_OUT"
+
+
+def test_thresholds_versioning_and_validation(schedule_client):
+    owner = headers(1, emp_type="Admin")
+    c = schedule_client
+    draft = proposed(c, owner, engineering=False)
+    rules = c.get(API, headers=owner).get_json()["rules"]
+    for bad in ({"full_hours": 3}, {"half_hours": 0}, {"target_hours": 7}, {"sandwich": "false"},
+                {"paid_holiday": 0}, {"half_hours": 3.1}, {"target_hours": 25}):
+        assert c.put(API, headers=owner, json={**draft, "rules": {**rules, **bad}}).status_code == 400
+    draft["rules"] = {**rules, "full_hours": 7.5, "half_hours": 3.5, "target_hours": 8.5}
+    assert c.put(API, headers=owner, json=draft).status_code == 200
+    assert work_schedule.rules_on(date(2025, 1, 31), 1) == rules
+    assert work_schedule.rules_on(date(2025, 2, 1), 2) == rules
+    for day, minutes in enumerate((10, 209, 210, 449, 450), 3):
+        db.session.add(Punch(admin_id=2, punch_date=date(2025, 2, day),
+                             punch_in=datetime(2025, 2, day, 9), punch_out=datetime(2025, 2, day, 18),
+                             today_work=f"{minutes // 60}:{minutes % 60:02}:00"))
+    db.session.commit()
+    data = c.get("/api/leave/attendance/summary?month=2&year=2025", headers=headers(2)).get_json()
+    assert data["total_working_days"] == 2
+    assert data["expected_work_hours"] == "170:00:00"
+    assert [r["status"] for r in data["calendar"][2:7]] == ["ABSENT", "ABSENT", "HALF_DAY", "HALF_DAY", "PRESENT"]
+    assert calculate_actual_working_days_Accounts(2, "Engineering", 2025, 2) == data["total_credited_days"]
+
+
+def test_cross_month_weekend_and_provisional_day(schedule_client):
+    from website.attendance_engine import attendance_breakdown
+
+    def days(today):
+        ctx = load_attendance_month_context(2, 2025, 2, today=today)
+        return attendance_breakdown(ctx)["days"]
+
+    # Friday 31 Jan through Monday 3 Feb. Monday isn't absent until it ends.
+    assert days(date(2025, 1, 31)) == []
+    monday = days(date(2025, 2, 3))
+    assert [row["payable"] for row in monday] == [1, 1, 0]
+    assert monday[-1]["provisional"] == 1 and monday[-1]["lop"] == 0
+    assert [row["sandwich"] for row in days(date(2025, 2, 4))[:2]] == [1, 1]
+    db.session.add(LeaveApplication(admin_id=2, start_date=date(2025, 1, 31), end_date=date(2025, 1, 31),
+                                    status="Approved", leave_type="Casual Leave", reason="Paid"))
+    db.session.commit()
+    assert [row["weekly_off"] for row in days(date(2025, 2, 4))[:2]] == [1, 1]
+    employee = db.session.get(Admin, 2)
+    employee.doj, employee.exit_date = date(2025, 2, 2), date(2025, 2, 4)
+    db.session.commit()
+    assert [row["date"] for row in days(date(2025, 3, 1))] == ["2025-02-02", "2025-02-03", "2025-02-04"]
+
+
+def test_payroll_excel_and_employee_agree_without_saved_schedule(schedule_client):
+    from website.models.ctc_breakup import CTCBreakup
+    from website.utility import calculate_monthly_payroll_from_ctc_and_attendance, generate_attendance_excel_Accounts
+
+    admin = db.session.get(Admin, 2)
+    db.session.add(CTCBreakup(admin_id=2, gross_salary=28000))
+    db.session.add(HolidayCalendar(tenant_id=1, year=2025, holiday_name="Public holiday", holiday_date=date(2025, 2, 4)))
+    db.session.add(WorkFromHomeApplication(admin_id=2, start_date=date(2025, 2, 1), end_date=date(2025, 2, 27),
+                                          reason="Approved work", status="Approved"))
+    db.session.add(Punch(admin_id=2, punch_date=date(2025, 2, 28), punch_in=datetime(2025, 2, 28, 9),
+                         punch_out=datetime(2025, 2, 28, 13)))
+    db.session.commit()
+    pay = calculate_monthly_payroll_from_ctc_and_attendance(admin_id=2, year=2025, month_num=2)
+    assert pay["actual_working_days"] == 27.5
+    assert pay["gross_salary_for_month"] == 27500
+    assert pay["lop_days"] == 0.5
+    assert schedule_client.get("/api/leave/attendance/summary?month=2&year=2025",
+                               headers=headers(2)).get_json()["total_credited_days"] == 27.5
+    report = generate_attendance_excel_Accounts([admin], "Engineering", "NHQ", 2025, 2)
+    sheet = load_workbook(report, read_only=True).worksheets[0]
+    values = list(sheet.values)
+    row = next(r for r in values if r[0] == 1)
+    assert row[5:7] == (27.5, 0.5)
+    assert row[17:19] == (8, 1)
+    assert row[-5:] == (4, 171, 19, 4, 171)
+
+
+@pytest.mark.parametrize("changes,expected", [
+    ({}, 4), ({"sandwich": False}, 4), ({"sandwich_paid_leave": True}, 2),
+    ({"paid_weekly_off": False}, 2), ({"paid_holiday": False}, 3),
+])
+def test_weekend_policy_and_daily_caps(schedule_client, changes, expected):
+    from website.attendance_engine import attendance_breakdown
+
+    c = schedule_client
+    owner = headers(1, emp_type="Admin")
+    draft = proposed(c, owner, engineering=False)
+    draft["rules"] = {**work_schedule.DEFAULT_RULES, **changes}
+    assert c.put(API, headers=owner, json=draft).status_code == 200
+    employee = db.session.get(Admin, 2)
+    employee.doj = date(2025, 2, 6)
+    employee.exit_date = date(2025, 2, 10)
+    db.session.add(HolidayCalendar(tenant_id=1, year=2025, holiday_name="Closed", holiday_date=employee.doj))
+    db.session.add(LeaveApplication(admin_id=2, start_date=date(2025, 2, 7), end_date=date(2025, 2, 7),
+                                    status="Approved", leave_type="Casual Leave", reason="Paid Friday"))
+    db.session.commit()
+    ledger = attendance_breakdown(load_attendance_month_context(2, 2025, 2))
+    assert ledger["totals"]["payable"] == expected
+    assert ledger["totals"]["lop"] == 5 - expected
+    for row in ledger["days"]:
+        assert row["payable"] + row["provisional"] + row["lop"] == 1
+
+
+def test_unpaid_half_leave_plus_short_punch_and_holiday_overlap(schedule_client):
+    from website.attendance_engine import attendance_breakdown
+
+    employee = db.session.get(Admin, 2)
+    employee.doj, employee.exit_date = date(2025, 2, 7), date(2025, 2, 9)
+    db.session.add(Punch(admin_id=2, punch_date=employee.doj, punch_in=datetime(2025, 2, 7, 9),
+                         punch_out=datetime(2025, 2, 7, 13)))
+    db.session.add(LeaveApplication(admin_id=2, start_date=employee.doj, end_date=employee.doj, status="Approved",
+                                    leave_type="Half Day Leave", reason="Unpaid", extra_days=0.5))
+    db.session.add(HolidayCalendar(tenant_id=1, year=2025, holiday_name="Off", holiday_date=employee.exit_date))
+    db.session.commit()
+    ledger = attendance_breakdown(load_attendance_month_context(2, 2025, 2))
+    assert ledger["totals"]["payable"] == 2.5
+    assert ledger["totals"]["lop"] == 0.5
+    assert ledger["totals"]["unpaid"] == 0.5
+    assert ledger["totals"]["holiday"] + ledger["totals"]["weekly_off"] == 2
 
 
 def test_preview_and_save_are_company_scoped_and_effective_dated(schedule_client):
@@ -196,7 +318,7 @@ def test_attendance_leave_excel_and_payroll_share_the_schedule(schedule_client, 
 
     # The payslip uses the issued batch department even if the employee later moves.
     payroll = MonthlyPayroll(admin_id=2, month="February", month_num=2, year="2025",
-                             calendar_days=28, actual_working_days=27, status="locked")
+                             calendar_days=28, actual_working_days=27.5, status="locked")
     batch = PayrollBatch(tenant_id=1, circle="NHQ", emp_type="Engineering", month="February",
                          month_num=2, year="2025", status="payslips_issued")
     db.session.add(PayrollBatchMember(batch=batch, payroll=payroll, admin_id=2))
@@ -208,3 +330,4 @@ def test_attendance_leave_excel_and_payroll_share_the_schedule(schedule_client, 
     assert slip.status_code == 200, slip.get_json()
     content = PdfReader(BytesIO(slip.data)).pages[0].extract_text()
     assert "Weekly Off\n4 Days" in content
+    assert "Payable Days\n27.5 Days" in content

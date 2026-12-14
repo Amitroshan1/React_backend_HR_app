@@ -1,4 +1,4 @@
-"""Effective-dated, company-wide Saturday policies by department."""
+"""Effective-dated company attendance rules and department Saturday schedules."""
 from calendar import monthrange
 from datetime import date, datetime, timedelta
 import json
@@ -9,6 +9,30 @@ from . import company_settings, db
 from .datetime_utils import IST, isoformat_api, utc_now
 
 NAMESPACE = "work_schedule"
+DEFAULT_RULES = {
+    "target_hours": 9, "full_hours": 8, "half_hours": 4,
+    "sandwich": True, "sandwich_paid_leave": False,
+    "paid_weekly_off": True, "paid_holiday": True,
+}
+
+
+def rules_on(day, tenant_id=None):
+    return {**DEFAULT_RULES, **(schedule_on(day, tenant_id) or {}).get("rules", {})}
+
+
+def _validate_rules(rules):
+    if not isinstance(rules, dict) or rules.keys() != DEFAULT_RULES.keys():
+        raise ValueError("Provide all attendance settings.")
+    for key, default in DEFAULT_RULES.items():
+        value = rules[key]
+        if type(default) is bool:
+            if type(value) is not bool:
+                raise ValueError("Choose an option for each payroll rule.")
+        elif type(value) not in (int, float) or not 0 < value <= 24 or value * 4 != int(value * 4):
+            raise ValueError("Hours must be positive, up to 24, in 15-minute steps.")
+    if not rules["half_hours"] < rules["full_hours"] <= rules["target_hours"]:
+        raise ValueError("Half-day hours must be below full-day hours. Full-day hours cannot exceed the target.")
+    return rules
 
 
 def department_key(value):
@@ -16,7 +40,7 @@ def department_key(value):
 
 
 def legacy_saturday_working(emp_type):
-    return (emp_type or "").strip() in ("Human Resource", "Accounts")
+    return department_key(emp_type) in ("human resource", "human resources", "hr", "account", "accounts")
 
 
 def versions_for(tenant_id):
@@ -97,6 +121,8 @@ def describe_schedule(tenant_id):
     next_schedule = schedule_on(next_month, tenant_id)
     return {
         "version": len(versions),
+        "rules": rules_on(next_month, tenant_id),
+        "current_rules": rules_on(today, tenant_id),
         "effective_month": next_month.strftime("%Y-%m"),
         "departments": [
             {"key": key, "name": name, "current": saturday_working(today, name, tenant_id),
@@ -125,13 +151,15 @@ def prepare_schedule(tenant_id, data, *, saving=False, actor_id=None):
     try:
         month = data.get("effective_month")
         start = date.fromisoformat(f"{month}-01")
-        if start.strftime("%Y-%m") != month or start < _next_month():
+        if start.strftime("%Y-%m") != month or start < _next_month() or start.year > 9998:
             raise ValueError
     except (TypeError, ValueError):
         raise ValueError("Choose the first month the schedule should apply, starting next month.") from None
     if versions and start.isoformat() < versions[-1]["effective_on"]:
         raise ValueError("Choose the latest scheduled month or a later month.")
     departments = _departments(tenant_id)
+    prior_rules = {**DEFAULT_RULES, **(versions[-1].get("rules", {}) if versions else {})}
+    rules = _validate_rules(data.get("rules", prior_rules))
     submitted = data.get("departments")
     if not isinstance(submitted, dict) or set(submitted) != departments.keys() or any(type(value) is not bool for value in submitted.values()):
         raise ValueError("Choose a Saturday setting for every department. Reload if the department list changed.")
@@ -157,11 +185,12 @@ def prepare_schedule(tenant_id, data, *, saving=False, actor_id=None):
             row.start_date <= day <= row.end_date for day in saturdays
         )]
     preview = {"saturdays": len(saturdays), "changed": [departments[key] for key in sorted(changed)],
+               "rule_changes": [key for key in rules if rules[key] != prior_rules[key]],
                "approved_leave_count": len(overlaps),
                "approved_leave": [{"id": row.id, "emp_id": row.emp_id, "start": row.start_date.isoformat(),
                                     "end": row.end_date.isoformat()} for row in overlaps[:10]]}
     if saving:
-        entry = {"effective_on": start.isoformat(), "departments": submitted,
+        entry = {"effective_on": start.isoformat(), "departments": submitted, "rules": rules,
                  "saved_by": actor_id, "saved_at": isoformat_api(utc_now())}
         # Keep prior versions for audit, including edits to the same future month.
         company_settings.save_settings(NAMESPACE, tenant_id, {"versions": [*versions, entry]}, admin_id=actor_id)

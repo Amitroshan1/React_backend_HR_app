@@ -84,6 +84,9 @@ def it_tenant_clause(model, tenant_id: Optional[int] = None):
 def it_query(model, tenant_id: Optional[int] = None):
     """``model.query`` limited to one tenant."""
     query = model.query.filter(it_tenant_clause(model, tenant_id))
+    if model is ITInventoryItem:
+        # Historical relationships still resolve the original catalog record.
+        query = query.filter(ITInventoryItem.archived_at.is_(None))
     from ..it_laptops import laptop_scope, laptop_workspace
 
     if laptop_workspace() and request.method == "GET":

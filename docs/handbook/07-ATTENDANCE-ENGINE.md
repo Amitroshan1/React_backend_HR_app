@@ -13,11 +13,11 @@
 
 | Concern | Function |
 |---------|----------|
-| Weekend rules | Saturday working only for HR/Accounts; Sunday always off |
-| Full vs half day from punch | **8 hours** (`FULL_DAY_WORK_SECONDS`) |
+| Weekend rules | Effective department Saturdays and Sundays off |
+| Full vs half day from punch | `work_schedule.rules_on`, default 8h full and 4h half |
 | Holidays | Mandatory vs optional from `HolidayCalendar` |
 | Leave / WFH display | Approved / pending on calendar |
-| Employee “credited working days” | `calculate_credited_working_days` |
+| Employee and payroll credits | `attendance_breakdown` |
 | Accounts expected / absent | `calculate_accounts_totals` |
 
 Raw **punch create/close** stays in module **03** (web) and **08** (biometric). This module decides **what a day means** once punches + leave + holidays exist.
@@ -50,8 +50,8 @@ Raw **punch create/close** stays in module **03** (web) and **08** (biometric). 
 
 | Status | Meaning |
 |--------|---------|
-| `PRESENT` | Closed punch with ≥ 8h work (or labeled Present) |
-| `HALF_DAY` | Punch work &lt; 8h |
+| `PRESENT` | Closed punch meeting the full-day minimum |
+| `HALF_DAY` | Closed punch between the half-day and full-day thresholds |
 | `PENDING_PUNCH_OUT` | Punch in, no out |
 | `LEAVE` | Approved leave (incl. half-day leave flag in details) |
 | `LEAVE_PENDING` | (used in some displays) pending leave |
@@ -70,7 +70,7 @@ Raw **punch create/close** stays in module **03** (web) and **08** (biometric). 
 
 ```text
 Sunday            → always non-working
-Saturday          → non-working UNLESS emp_type in ("Human Resource", "Accounts")
+Saturday          → department policy, falling back to working for Human Resource and Accounts
 Mon–Fri           → working (unless holiday)
 ```
 
@@ -78,8 +78,8 @@ Mon–Fri           → working (unless holiday)
 
 `punch_work_seconds(p)` prefers `today_work` (`HH:MM:SS`); else `punch_out - punch_in`.
 
-- `≥ 8h` → full (`PRESENT` / `worked_full_dates`)  
-- `&lt; 8h` → `HALF_DAY` / `worked_half_dates`  
+- Full-day minimum or above earns one day.
+- Half-day minimum up to the full-day minimum earns half a day. Shorter punches earn zero.
 - Open session → `PENDING_PUNCH_OUT` (not credited as full day)
 
 ### 4.3 Priority when resolving a day
@@ -91,7 +91,7 @@ Rough order inside `resolve_day_status`:
 3. Else if **weekend non-working** → WEEKEND  
 4. Else (leave/WFH/absent) — future vs past use approved WFH/leave before ABSENT  
 
-Optional leave taken dates interact with credited-day bridging (sandwich-style unpaid bridges in `calculate_credited_working_days`).
+Approved optional leave on a matching optional holiday earns one credit and breaks continuous absence.
 
 ### 4.4 Month context window
 
@@ -107,7 +107,7 @@ Optional leave taken dates interact with credited-day bridging (sandwich-style u
 
 `calculate_credited_working_days(ctx)` → `(total_working_days, unpaid_leave_days)`.
 
-Used by `GET /api/leave/attendance/summary` for the attendance page card. Includes logic for sandwich/absent bridges between leave/absent stretches — change only with payroll/HR sign-off.
+`GET /api/leave/attendance/summary` uses `attendance_breakdown(ctx)` to include weekly off and holiday credits, each counted once. The helper above returns work plus paid leave separately.
 
 ### 4.6 Accounts totals
 
@@ -230,11 +230,11 @@ No dedicated “rebuild calendar” job — calendar is computed on read from li
 
 | Source | Keys |
 |--------|------|
-| Code | `FULL_DAY_WORK_SECONDS = 8h`, `HR_ACCOUNTS_EMP_TYPES` |
+| Company settings | `work_schedule.DEFAULT_RULES`, effective monthly versions |
 | `leave_settings.json` | `max_regularization_backdate_days`, `block_on_payroll_locked` (proxy/approve) |
 | DB | `HolidayCalendar`, office not required for day status |
 
-Changing the **8h** threshold or Saturday rule affects employee cards, HR Excel, and Accounts — coordinate all three.
+Changing the configured minimum or Saturday schedule affects employee cards, HR Excel and Accounts.
 
 ---
 
@@ -266,7 +266,7 @@ Changing the **8h** threshold or Saturday rule affects employee cards, HR Excel,
 ## 12. Quick test checklist
 
 - [ ] Employee calendar: weekend vs HR/Accounts Saturday  
-- [ ] Punch &lt; 8h → HALF_DAY; ≥ 8h → PRESENT  
+- [ ] Check both punch thresholds and a closed punch below the minimum.
 - [ ] Open punch → PENDING_PUNCH_OUT  
 - [ ] Approved leave day → LEAVE without punch  
 - [ ] Approved WFH → WFH_APPROVED (and punch geo may bypass — module 03)  

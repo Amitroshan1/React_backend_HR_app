@@ -32,13 +32,12 @@ from .circle_transfer_utils import (
 from .commands.payroll_logic import normalize_payable_days, payroll_earnings_factor
 from .attendance_engine import (
     load_attendance_month_context,
-    calculate_credited_working_days,
+    attendance_breakdown,
     calculate_accounts_totals,
     resolve_day_status,
     status_display_label,
     is_weekend_non_working,
     punch_work_seconds,
-    FULL_DAY_WORK_SECONDS,
 )
 
 
@@ -263,18 +262,17 @@ def is_wfh_allowed(admin_id):
 
 
 
-def calculate_month_summary(admin_id, year, month):
+def calculate_month_summary(admin_id, year, month, *, context=None):
     """Attendance and work-schedule totals for the employee detail and Excel."""
     from .work_schedule import dates_in_span
 
-    context = load_attendance_month_context(admin_id, year, month)
+    context = context or load_attendance_month_context(admin_id, year, month)
     days = list(dates_in_span(context.first_day, context.last_day))
-    scheduled = sum(context.is_calendar_working_day(day) for day in days)
-    scheduled_seconds = friday_seconds = saturday_seconds = 0
+    friday_seconds = saturday_seconds = 0
     for day, punch in context.punch_map.items():
+        if not context.employed(day) or day > context.today or not punch.punch_in or not punch.punch_out:
+            continue
         seconds = punch_work_seconds(punch)
-        if context.is_calendar_working_day(day):
-            scheduled_seconds += seconds
         if day.weekday() < 5:
             friday_seconds += seconds
         if day.weekday() < 6:
@@ -284,14 +282,16 @@ def calculate_month_summary(admin_id, year, month):
         (min(leave.end_date, context.last_day) - max(leave.start_date, context.first_day)).days + 1
         for leave in approved
     )
-    working_days, _ = calculate_credited_working_days(context)
+    totals = attendance_breakdown(context)["totals"]
     return {
-        "scheduled_days": scheduled,
-        "actual_scheduled_hours": round(scheduled_seconds / 3600, 1),
-        "expected_scheduled_hours": scheduled * 9,
+        "scheduled_days": totals["month_scheduled_days"],
+        "actual_scheduled_hours": round(totals["scheduled_seconds"] / 3600, 2),
+        "expected_scheduled_hours": totals["month_target_seconds"] / 3600,
+        "payable_days": totals["payable"],
+        "unpaid_leave_days": totals["unpaid"],
         "leave_days": leave_days,
         "extra_days": sum(max(0, float(leave.extra_days or 0)) for leave in approved),
-        "working_days_final": working_days,
+        "working_days_final": totals["worked"] + totals["leave"],
         # The HR attendance response continues to expose its earlier comparison fields.
         "actual_fri_hours": round(friday_seconds / 3600, 1),
         "actual_sat_hours": round(saturday_seconds / 3600, 1),
@@ -562,6 +562,9 @@ def generate_attendance_excel(admins, emp_type, circle, year, month, file_prefix
             worksheet.write(row, 0, f"Total Working Days ({mlabel}):", orange_fmt)
             worksheet.write(row, 1, stats["working_days_final"], orange_fmt)
             row += 1
+            worksheet.write(row, 0, "Payable days including credited days off", orange_fmt)
+            worksheet.write(row, 1, stats["payable_days"], orange_fmt)
+            row += 1
 
             worksheet.write(row, 0, "Total Approved Leaves (days):", green_fmt)
             worksheet.write(row, 1, stats["leave_days"], green_fmt)
@@ -724,212 +727,10 @@ def calculate_attendance_Accounts(admin_id, emp_type, year, month):
     return calculate_accounts_totals(ctx)
 
 
-def calculate_sundays_in_span(year: int, month: int) -> int:
-    """
-    Count Sundays (weekday==6) within the same span your Excel generator uses:
-      - If (year, month) is the current month, count Sundays up to today's date.
-      - Otherwise count Sundays for the full month.
-    """
-    month_start = date(year, month, 1)
-    month_end = date(year, month, calendar.monthrange(year, month)[1])
-
-    today = datetime.now(ZoneInfo("Asia/Kolkata")).date()
-    end_date = today if (year == today.year and month == today.month) else month_end
-
-    sundays_in_span = 0
-    for i in range((end_date - month_start).days + 1):
-        d = month_start + timedelta(days=i)
-        if d.weekday() == 6:
-            sundays_in_span += 1
-    return sundays_in_span
-
-
-def calculate_weekend_continuous_absence_penalty(admin_id: int, emp_type: str, year: int, month: int) -> int:
-    """
-    Sandwich / continuous-block rule (Fri–Sat–Sun–Mon):
-    If employee is "blocked" on all 4 days (approved leave OR no punch/WFH),
-    then weekend should NOT be credited as present.
-
-    Penalty logic:
-      - Always remove the Sunday credit (penalty +1) for that Sunday.
-      - If Saturday is normally NON-working for this emp_type, also apply an extra penalty (+1)
-        so Saturday+Sunday both get treated as absent for that block.
-
-    Notes:
-      - Uses the same month span behavior as calculate_attendance_Accounts:
-        current month is capped to today's date (IST).
-      - "Blocked" here means: NOT a full-day punch and NOT approved WFH. Approved leave makes a day blocked.
-        Half-day leave is treated as blocked for this rule.
-    """
-    start_date = date(year, month, 1)
-    month_end = date(year, month, calendar.monthrange(year, month)[1])
-    today = datetime.now(ZoneInfo("Asia/Kolkata")).date()
-    end_date = today if (year == today.year and month == today.month) else month_end
-
-    if end_date < start_date:
-        return 0
-
-    from .holiday_resolver import observed_holidays_for_year
-    from .cache import holiday_as_date
-    from .master_data_tenancy import tenant_for_admin_id
-    from .models.Admin_models import Admin
-    from .circle_transfer_utils import circle_on_date
-
-    admin = Admin.query.get(admin_id)
-    optional_holidays = set()
-    circ = circle_on_date(admin, start_date) if admin else ""
-    for row in observed_holidays_for_year(tenant_for_admin_id(admin_id), year, circ):
-        if not row.get("is_optional"):
-            continue
-        d = holiday_as_date(row.get("holiday_date"))
-        if d is not None and start_date <= d <= end_date:
-            optional_holidays.add(d)
-
-    # Punches (full-day only for "presence")
-    FULL_DAY_WORK_SECONDS = 8 * 3600
-
-    def _punch_work_seconds(p):
-        if getattr(p, "today_work", None) and str(p.today_work).strip():
-            s = str(p.today_work).strip()
-            parts = s.split(":")
-            try:
-                h = int(parts[0]) if len(parts) > 0 else 0
-                m = int(parts[1]) if len(parts) > 1 else 0
-                sec = int(parts[2]) if len(parts) > 2 else 0
-                return h * 3600 + m * 60 + sec
-            except (ValueError, IndexError):
-                pass
-        if p.punch_in and p.punch_out:
-            delta = p.punch_out - p.punch_in
-            return max(0, int(delta.total_seconds()))
-        return 0
-
-    punches = Punch.query.filter(
-        Punch.admin_id == admin_id,
-        Punch.punch_date.between(start_date, end_date),
-    ).all()
-    worked_full_dates = set()
-    for p in punches:
-        if not p.punch_in or not p.punch_out:
-            continue
-        secs = _punch_work_seconds(p)
-        if secs >= FULL_DAY_WORK_SECONDS:
-            worked_full_dates.add(p.punch_date)
-
-    # WFH (approved)
-    wfh_apps = WorkFromHomeApplication.query.filter(
-        WorkFromHomeApplication.admin_id == admin_id,
-        WorkFromHomeApplication.status == "Approved",
-        WorkFromHomeApplication.start_date <= end_date,
-        WorkFromHomeApplication.end_date >= start_date,
-    ).all()
-    wfh_dates = set()
-    for wfh in wfh_apps:
-        d = max(wfh.start_date, start_date)
-        d_end = min(wfh.end_date, end_date)
-        while d <= d_end:
-            wfh_dates.add(d)
-            d += timedelta(days=1)
-
-    # Leaves (approved) – capture full-day coverage and optional leave taken on optional holidays.
-    leaves = LeaveApplication.query.filter(
-        LeaveApplication.admin_id == admin_id,
-        LeaveApplication.status == "Approved",
-        LeaveApplication.start_date <= end_date,
-        LeaveApplication.end_date >= start_date,
-    ).all()
-
-    leave_full_dates = set()
-    optional_leave_taken = set()
-    for leave in leaves:
-        d_start = max(leave.start_date, start_date)
-        d_end = min(leave.end_date, end_date)
-
-        if leave.leave_type == "Optional Leave":
-            d = d_start
-            while d <= d_end:
-                if d in optional_holidays:
-                    optional_leave_taken.add(d)
-                d += timedelta(days=1)
-            continue
-
-        if leave.leave_type == "Half Day Leave":
-            # Half day is NOT treated as "presence" for this continuous-absence rule.
-            continue
-
-        # Other leave types cover each day fully.
-        d = d_start
-        while d <= d_end:
-            leave_full_dates.add(d)
-            d += timedelta(days=1)
-
-    def _is_blocked(d: date) -> bool:
-        # Full-day punch or WFH breaks the block.
-        if d in worked_full_dates or d in wfh_dates:
-            return False
-        # Any approved leave (including Optional Leave on optional holidays) counts as blocked.
-        if d in leave_full_dates or d in optional_leave_taken:
-            return True
-        # No punch/WFH/leave => blocked (continuous absence)
-        return True
-
-    from .work_schedule import is_weekly_off
-
-    tenant_id = tenant_for_admin_id(admin_id)
-    penalty = 0
-    current = start_date
-    while current <= end_date:
-        if current.weekday() != 6:  # only Sundays
-            current += timedelta(days=1)
-            continue
-
-        sun = current
-        fri = sun - timedelta(days=2)
-        sat = sun - timedelta(days=1)
-        mon = sun + timedelta(days=1)
-
-        # Need all four days within span
-        if fri < start_date or mon > end_date:
-            current += timedelta(days=1)
-            continue
-
-        if _is_blocked(fri) and _is_blocked(sat) and _is_blocked(sun) and _is_blocked(mon):
-            # Remove Sunday credit
-            penalty += 1
-            # If Saturday is normally off, also count Saturday as absent in this continuous block
-            if is_weekly_off(sat, emp_type, tenant_id):
-                penalty += 1
-
-        current += timedelta(days=1)
-
-    return penalty
-
-
 def calculate_actual_working_days_Accounts(admin_id: int, emp_type: str, year: int, month_num: int) -> float:
-    """
-    Payable days for monthly salary (Accounts Excel style + sandwich rule).
-    Capped at 0 .. calendar_days so payroll never goes negative.
-    """
-    from .work_schedule import dates_in_span, is_weekly_off, schedule_on
-
+    """Payable employment days, based on the same ledger as the Accounts roster."""
     ctx = load_attendance_month_context(admin_id, year, month_num, emp_type=emp_type, include_pending=False)
-    working_days_expected, absent_days = calculate_accounts_totals(ctx)
-    if schedule_on(ctx.first_day, ctx.tenant_id):
-        paid_days = sum(
-            is_weekly_off(day, emp_type, ctx.tenant_id) or day in ctx.mandatory_holidays or day in ctx.optional_leave_taken
-            for day in dates_in_span(ctx.first_day, ctx.working_days_end)
-        )
-    else:
-        paid_days = calculate_sundays_in_span(year=year, month=month_num)
-    penalty = calculate_weekend_continuous_absence_penalty(
-        admin_id=admin_id,
-        emp_type=emp_type,
-        year=year,
-        month=month_num,
-    )
-    calendar_days = calendar.monthrange(year, month_num)[1]
-    raw = float(working_days_expected) - float(absent_days) + float(paid_days) - float(penalty)
-    return normalize_payable_days(raw, calendar_days)
+    return normalize_payable_days(attendance_breakdown(ctx)["totals"]["payable"], ctx.last_day.day)
 
 
 def calculate_actual_working_days_for_payroll(admin_id: int, year: int, month_num: int) -> float:
@@ -971,11 +772,9 @@ def calculate_monthly_payroll_from_ctc_and_attendance(*, admin_id: int, year: in
     calendar_days = calendar.monthrange(year, month_num)[1]
     one_day_salary = (ctc_gross_salary / float(calendar_days)) if calendar_days > 0 else 0.0
 
-    payable_days = calculate_actual_working_days_for_payroll(
-        admin_id=admin_id,
-        year=year,
-        month_num=month_num,
-    )
+    context = load_attendance_month_context(admin_id, year, month_num, emp_type=emp_type, include_pending=False)
+    totals = attendance_breakdown(context)["totals"]
+    payable_days = normalize_payable_days(totals["payable"], calendar_days)
     gross_salary_for_month = max(0.0, one_day_salary * float(payable_days))
 
     factor = payroll_earnings_factor(payable_days, calendar_days)
@@ -1031,7 +830,8 @@ def calculate_monthly_payroll_from_ctc_and_attendance(*, admin_id: int, year: in
         "reimbursement_computed": reimbursement_prorated,
         "deductions_total_computed": round(deductions_total, 2),
         "net_salary_computed": round(net_salary, 2),
-        "lop_days": max(0.0, float(calendar_days) - float(payable_days)),
+        "lop_days": totals["lop"],
+        "provisional_days": totals["provisional"],
     }
 
 
@@ -1097,7 +897,7 @@ def generate_attendance_excel_Accounts(admins, emp_type, circle, year, month):
     wrap_fmt = workbook.add_format({'border': 1, 'text_wrap': True, 'valign': 'top'})
 
     history_by_admin = preload_circle_history([a.id for a in admins])
-    last_col_letter = "N"
+    last_col_letter = "Z"
 
     # -------- HEADER --------
     worksheet.merge_range(f'A1:{last_col_letter}1', f"Employee Domain: {emp_type}", title_fmt)
@@ -1121,15 +921,17 @@ def generate_attendance_excel_Accounts(admins, emp_type, circle, year, month):
         "Employee Name",
         "Circle during month",
         "Total Days in Month",
-        "Actual Working Days",
-        "Total Absent Days",
+        "Payable Days",
+        "Loss of Pay Days",
         "Balance CL",
         "Balance PL",
         "Balance Comp Off",
         "Applied CL",
         "Applied PL",
         "Applied Comp Off",
-        "Total Applied Leave"
+        "Total Applied Leave", "Scheduled Days to Date", "Worked / WFH", "Paid Leave", "Paid Weekly Offs",
+        "Holiday Credit", "Weekend Deductions", "Provisional Days", "Scheduled Hours Worked",
+        "Target Hours to Date", "Monthly Scheduled Days", "Actual Hours Worked", "Monthly Target Hours"
     ]
 
     for col, h in enumerate(headers):
@@ -1138,8 +940,8 @@ def generate_attendance_excel_Accounts(admins, emp_type, circle, year, month):
     # -------- DATE RANGE FOR MONTH --------
     month_start = date(year, month, 1)
     month_end = date(year, month, calendar.monthrange(year, month)[1])
-    today = datetime.now(ZoneInfo("Asia/Kolkata")).date()
-    end_date = today if (year == today.year and month == today.month) else month_end
+    from .attendance_engine import preload_attendance
+    grouped = preload_attendance([admin.id for admin in admins], month_start, month_end)
 
     # -------- DATA --------
     row += 1
@@ -1150,8 +952,10 @@ def generate_attendance_excel_Accounts(admins, emp_type, circle, year, month):
         circle_note = month_circle_note(admin, year, month, history_by_admin.get(admin.id)) or (admin.circle or "")
 
         # Attendance totals (Accounts HRMS logic) + continuous weekend-absence penalty
-        working_days_expected, absent_days = calculate_attendance_Accounts(admin.id, emp_type, year, month)
-        actual_working_days = calculate_actual_working_days_Accounts(admin.id, emp_type, year, month)
+        ctx = load_attendance_month_context(admin.id, year, month, emp_type=admin.emp_type,
+                                            include_pending=False, preloaded=grouped)
+        totals = attendance_breakdown(ctx)["totals"]
+        actual_working_days, absent_days = totals["payable"], totals["lop"]
 
         # Total days in month
         total_days = calendar.monthrange(year, month)[1]
@@ -1184,11 +988,16 @@ def generate_attendance_excel_Accounts(admins, emp_type, circle, year, month):
             applied_pl,
             applied_comp,
             total_applied_leave,
+            totals["scheduled"], totals["worked"], totals["leave"], totals["weekly_off"],
+            totals["holiday"], totals["sandwich"], totals["provisional"],
+            round(totals["scheduled_seconds"] / 3600, 2), totals["target_seconds"] / 3600,
+            totals["month_scheduled_days"], round(totals["seconds"] / 3600, 2),
+            totals["month_target_seconds"] / 3600,
         ], cell_fmt)
 
         row += 1
 
-    worksheet.set_column(0, 13, 22)
+    worksheet.set_column(0, len(headers) - 1, 24)
     worksheet.set_column(3, 3, 36)
     add_circle_transfers_worksheet(
         workbook, admins, emp_type, circle, year, month, history_by_admin
@@ -1406,7 +1215,6 @@ _CLIENT_PENDING_LEAVE_STATUSES = frozenset({
     "greyed out",
 })
 
-_CLIENT_FULL_DAY_WORK_SECONDS = 8 * 3600
 
 
 def _client_norm_leave_status(status):
@@ -1443,30 +1251,10 @@ def _client_compoff_cell_label(status_label, gain_date):
     return f"CompOff({status_label})"
 
 
-def _client_punch_work_seconds(punch):
-    if not punch:
-        return 0
-    if getattr(punch, "today_work", None) and str(punch.today_work).strip():
-        s = str(punch.today_work).strip()
-        parts = s.split(":")
-        try:
-            h = int(parts[0]) if len(parts) > 0 else 0
-            m = int(parts[1]) if len(parts) > 1 else 0
-            sec = int(parts[2]) if len(parts) > 2 else 0
-            return h * 3600 + m * 60 + sec
-        except (ValueError, IndexError):
-            pass
-    if punch.punch_in and punch.punch_out:
-        delta = punch.punch_out - punch.punch_in
-        return max(0, int(delta.total_seconds()))
-    return 0
-
-
-def _client_is_half_day_punch(punch):
+def _client_is_half_day_punch(punch, rules):
     if not punch or not punch.punch_in or not punch.punch_out:
         return False
-    secs = _client_punch_work_seconds(punch)
-    return 0 < secs < _CLIENT_FULL_DAY_WORK_SECONDS
+    return rules["half_hours"] * 3600 <= punch_work_seconds(punch) < rules["full_hours"] * 3600
 
 
 def _client_leave_types_label(leave_apps):
@@ -1478,11 +1266,11 @@ def _client_leave_types_label(leave_apps):
     return ", ".join(sorted(t for t in leave_types if t)) or "Leave"
 
 
-def _client_write_punch_row_cells(worksheet, row, base_col, punch, base_fmt, half_day_fmt):
+def _client_write_punch_row_cells(worksheet, row, base_col, punch, base_fmt, half_day_fmt, *, rules):
     """Write punch in/out for a working day (used when leave is rejected or absent)."""
     time_in_str = punch.punch_in.strftime("%H:%M") if punch and punch.punch_in else ""
     time_out_str = punch.punch_out.strftime("%H:%M") if punch and punch.punch_out else ""
-    row_fmt = half_day_fmt if _client_is_half_day_punch(punch) else base_fmt
+    row_fmt = half_day_fmt if _client_is_half_day_punch(punch, rules) else base_fmt
     worksheet.write(row, base_col, time_in_str, row_fmt)
     worksheet.write(row, base_col + 1, time_out_str, row_fmt)
 
@@ -1717,6 +1505,9 @@ def generate_client_attendance_excel(admins, year, month, project_name=None, pla
 
         # Per-day rows, exactly one row per date, starting below the header row
         first_day_row = TABLE_HEADER_ROW + 1
+        from functools import partial
+        from .work_schedule import rules_on
+        write_punch = partial(_client_write_punch_row_cells, rules=rules_on(month_start, tenant_id_for_admin(admin)))
         emp_holidays = holiday_map_for_admin_span(admin, month_start, month_end)
         for day in range(1, num_days + 1):
             current = date(year, month, day)
@@ -1750,7 +1541,7 @@ def generate_client_attendance_excel(admins, year, month, project_name=None, pla
                 holiday_name = hday.holiday_name
                 has_holiday_punch = bool(punch and (punch.punch_in or punch.punch_out))
                 if has_holiday_punch:
-                    _client_write_punch_row_cells(
+                    write_punch(
                         worksheet, row, base_col, punch, legend_holiday_fmt, legend_holiday_fmt
                     )
                 else:
@@ -1768,7 +1559,7 @@ def generate_client_attendance_excel(admins, year, month, project_name=None, pla
                 if not has_optional_leave:
                     has_opt_punch = bool(punch and (punch.punch_in or punch.punch_out))
                     if has_opt_punch:
-                        _client_write_punch_row_cells(
+                        write_punch(
                             worksheet, row, base_col, punch, legend_holiday_fmt, legend_holiday_fmt
                         )
                     else:
@@ -1814,7 +1605,7 @@ def generate_client_attendance_excel(admins, year, month, project_name=None, pla
                             worksheet.write(row, base_col, cell_text, fmt)
                             worksheet.write(row, base_col + 1, "", fmt)
                     elif has_punch:
-                        _client_write_punch_row_cells(
+                        write_punch(
                             worksheet, row, base_col, punch, legend_leave_fmt, legend_half_day_fmt
                         )
                     else:
@@ -1830,7 +1621,7 @@ def generate_client_attendance_excel(admins, year, month, project_name=None, pla
                     worksheet.write(row, base_col + 1, "", legend_leave_pending_fmt)
                 # Pending Comp Off but employee punched → show punch times
                 elif pending_compoff and not pending_other and has_punch:
-                    _client_write_punch_row_cells(
+                    write_punch(
                         worksheet, row, base_col, punch, base_fmt, legend_half_day_fmt
                     )
                 elif pending_leaves:
@@ -1843,14 +1634,14 @@ def generate_client_attendance_excel(admins, year, month, project_name=None, pla
                     # Rejected (or other non-approved): employee expected to work — show attendance
                     if is_weekend_off:
                         if has_punch:
-                            _client_write_punch_row_cells(
+                            write_punch(
                                 worksheet, row, base_col, punch, base_fmt, legend_half_day_fmt
                             )
                         else:
                             worksheet.write(row, base_col, "Weekend Off", legend_holiday_fmt)
                             worksheet.write(row, base_col + 1, "Weekend Off", legend_holiday_fmt)
                     else:
-                        _client_write_punch_row_cells(
+                        write_punch(
                             worksheet, row, base_col, punch, base_fmt, legend_half_day_fmt
                         )
             elif is_weekend_off:
@@ -1868,7 +1659,7 @@ def generate_client_attendance_excel(admins, year, month, project_name=None, pla
                     worksheet.write(row, base_col, "Weekend Off", legend_holiday_fmt)
                     worksheet.write(row, base_col + 1, "Weekend Off", legend_holiday_fmt)
             else:
-                _client_write_punch_row_cells(
+                write_punch(
                     worksheet, row, base_col, punch, base_fmt, legend_half_day_fmt
                 )
 

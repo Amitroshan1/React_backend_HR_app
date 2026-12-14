@@ -3620,7 +3620,6 @@ def display_details_api():
             load_attendance_month_context,
             resolve_day_status,
             status_display_label,
-            calculate_credited_working_days,
         )
 
         emp_type = (admin.emp_type or "").strip()
@@ -3685,11 +3684,8 @@ def display_details_api():
                 "on_leave": on_leave,
             })
 
-        credited_days, unpaid_leave_days = calculate_credited_working_days(ctx)
-        summary = calculate_month_summary(user_id, year, month)
-        summary["working_days_final"] = credited_days
-        summary["credited_working_days"] = credited_days
-        summary["unpaid_leave_days"] = unpaid_leave_days
+        summary = calculate_month_summary(user_id, year, month, context=ctx)
+        summary["credited_working_days"] = summary["working_days_final"]
 
         return jsonify({
             "success": True,

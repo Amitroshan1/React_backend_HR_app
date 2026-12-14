@@ -31,7 +31,7 @@ from .tenant_context import (
 )
 from .upload_tenancy import tenant_upload_path
 from datetime import datetime,date,timedelta
-from .datetime_utils import utc_now, isoformat_api
+from .datetime_utils import IST, utc_now, isoformat_api
 from zoneinfo import ZoneInfo
 import calendar
 import math
@@ -44,7 +44,6 @@ from .utility import (
     send_excel_file,
     calculate_month_summary,
     calculate_monthly_payroll_from_ctc_and_attendance,
-    calculate_actual_working_days_Accounts,
 )
 from .circle_transfer_utils import fetch_admins_for_attendance_export
 from .models.emp_detail_models import Employee,Asset
@@ -1595,8 +1594,19 @@ def employees_by_type_and_circle():
             "message": "emp_type and circle are required"
         }), 400
 
-    selected_year = request.args.get("year", type=int) or datetime.now().year
-    selected_month = request.args.get("month", type=int) or datetime.now().month
+    from .attendance_engine import attendance_breakdown, load_attendance_month_context, preload_attendance
+    from .plan_features import has_feature
+    from .work_schedule import saturday_working
+
+    today = datetime.now(IST).date()
+    try:
+        start = date(int(request.args.get("year", today.year)), int(request.args.get("month", today.month)), 1)
+        if not 1900 <= start.year <= 9998:
+            raise ValueError
+    except (ValueError, TypeError):
+        return jsonify(success=False, message="Choose a valid payroll month."), 400
+    selected_year, selected_month = start.year, start.month
+    end = start.replace(day=calendar.monthrange(selected_year, selected_month)[1])
 
     employees = tenant_admin_query().filter(
         Admin.emp_type == emp_type,
@@ -1605,18 +1615,32 @@ def employees_by_type_and_circle():
         or_(Admin.is_exited == False, Admin.is_exited.is_(None))
     ).all()
 
-    data = []
+    ids = [emp.id for emp in employees]
+    if "breakdown" in request.args:
+        employee_id = request.args.get("breakdown", type=int)
+        if employee_id not in ids:
+            return jsonify(success=False, message="Employee not found in this roster."), 404
+        context = load_attendance_month_context(employee_id, selected_year, selected_month,
+                                                include_pending=False, today=today)
+        return jsonify(success=True, **attendance_breakdown(context))
 
+    data = []
+    grouped = preload_attendance(ids, start, end)
+    details = {r.admin_id: r for r in Employee.query.filter(Employee.admin_id.in_(ids))}
+    documents = {r.admin_id: r for r in UploadDoc.query.filter(UploadDoc.admin_id.in_(ids))}
+    forms = {r.admin_id: r for r in Form16.query.filter(Form16.admin_id.in_(ids)).order_by(Form16.id)}
+    payrolls = {r.admin_id: r for r in MonthlyPayroll.query.with_entities(
+        MonthlyPayroll.admin_id, MonthlyPayroll.actual_working_days, MonthlyPayroll.status
+    ).filter(MonthlyPayroll.admin_id.in_(ids), MonthlyPayroll.month_num == selected_month,
+             MonthlyPayroll.year == str(selected_year))} if has_feature("account_payroll") else {}
     for emp in employees:
-        employee_details = Employee.query.filter_by(admin_id=emp.id).first()
-        upload_doc = UploadDoc.query.filter_by(admin_id=emp.id).first()
-        latest_form16 = Form16.query.filter_by(admin_id=emp.id).order_by(Form16.id.desc()).first()
-        working_days = calculate_actual_working_days_Accounts(
-            admin_id=emp.id,
-            emp_type=emp_type,
-            year=selected_year,
-            month_num=selected_month,
-        )
+        employee_details = details.get(emp.id)
+        upload_doc = documents.get(emp.id)
+        latest_form16 = forms.get(emp.id)
+        saved = payrolls.get(emp.id)
+        ctx = load_attendance_month_context(emp.id, selected_year, selected_month, today=today,
+                                            include_pending=False, preloaded=grouped)
+        totals = attendance_breakdown(ctx)["totals"]
 
         data.append({
             "id": emp.id,
@@ -1624,7 +1648,10 @@ def employees_by_type_and_circle():
             "first_name": employee_details.name if employee_details and employee_details.name else emp.first_name,
             "email": employee_details.email if employee_details and employee_details.email else emp.email,
             "mobile": emp.mobile,
-            "working_days": round(float(working_days or 0.0), 1),
+            "working_days": totals["payable"],
+            "attendance": totals,
+            "saved_days": saved.actual_working_days if saved else None,
+            "payroll_status": saved.status if saved else None,
             "bank_details_available": bool(upload_doc and upload_doc.passbook_front),
             "bank_details_path": upload_doc.passbook_front if upload_doc else None,
             "documents": _serialize_upload_doc(upload_doc),
@@ -1635,7 +1662,10 @@ def employees_by_type_and_circle():
     return jsonify({
         "success": True,
         "count": len(data),
-        "employees": data
+        "employees": data,
+        "as_of": min(today, end).isoformat(),
+        "saturday_working": saturday_working(start, emp_type, tenant_id_for_admin(admin)),
+        "period": start.strftime("%Y-%m"),
     }), 200
 
 
@@ -3775,6 +3805,8 @@ def download_excel_acc_api():
     if month_str:
         try:
             year, month = map(int, month_str.split("-"))
+            if not (1900 <= year <= 9998 and 1 <= month <= 12):
+                raise ValueError
         except ValueError:
             return jsonify({
                 "success": False,
@@ -3824,6 +3856,8 @@ def download_excel_client_api():
     if month_str:
         try:
             year, month = map(int, month_str.split("-"))
+            if not (1900 <= year <= 9998 and 1 <= month <= 12):
+                raise ValueError
         except ValueError:
             return jsonify({
                 "success": False,
@@ -5007,7 +5041,7 @@ def download_payroll_slip(payroll_id):
     pl_balance = float((leave_balance.privilege_leave_balance if leave_balance else 0.0) or 0.0)
     cl_balance = float((leave_balance.casual_leave_balance if leave_balance else 0.0) or 0.0)
 
-    from .work_schedule import dates_in_span, is_weekly_off, schedule_on
+    from .work_schedule import dates_in_span, is_weekly_off
     from .models.payroll_batch import PayrollBatchMember
 
     month_num = int(getattr(payroll, "month_num", 0) or 0)
@@ -5018,15 +5052,12 @@ def download_payroll_slip(payroll_id):
         end = start.replace(day=calendar.monthrange(year_int, month_num)[1])
         tenant_id = tenant_id_for_admin(admin)
         emp_type = (getattr(admin, "emp_type", None) or "").strip()
-        if schedule_on(start, tenant_id):
-            member = PayrollBatchMember.query.filter_by(payroll_id=payroll.id).first()
-            if member and member.batch and member.batch.tenant_id == tenant_id:
-                emp_type = member.batch.emp_type
-            weekly_off_days = sum(is_weekly_off(day, emp_type, tenant_id) for day in dates_in_span(start, end))
-        else:
-            legacy_working = emp_type.lower().startswith(("account", "human resource")) or emp_type.lower() == "hr"
-            weekly_off_days = sum(day.weekday() == 6 or (day.weekday() == 5 and not legacy_working)
-                                  for day in dates_in_span(start, end))
+        member = PayrollBatchMember.query.filter_by(payroll_id=payroll.id).first()
+        if member and member.batch and member.batch.tenant_id == tenant_id:
+            emp_type = member.batch.emp_type
+        start = max(start, admin.doj or start)
+        end = min(end, admin.exit_date or end)
+        weekly_off_days = sum(is_weekly_off(day, emp_type, tenant_id) for day in dates_in_span(start, end))
 
     def _fmt_balance(v):
         vv = float(v or 0.0)
@@ -5192,8 +5223,8 @@ def download_payroll_slip(payroll_id):
     r1, r2, r3 = att_top - 36, att_top - 54, att_top - 72
     c.drawString(att_left + 5, r1, "CL/PL")
     _amt_right(att_right, r1, f"{_fmt_balance(pl_balance)}/{_fmt_balance(cl_balance)} Days")
-    c.drawString(att_left + 5, r2, "Present Days")
-    _amt_right(att_right, r2, f"{work_days:.0f} Days")
+    c.drawString(att_left + 5, r2, "Payable Days")
+    _amt_right(att_right, r2, f"{_fmt_balance(work_days)} Days")
     c.drawString(att_left + 5, r3, "Weekly Off")
     _amt_right(att_right, r3, f"{weekly_off_days} Days")
 

@@ -24,8 +24,7 @@ from .utility import generate_attendance_excel, send_excel_file
 from .attendance_engine import (
     load_attendance_month_context,
     build_month_calendar,
-    calculate_credited_working_days,
-    punch_work_seconds,
+    attendance_breakdown,
 )
 from .punch_aggregate import seconds_to_hms_str
 from . import db
@@ -540,19 +539,19 @@ def _attendance_summary_impl():
     ctx = load_attendance_month_context(
         admin.id, selected_year, selected_month, emp_type=emp_type, today=today
     )
-    total_working_days, unpaid_leave_days = calculate_credited_working_days(ctx)
+    totals = attendance_breakdown(ctx)["totals"]
+    total_working_days = totals["worked"] + totals["leave"]
+    unpaid_leave_days = totals["unpaid"]
     total_present_days = total_working_days
     calendar_data = build_month_calendar(ctx)
-    punches = list(ctx.punch_map.values())
+    punches = [p for d, p in ctx.punch_map.items() if ctx.employed(d) and d <= today]
 
-    total_work_seconds = 0
+    total_work_seconds = totals["seconds"]
     punch_in_seconds = []
     punch_out_seconds = []
 
     for p in punches:
         if p.punch_in and p.punch_out:
-            total_work_seconds += punch_work_seconds(p)
-
             def _to_seconds(dt):
                 if dt is None:
                     return 0
@@ -571,20 +570,8 @@ def _attendance_summary_impl():
         if punch_out_seconds else None
     )
 
-    from .work_schedule import dates_in_span, is_weekly_off
-
-    scheduled_days = sum(ctx.is_calendar_working_day(day) for day in dates_in_span(ctx.first_day, ctx.last_day))
-    # Scheduled-day credits already exclude weekly offs, even when punched.
-    # Count each eligible off once, respecting unpaid leave on that date.
-    start = max(ctx.first_day, admin.doj or ctx.first_day)
-    end = min(ctx.working_days_end, admin.exit_date or ctx.last_day)
-    weekly_off_days = round(sum(
-        max(0.0, 1.0 - ctx.unpaid_leave_units.get(day, 0.0))
-        for day in dates_in_span(start, end)
-        if is_weekly_off(day, ctx.emp_type, ctx.tenant_id)
-    ), 1)
-    expected_work_hours = scheduled_days * 9
-    expected_work_seconds = expected_work_hours * 3600
+    scheduled_days = totals["month_scheduled_days"]
+    expected_work_seconds = totals["month_target_seconds"]
     difference_seconds = total_work_seconds - expected_work_seconds
     difference_sign = "-" if difference_seconds < 0 else ""
 
@@ -592,8 +579,9 @@ def _attendance_summary_impl():
         "success": True,
         "month": f"{calendar.month_name[selected_month]} {selected_year}",
         "as_of": today.isoformat(),
-        "credited_weekly_off_days": weekly_off_days,
-        "total_credited_days": round(total_working_days + weekly_off_days, 1),
+        "credited_weekly_off_days": totals["weekly_off"],
+        "credited_holiday_days": totals["holiday"],
+        "total_credited_days": totals["payable"],
         "total_present_days": total_present_days,
         "total_working_days": total_working_days,
         "scheduled_working_days": scheduled_days,
@@ -601,7 +589,10 @@ def _attendance_summary_impl():
         "average_punch_in": avg_punch_in,
         "average_punch_out": avg_punch_out,
         "actual_work_hours": seconds_to_hms_str(total_work_seconds),
-        "expected_work_hours": f"{expected_work_hours}:00:00",
+        "scheduled_hours_to_date": seconds_to_hms_str(totals["scheduled_seconds"]),
+        "target_hours_to_date": seconds_to_hms_str(totals["target_seconds"]),
+        "pending_punches": totals["pending"],
+        "expected_work_hours": seconds_to_hms_str(expected_work_seconds),
         "difference": difference_sign + seconds_to_hms_str(abs(difference_seconds)),
         "calendar": calendar_data
     }), 200

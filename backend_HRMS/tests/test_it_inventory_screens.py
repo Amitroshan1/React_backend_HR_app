@@ -126,12 +126,41 @@ def test_delete_only_empty_inventory_items():
     assert client.get(url, headers=headers).status_code == 404
     assert client.delete(url, headers=headers).status_code == 404
     assert client.delete(f"{path}/89002", headers=headers).status_code == 404
-    for item_id in (10, 11, 12, 13, 89001):
+    for item_id in (10, 11, 12, 13):
         assert client.delete(f"{path}/{item_id}", headers=headers).status_code == 409
+    assert client.delete(f"{path}/89001", headers=headers).status_code == 200
+    assert client.get(f"{path}/89001", headers=headers).status_code == 404
+    assert all(item["id"] != 89001 for item in client.get(path, headers=headers).get_json()["items"])
     with app.app_context():
+        assert db.session.get(ITInventoryItem, 89001).archived_at is not None
         assert db.session.get(ITInventoryItem, 89002) is not None
         assert ITAssetUnit.query.filter_by(inventory_item_id=10).count() > 0
         assert ITAssetReview.query.filter_by(inventory_item_id=89001).count() == 1
+
+
+def test_remove_empty_catalog_after_last_unit_retirement():
+    app = make_app()
+    with app.app_context():
+        db.create_all()
+        seed(n=1)
+        db.session.add(ITInventoryItem(id=89003, tenant_id=1, name="Lenovo", category="Hardware", inventory_code="R3"))
+        db.session.flush()
+        db.session.add(ITAssetUnit(id=89004, inventory_item_id=89003, unit_code="LAP-89004",
+                                   asset_name="Lenovo", category="Hardware", status="available"))
+        db.session.commit()
+    client = app.test_client()
+    headers = it_headers(app)
+    path = "/api/it/inventory/items/89003"
+    response = client.delete("/api/it/units/89004", headers=headers, json={
+        "remark": "Retiring the last dummy laptop", "reason_code": "PERMANENT_DELETE", "condition_grade": "Fail",
+    })
+    assert response.status_code == 200, response.get_json()
+    assert client.get(path, headers=headers).get_json()["units"] == []
+    assert client.delete(path, headers=headers).status_code == 200
+    assert client.get(path, headers=headers).status_code == 404
+    with app.app_context():
+        assert ITDeletedAssetLog.query.filter_by(inventory_item_id=89003).count() == 1
+        assert ITRemovedAsset.query.filter_by(inventory_item_id=89003).count() == 1
 
 
 def _client(paging_on):

@@ -23,9 +23,7 @@ import {
   getSoftwareInventory,
   notifyInventoryChange,
   setUnitStatusAPI,
-  syncDeletedLogsFromAPI,
   syncITDataFromAPI,
-  syncRemovedITFromAPI,
   toLocalInventory,
   toLocalUnit,
   toastITApiFailure,
@@ -71,13 +69,6 @@ export function inventoryAssetPath(itemId, category, extras = {}) {
   });
   const q = params.toString();
   return `${BASE}/item/${itemId}${q ? `?${q}` : ""}`;
-}
-
-function deadAssetsPath(category) {
-  const params = new URLSearchParams();
-  if (category) params.set("cat", category);
-  const q = params.toString();
-  return `${BASE}/removed-assets${q ? `?${q}` : ""}`;
 }
 
 function blankForm() {
@@ -351,6 +342,12 @@ export default function AssetDetailPage() {
     }
   };
 
+  const returnAfterRemoval = () => {
+    if (activeEntry.current === navigationKey) back(backTo);
+    // The delete has committed. Refresh shared caches without delaying navigation.
+    void syncITDataFromAPI().catch(() => toast.warning("Inventory refresh failed. Please refresh the list."));
+  };
+
   const handleStatus = async (actionKey) => {
     if (software) return;
     const availableQty = qtyManaged
@@ -366,16 +363,19 @@ export default function AssetDetailPage() {
     }
     if (!unit) {
       if (actionKey !== "removed" || units.length || qtyBusy) return;
-      if (!window.confirm(`Permanently delete “${item.name}” from inventory? This empty record cannot be restored.`)) return;
+      if (!window.confirm(`Remove “${item.name}” from inventory? Empty records are deleted. Any history will be preserved.`)) return;
       setQtyBusy(true);
       try {
-        await deleteEmptyInventoryItemAPI(item.id);
-        await syncITDataFromAPI().catch(() => {});
-        notifyInventoryChange();
-        toast.success("Empty inventory item deleted.");
-        if (activeEntry.current === navigationKey) navigate(backTo, { replace: true });
+        const result = await deleteEmptyInventoryItemAPI(item.id);
+        toast.success(result.message || "Removed from inventory.");
+        returnAfterRemoval();
       } catch (err) {
-        toastITApiFailure(err, "Could not delete this inventory item.");
+        if (err.status === 404 && err.data?.message === "Inventory item not found") {
+          toast.info("This item is no longer in inventory.");
+          returnAfterRemoval();
+        } else {
+          toastITApiFailure(err, "Could not delete this inventory item.");
+        }
       } finally {
         setQtyBusy(false);
       }
@@ -392,12 +392,8 @@ export default function AssetDetailPage() {
       if (remarkResult === null) return;
       try {
         await deleteAssetUnitAPI(unit.id, remarkPayload(remarkResult));
-        await syncITDataFromAPI();
-        await syncDeletedLogsFromAPI().catch(() => {});
-        await syncRemovedITFromAPI({ quiet: true }).catch(() => {});
-        notifyInventoryChange();
         toast.success("Moved to Dead Assets.");
-        if (activeEntry.current === navigationKey) navigate(deadAssetsPath(inventoryCategory), { replace: true });
+        returnAfterRemoval();
       } catch (err) {
         toastITApiFailure(err, "Could not remove this asset.");
       }
@@ -440,16 +436,14 @@ export default function AssetDetailPage() {
         notes: remark,
         reason: remark,
       });
-      await syncITDataFromAPI();
-      notifyInventoryChange();
       if (actionKey === "removed") {
-        await syncDeletedLogsFromAPI().catch(() => {});
-        await syncRemovedITFromAPI({ quiet: true }).catch(() => {});
         toast.success(res?.message || `${qty} moved to Dead Assets.`);
         setQtyAction(null);
-        if (activeEntry.current === navigationKey) navigate(deadAssetsPath(inventoryCategory), { replace: true });
+        returnAfterRemoval();
         return;
       }
+      await syncITDataFromAPI();
+      notifyInventoryChange();
       const saved = res?.item ? toLocalInventory(res.item) : null;
       if (saved) setItem(saved);
       toast.success(

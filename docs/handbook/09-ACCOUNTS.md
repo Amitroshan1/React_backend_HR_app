@@ -100,17 +100,19 @@ net_salary_final = max(0, gross − deductions)
 
 ### 4.1 Payable days (attendance → payroll)
 
-Payroll does **not** invent attendance. Flow:
+The roster compares worked time (`seconds`, including completed sessions on days off) with the full monthly target (`month_target_seconds`). The target uses eligible scheduled dates between joining and exit, excluding weekly offs and mandatory holidays. Details also compares `scheduled_seconds` with the elapsed target (`target_seconds`). Leave and WFH approvals alone add no punch time.
+
+The roster, Accounts export and salary calculation use the same daily credits.
 
 ```text
 load_attendance_month_context
-  → calculate_accounts_totals          # module 07
-  → sandwich / Sunday credit rules
+  → attendance_breakdown(ctx)          # module 07
+  → totals["payable"]
   → normalize_payable_days(raw, calendar_days)
   → MonthlyPayroll.actual_working_days
 ```
 
-Entry points: `calculate_actual_working_days_for_payroll` → `calculate_actual_working_days_Accounts` in `utility.py`.
+`calculate_monthly_payroll_from_ctc_and_attendance` uses the daily totals in `utility.py`. The roster displays live days alongside saved days. Selecting Details fetches the same period for a single employee. The roster uses current active department and circle membership.
 
 | Idea | Rule |
 |------|------|
@@ -118,7 +120,7 @@ Entry points: `calculate_actual_working_days_for_payroll` → `calculate_actual_
 | Month gross | `one_day_salary × payable_days` |
 | Current month | Span capped to **today IST** |
 | Proration | `payroll_earnings_factor(payable_days, calendar_days)` for EPF/ESIC/reimbursement-style heads |
-| Sandwich | Weekend continuous absence can drop Sunday credit (`calculate_weekend_continuous_absence_penalty`) |
+| Sandwich | When enabled, deduct paid weekly offs only after a complete Friday–Monday absence, including across month boundaries. Qualifying work, approved WFH, public holidays and approved optional holidays break the block. Paid leave breaks it by default. HR leave balances are separate. |
 
 Changing weekend / half-day rules in module **07** changes payroll money — coordinate both.
 

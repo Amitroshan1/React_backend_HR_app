@@ -13,7 +13,7 @@ const CARDS = [
   { title: 'Notice Period', description: 'Set resignation notice days for employees in each circle.', to: `${SETTINGS_PATH}/notice-period`, icon: CalendarDays, color: 'amber' },
   { title: 'Module Access', description: 'Grant or revoke employee access to company modules.', to: '/admin/module-access', icon: ShieldCheck, color: 'blue', companyAdminOnly: true },
   { title: 'Document Branding', description: 'Customize the logo, watermark, and signature on company PDFs.', to: '/admin/document-branding', icon: FileText, color: 'violet', companyAdminOnly: true },
-  { title: 'Work Schedule', description: 'Set which departments work on Saturdays and when the schedule starts.', to: `${SETTINGS_PATH}/work-schedule`, icon: CalendarRange, color: 'teal', companyAdminOnly: true },
+  { title: 'Work Schedule', description: 'Set Saturday schedules, working hours and paid days off.', to: `${SETTINGS_PATH}/work-schedule`, icon: CalendarRange, color: 'teal', companyAdminOnly: true },
   { title: 'Approval settings', description: 'Choose whether HR waits for Admin before applying a change.', to: '/admin/approval-settings', icon: ShieldCheck, color: 'blue' },
 ];
 
@@ -248,17 +248,24 @@ export function AdminNoticePeriod() {
 }
 
 const WORK_SCHEDULE_API = '/api/admin/work-schedule';
-const saturdayLabel = (working) => working ? 'Working' : 'Paid weekly off';
+const saturdayLabel = (working) => working ? 'Working' : 'Weekly off';
+const ruleLabels = {
+  target_hours: 'Daily target (hours)', full_hours: 'Full-day minimum (hours)', half_hours: 'Half-day minimum (hours)',
+  paid_weekly_off: 'Pay weekly offs', paid_holiday: 'Pay public holidays',
+  sandwich: 'Deduct weekly offs for continuous absence from Friday through Monday',
+  sandwich_paid_leave: 'Include paid leave in continuous absence',
+};
 
 function WorkScheduleForm({ schedule, saving, save }) {
   const [month, setMonth] = useState(schedule.effective_month);
+  const [rules, setRules] = useState(schedule.rules);
   const [departments, setDepartments] = useState(() => Object.fromEntries(
     schedule.departments.map(department => [department.key, department.working]),
   ));
   const [preview, setPreview] = useState(null);
   const [checking, setChecking] = useState(false);
   const [error, setError] = useState('');
-  const changes = { effective_month: month, departments, version: schedule.version };
+  const changes = { effective_month: month, departments, rules, version: schedule.version };
 
   async function review(event) {
     event.preventDefault();
@@ -286,6 +293,28 @@ function WorkScheduleForm({ schedule, saving, save }) {
           disabled={checking || saving || Boolean(preview)} onChange={event => setMonth(event.target.value)} />
       </label>
       {schedule.scheduled_on && <p>Next saved schedule starts {schedule.scheduled_on}.</p>}
+      <fieldset className="schedule-policy" disabled={checking || saving || Boolean(preview)}>
+        <legend>Attendance and pay</legend>
+        {schedule.current_rules && <p>Current target {schedule.current_rules.target_hours}h · Full day {schedule.current_rules.full_hours}h · Half day {schedule.current_rules.half_hours}h</p>}
+        <small>Applies to all departments. Approved WFH counts as a full day. Punches below the half-day minimum earn no work credit.</small>
+        <div className="schedule-policy-fields">
+          {Object.entries(ruleLabels).map(([key, label]) => (
+            typeof rules[key] === 'boolean' ? (
+              <label key={key} className="schedule-policy-switch">
+                <input type="checkbox" checked={rules[key]}
+                  disabled={key === 'sandwich_paid_leave' && !rules.sandwich}
+                  onChange={e => setRules({ ...rules, [key]: e.target.checked })} />{label}
+              </label>
+            ) : (
+              <label key={key}>{label}
+                <input type="number" min="0.25" max="24" step="0.25" required value={rules[key]}
+                  onChange={e => setRules({ ...rules, [key]: e.target.value === '' ? '' : Number(e.target.value) })} />
+              </label>
+            )
+          ))}
+        </div>
+        <small>Payroll deductions are separate from HR leave balance charges. A qualifying half day, approved WFH or public holiday breaks continuous absence.</small>
+      </fieldset>
       <div className="work-schedule-rows">
         {schedule.departments.map(department => (
           <div className="work-schedule-row" key={department.key}>
@@ -296,7 +325,7 @@ function WorkScheduleForm({ schedule, saving, save }) {
                 disabled={checking || saving || Boolean(preview)}
                 onChange={event => setDepartments(previous => ({ ...previous, [department.key]: event.target.value === 'true' }))}>
                 <option value="true">Working</option>
-                <option value="false">Paid weekly off</option>
+                <option value="false">Weekly off</option>
               </select>
             </label>
           </div>
@@ -306,6 +335,8 @@ function WorkScheduleForm({ schedule, saving, save }) {
       {preview && (
         <section className="work-schedule-preview" aria-label="Schedule review">
           <h2>Review work schedule</h2>
+          {(!rules.paid_weekly_off || !rules.paid_holiday) && <p role="alert">Unpaid days off reduce payable days and gross salary for all departments.</p>}
+          {preview.rule_changes?.map(key => <p key={key}>{ruleLabels[key]} → {typeof rules[key] === 'boolean' ? (rules[key] ? 'Yes' : 'No') : rules[key]}</p>)}
           <p>{month} has {preview.saturdays} Saturdays. {preview.changed.length
             ? `${preview.changed.length} departments will change their Saturday schedule.`
             : 'The department choices match the current schedule.'}</p>

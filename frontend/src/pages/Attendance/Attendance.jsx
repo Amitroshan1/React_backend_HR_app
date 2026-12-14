@@ -293,7 +293,7 @@ const formatTimeFromTimedelta = (tdStr) => {
     const s = String(tdStr).trim();
     const m = s.match(/(\d+):(\d{2})(?::(\d{2}))?/);
     if (!m) return s;
-    const [, h, min, sec] = m;
+    const [, h, min] = m;
     const hour = parseInt(h, 10);
     const ampm = hour >= 12 ? 'PM' : 'AM';
     const hr12 = hour % 12 || 12;
@@ -327,6 +327,7 @@ const formatCalendarWorkHours = (tdStr) => {
 };
 
 const backendStatusToFrontend = (backendStatus, details = {}) => {
+    if (backendStatus === 'OUTSIDE_EMPLOYMENT') return 'Upcoming';
     if (backendStatus === 'WEEKEND') return 'Week';
     if (backendStatus === 'HOLIDAY') return 'Hol';
     if (backendStatus === 'HOLIDAY_OPTIONAL') return 'HolOpt';
@@ -558,7 +559,7 @@ export const Attendance = () => {
           paddedCalendar.push({ day: null, status: 'empty' });
         }
         json.calendar.forEach((item) => {
-          const status = item.status === 'ABSENT' && item.date > json.as_of
+          const status = item.status === 'ABSENT' && item.date >= json.as_of && !item.details?.punch_in
             ? 'Upcoming'
             : backendStatusToFrontend(item.status, item.details);
           paddedCalendar.push({
@@ -573,13 +574,15 @@ export const Attendance = () => {
             presentDays: json.total_working_days ?? json.total_present_days ?? 0,
             creditedDays: json.total_credited_days,
             weeklyOffDays: json.credited_weekly_off_days,
+            holidayDays: json.credited_holiday_days,
             scheduledDays: json.scheduled_working_days,
             avgPunchIn: formatTimeFromTimedelta(json.average_punch_in),
             avgPunchOut: formatTimeFromTimedelta(json.average_punch_out),
             totalHours: formatHours(json.actual_work_hours),
             targetHours: formatHours(json.expected_work_hours),
-            onTimeStatus: json.difference?.startsWith('-') ? 'Late' : 'On Time',
-            overtimeStatus: json.difference ? (json.difference.startsWith('-') ? `Short ${formatHours(json.difference)}` : `Overtime ${formatHours(json.difference)}`) : '-',
+            onTimeStatus: 'Completed punches',
+            overtimeStatus: json.pending_punches ? `${json.pending_punches} incomplete` : 'Completed punches',
+            scheduledProgress: json.target_hours_to_date && `${formatHours(json.scheduled_hours_to_date)} / ${formatHours(json.target_hours_to_date)} scheduled so far`,
           },
           calendar: paddedCalendar,
         });
@@ -651,7 +654,7 @@ export const Attendance = () => {
                     data.summary.creditedDays ?? data.summary.presentDays,
                     'Credited Days',
                     data.summary.weeklyOffDays != null
-                        ? `${data.summary.presentDays} attendance + ${data.summary.weeklyOffDays} weekly off${data.summary.weeklyOffDays === 1 ? '' : 's'}`
+                        ? `${data.summary.presentDays} attendance + ${data.summary.weeklyOffDays} weekly off${data.summary.weeklyOffDays === 1 ? '' : 's'}${data.summary.holidayDays ? ' + ' + data.summary.holidayDays + ' holiday' : ''}`
                         : '',
                     'attendance-card-blue'
                 )}
@@ -659,7 +662,7 @@ export const Attendance = () => {
                 {renderSummaryCard(<FiArrowRight className="attendance-card-icon attendance-icon-flipped" />, `${data.summary.avgPunchOut}`, 'Average Punch Out', data.summary.overtimeStatus, 'attendance-card-orange')}
                 {renderSummaryCard(<MdOutlineWatchLater className="attendance-card-icon" />, data.summary.totalHours, 'Total Hours',
                     data.summary.scheduledDays != null
-                        ? `Target ${data.summary.targetHours} · ${data.summary.scheduledDays} scheduled days`
+                        ? <>{data.summary.scheduledProgress && <>{data.summary.scheduledProgress}<br /></>}Month target {data.summary.targetHours} · {data.summary.scheduledDays} days</>
                         : `Target ${data.summary.targetHours}`, 'attendance-card-yellow')}
             </div>
 

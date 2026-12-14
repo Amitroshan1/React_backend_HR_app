@@ -3,7 +3,7 @@ Shared attendance rules for calendar, HR 360, Excel exports, and Accounts totals
 
 Single source of truth for:
   - Weekend rules from the effective department schedule
-  - 8-hour full / half-day punch threshold
+  - Effective full / half-day punch thresholds
   - Mandatory vs optional holidays
   - Approved leave / WFH / pending WFH display
   - Credited working days (employee calendar summary)
@@ -24,9 +24,7 @@ from .models.attendance import LeaveApplication, Punch, WorkFromHomeApplication
 from .models.holiday_calendar import HolidayCalendar
 
 from .tenant_context import tenant_id_for_admin
-from .work_schedule import is_weekly_off
-
-FULL_DAY_WORK_SECONDS = 8 * 3600
+from .work_schedule import DEFAULT_RULES, is_weekly_off, rules_on
 
 
 def is_weekend_non_working(d: date, emp_type: str, tenant_id=None) -> bool:
@@ -40,7 +38,8 @@ def punch_work_seconds(p) -> int:
             h = int(parts[0]) if len(parts) > 0 else 0
             m = int(parts[1]) if len(parts) > 1 else 0
             sec = int(parts[2]) if len(parts) > 2 else 0
-            return h * 3600 + m * 60 + sec
+            if len(parts) <= 3 and h >= 0 and 0 <= m < 60 and 0 <= sec < 60:
+                return h * 3600 + m * 60 + sec
         except (ValueError, IndexError):
             pass
     if p.punch_in and p.punch_out:
@@ -75,6 +74,7 @@ def status_display_label(status: str, details: Optional[dict] = None) -> str:
         "HOLIDAY": "Public Holiday",
         "HOLIDAY_OPTIONAL": "Optional Holiday",
         "WEEKEND": "Weekend",
+        "OUTSIDE_EMPLOYMENT": "Outside employment",
     }
     if status == "PRESENT" and details.get("wfh"):
         return "Work From Home"
@@ -92,6 +92,9 @@ class AttendanceMonthContext:
     today: date
     working_days_end: date
     tenant_id: Optional[int] = None
+    joined: Optional[date] = None
+    exited: Optional[date] = None
+    rules: dict = field(default_factory=lambda: DEFAULT_RULES.copy())
     punch_map: Dict[date, Punch] = field(default_factory=dict)
     holiday_map: Dict[date, HolidayCalendar] = field(default_factory=dict)
     leaves: list = field(default_factory=list)
@@ -102,9 +105,7 @@ class AttendanceMonthContext:
     worked_full_dates: Set[date] = field(default_factory=set)
     worked_half_dates: Set[date] = field(default_factory=set)
     approved_wfh_dates: Set[date] = field(default_factory=set)
-    leave_units_accounts: Dict[date, float] = field(default_factory=dict)
-    accounts_lop_total: float = 0.0
-    summary_unpaid_accumulator: float = 0.0
+    preloaded: Optional[dict] = field(default=None, repr=False)
 
     def is_on_leave_approved(self, d: date) -> bool:
         from .leave_two_step import counts_as_paid_on_sheet
@@ -136,7 +137,12 @@ class AttendanceMonthContext:
             if str(wfh.status or "").strip().lower() == "pending"
         )
 
+    def employed(self, d: date) -> bool:
+        return (not self.joined or d >= self.joined) and (not self.exited or d <= self.exited)
+
     def is_calendar_working_day(self, d: date) -> bool:
+        if not self.employed(d):
+            return False
         holiday = self.holiday_map.get(d)
         is_mandatory = bool(holiday) and not bool(getattr(holiday, "is_optional", False))
         return (not is_weekend_non_working(d, self.emp_type, self.tenant_id)) and (not is_mandatory)
@@ -163,6 +169,26 @@ class AttendanceMonthContext:
         }
 
 
+def preload_attendance(ids, first, last, include_pending=False):
+    """Batch scoped employees and include the edges of adjoining weekends."""
+    from .circle_transfer_utils import preload_circle_history
+
+    history = preload_circle_history(ids)
+    grouped = {key: ([], [], [], history.get(key, [])) for key in ids}
+    if not grouped:
+        return grouped
+    first = max(date.min + timedelta(days=3), first) - timedelta(days=3)
+    last = min(date.max - timedelta(days=3), last) + timedelta(days=3)
+    for punch in Punch.query.filter(Punch.admin_id.in_(ids), Punch.punch_date.between(first, last)):
+        grouped[punch.admin_id][0].append(punch)
+    statuses = ["Approved", "Pending", "L1 Approved", "Greyed Out"] if include_pending else ["Approved"]
+    for index, model in enumerate((LeaveApplication, WorkFromHomeApplication), 1):
+        for row in model.query.filter(model.admin_id.in_(ids), model.status.in_(statuses),
+                                      model.start_date <= last, model.end_date >= first):
+            grouped[row.admin_id][index].append(row)
+    return grouped
+
+
 def load_attendance_month_context(
     admin_id: int,
     year: int,
@@ -171,6 +197,7 @@ def load_attendance_month_context(
     *,
     include_pending: bool = True,
     today: Optional[date] = None,
+    preloaded=None,
 ) -> AttendanceMonthContext:
     """Load punches, leaves, WFH, holidays and precompute month totals inputs."""
     admin = Admin.query.get(admin_id)
@@ -182,34 +209,21 @@ def load_attendance_month_context(
     last_day = _month_end_date(year, month)
     working_days_end = _working_days_end(year, month, today, last_day, first_day)
 
-    punches = Punch.query.filter(
-        Punch.admin_id == admin_id,
-        Punch.punch_date.between(first_day, last_day),
-    ).all()
-    punch_map = {p.punch_date: p for p in punches}
-
-    leave_statuses = ["Approved", "Pending", "L1 Approved", "Greyed Out"] if include_pending else ["Approved"]
-    leaves = LeaveApplication.query.filter(
-        LeaveApplication.admin_id == admin_id,
-        LeaveApplication.status.in_(leave_statuses),
-        LeaveApplication.start_date <= last_day,
-        LeaveApplication.end_date >= first_day,
-    ).all()
-
-    wfh_statuses = ["Approved", "Pending", "L1 Approved", "Greyed Out"] if include_pending else ["Approved"]
-    wfh_apps = WorkFromHomeApplication.query.filter(
-        WorkFromHomeApplication.admin_id == admin_id,
-        WorkFromHomeApplication.status.in_(wfh_statuses),
-        WorkFromHomeApplication.start_date <= last_day,
-        WorkFromHomeApplication.end_date >= first_day,
-    ).all()
-
+    grouped = preloaded if preloaded is not None else preload_attendance([admin_id], first_day, last_day, include_pending)
+    punches, leaves, wfh_apps, history = grouped[admin_id]
+    punch_map = {p.punch_date: p for p in punches if first_day <= p.punch_date <= last_day}
+    leaves = [lv for lv in leaves if lv.start_date <= last_day and lv.end_date >= first_day]
+    wfh_apps = [w for w in wfh_apps if w.start_date <= last_day and w.end_date >= first_day]
     from .holiday_resolver import holiday_map_for_admin_span
 
-    holiday_map = holiday_map_for_admin_span(admin, first_day, last_day) if admin else {}
+    # A leave spanning months consumes its paid quota across the original dates.
+    span_start = min([first_day] + [lv.start_date for lv in leaves if lv.status == "Approved"])
+    span_end = max([last_day] + [lv.end_date for lv in leaves if lv.status == "Approved"])
+    holiday_map = holiday_map_for_admin_span(admin, span_start, span_end, history=history) if admin else {}
 
     ctx = AttendanceMonthContext(
         admin_id=admin_id,
+        preloaded=grouped,
         emp_type=emp_type,
         year=year,
         month=month,
@@ -218,16 +232,19 @@ def load_attendance_month_context(
         today=today,
         working_days_end=working_days_end,
         tenant_id=tenant_id_for_admin(admin) if admin else None,
+        joined=admin.doj if admin else None,
+        exited=admin.exit_date if admin else None,
         punch_map=punch_map,
         holiday_map=holiday_map,
         leaves=leaves,
         wfh_apps=wfh_apps,
     )
 
+    ctx.rules = rules_on(first_day, ctx.tenant_id)
     _process_leave_units(ctx)
+    ctx.holiday_map = {d: h for d, h in holiday_map.items() if first_day <= d <= last_day}
     _process_punch_dates(ctx)
     _process_wfh_dates(ctx)
-    _process_accounts_leave_units(ctx)
     return ctx
 
 
@@ -246,12 +263,8 @@ def _leave_working_and_sandwich_days(ctx: AttendanceMonthContext, start_d: date,
     working = [d for d in all_days if not ctx.is_sandwich_non_working(d)]
     if not working:
         return [], []
-    sandwich = []
-    for d in all_days:
-        if not ctx.is_sandwich_non_working(d):
-            continue
-        if any(w < d for w in working) and any(w > d for w in working):
-            sandwich.append(d)
+    working_set = set(working)
+    sandwich = [d for d in all_days if working[0] < d < working[-1] and d not in working_set]
     return working, sandwich
 
 
@@ -268,8 +281,6 @@ def _process_leave_units(ctx: AttendanceMonthContext) -> None:
         unpaid_left = float(unpaid_quota)
         for day in days:
             unit = 0.5 if is_half_day else unit_default
-            in_window = ctx.first_day <= day <= ctx.working_days_end
-            affects_card = ctx.is_calendar_working_day(day)
             use_paid = 0.0
             use_unpaid = 0.0
 
@@ -289,8 +300,6 @@ def _process_leave_units(ctx: AttendanceMonthContext) -> None:
                 _add_unit(ctx.paid_leave_units, day, use_paid)
             if use_unpaid > 0:
                 _add_unit(ctx.unpaid_leave_units, day, use_unpaid)
-                if in_window and affects_card:
-                    ctx.summary_unpaid_accumulator += use_unpaid
 
             if is_half_day:
                 break
@@ -347,50 +356,6 @@ def _process_leave_units(ctx: AttendanceMonthContext) -> None:
         _consume_days(leave_sandwich, sandwich_pl, unpaid_after_working)
 
 
-def _process_accounts_leave_units(ctx: AttendanceMonthContext) -> None:
-    """Simpler leave units for Accounts absent-day calculation."""
-    end_date = ctx.working_days_end
-    start_date = ctx.first_day
-    optional_holidays = ctx.optional_holidays
-    lop_total = 0.0
-    leave_units = {}
-
-    from .leave_two_step import counts_as_paid_on_sheet
-
-    approved = [
-        lv for lv in ctx.leaves if counts_as_paid_on_sheet(lv, ctx.year, ctx.month)
-    ]
-    for leave in approved:
-        d_start = max(leave.start_date, start_date)
-        d_end = min(leave.end_date, end_date)
-
-        span_days = (leave.end_date - leave.start_date).days + 1
-        overlap_days = (d_end - d_start).days + 1 if d_end >= d_start else 0
-        if span_days > 0 and overlap_days > 0 and float(getattr(leave, "extra_days", 0) or 0) > 0:
-            lop_total += float(leave.extra_days or 0) * (overlap_days / span_days)
-
-        if leave.leave_type == "Optional Leave":
-            d = d_start
-            while d <= d_end:
-                if d in optional_holidays:
-                    ctx.optional_leave_taken.add(d)
-                d += timedelta(days=1)
-            continue
-
-        if leave.leave_type == "Half Day Leave":
-            if d_start <= d_end:
-                leave_units[d_start] = max(leave_units.get(d_start, 0.0), 0.5)
-            continue
-
-        d = d_start
-        while d <= d_end:
-            leave_units[d] = max(leave_units.get(d, 0.0), 1.0)
-            d += timedelta(days=1)
-
-    ctx.leave_units_accounts = leave_units
-    ctx.accounts_lop_total = lop_total
-
-
 def _process_punch_dates(ctx: AttendanceMonthContext) -> None:
     for p in ctx.punch_map.values():
         if not p.punch_in or not p.punch_out:
@@ -398,9 +363,9 @@ def _process_punch_dates(ctx: AttendanceMonthContext) -> None:
         if p.punch_date < ctx.first_day or p.punch_date > ctx.working_days_end:
             continue
         secs = punch_work_seconds(p)
-        if secs >= FULL_DAY_WORK_SECONDS:
+        if secs >= ctx.rules["full_hours"] * 3600:
             ctx.worked_full_dates.add(p.punch_date)
-        else:
+        elif secs >= ctx.rules["half_hours"] * 3600:
             ctx.worked_half_dates.add(p.punch_date)
 
 
@@ -422,17 +387,22 @@ def resolve_day_status(ctx: AttendanceMonthContext, current_day: date) -> dict:
     holiday = ctx.holiday_map.get(current_day)
     is_future = current_day > ctx.today
 
+    if not ctx.employed(current_day):
+        return {"status": "OUTSIDE_EMPLOYMENT", "details": {}}
     if punch:
-        if punch.punch_in and not punch.punch_out:
+        if not punch.punch_in or not punch.punch_out:
             day_status["status"] = "PENDING_PUNCH_OUT"
         else:
             work_seconds = punch_work_seconds(punch)
             day_status["status"] = (
-                "HALF_DAY" if work_seconds < FULL_DAY_WORK_SECONDS else "PRESENT"
+                "PRESENT" if work_seconds >= ctx.rules["full_hours"] * 3600 else
+                "HALF_DAY" if work_seconds >= ctx.rules["half_hours"] * 3600 else "ABSENT"
             )
 
         if getattr(punch, "is_wfh", False) or ctx.is_wfh_approved(current_day):
             day_status["details"]["wfh"] = True
+            if ctx.is_wfh_approved(current_day) and day_status["status"] == "ABSENT":
+                day_status["status"] = "WFH_APPROVED"
         if not is_future and ctx.is_wfh_pending(current_day):
             day_status["details"]["wfh_pending"] = True
 
@@ -507,168 +477,121 @@ def build_month_calendar(ctx: AttendanceMonthContext) -> list:
     return calendar_data
 
 
+def _sandwiched(ctx, day, adjacent):
+    """Only deduct weekly offs surrounded by completed absence dates."""
+    if not ctx.rules["sandwich"]:
+        return False
+    friday = day - timedelta(days=day.weekday() - 4)
+    monday = friday + timedelta(days=3)
+    if monday > ctx.today or not ctx.employed(friday) or not ctx.employed(monday):
+        return False
+    for offset in range(4):
+        d = friday + timedelta(days=offset)
+        month = ctx
+        if not ctx.first_day <= d <= ctx.last_day:
+            if d.month not in adjacent:
+                adjacent[d.month] = load_attendance_month_context(
+                    ctx.admin_id, d.year, d.month, emp_type=ctx.emp_type, today=ctx.today,
+                    include_pending=False, preloaded=ctx.preloaded
+                )
+            month = adjacent[d.month]
+        if d in month.worked_full_dates or d in month.worked_half_dates or d in month.approved_wfh_dates:
+            return False
+        if d in month.mandatory_holidays or d in month.optional_leave_taken:
+            return False
+        if not ctx.rules["sandwich_paid_leave"] and month.paid_leave_units.get(d, 0) > 0:
+            return False
+        if d == ctx.today and month.unpaid_leave_units.get(d, 0) < 1:
+            return False
+    return True
+
+
+def attendance_breakdown(ctx):
+    """One row per elapsed employment date. Credits are mutually exclusive and capped at one."""
+    from .work_schedule import dates_in_span
+
+    rows, adjacent = [], {}
+    rules = ctx.rules
+    for d in dates_in_span(ctx.first_day, min(ctx.working_days_end, ctx.last_day)):
+        if not ctx.employed(d):
+            continue
+        punch = ctx.punch_map.get(d)
+        closed = bool(punch and punch.punch_in and punch.punch_out)
+        # today_work retains completed sessions even when the next session is open.
+        seconds = max(0, punch_work_seconds(punch)) if punch and punch.punch_in else 0
+        off = is_weekly_off(d, ctx.emp_type, ctx.tenant_id)
+        holiday = d in ctx.mandatory_holidays
+        optional = d in ctx.optional_leave_taken
+        unpaid = min(1.0, ctx.unpaid_leave_units.get(d, 0.0))
+        paid = min(1.0 - unpaid, ctx.paid_leave_units.get(d, 0.0))
+        pending = bool(punch and not closed)
+        worked = leave = weekly = holiday_pay = penalty = provisional = 0.0
+        scheduled = not off and not holiday
+        if off or holiday or optional:
+            if off and (rules["paid_weekly_off"] or not (holiday or optional)):
+                label = "Weekly off" if rules["paid_weekly_off"] else "Unpaid weekly off"
+                weekly = (1 - unpaid) if rules["paid_weekly_off"] else 0
+                if weekly and _sandwiched(ctx, d, adjacent):
+                    penalty, weekly = weekly, 0
+                    label = "Weekend deduction"
+            else:
+                label = "Optional leave" if optional else "Public holiday"
+                if not optional and not rules["paid_holiday"]:
+                    label = "Unpaid public holiday"
+                holiday_pay = (1 - unpaid) if optional or rules["paid_holiday"] else 0
+        else:
+            wfh = d in ctx.approved_wfh_dates
+            credit = 1 if wfh or d in ctx.worked_full_dates else 0.5 if d in ctx.worked_half_dates else 0
+            leave = paid
+            worked = min(credit, 1 - unpaid - leave)
+            if worked:
+                label = "WFH" if wfh else "Present" if worked == 1 else "Half day"
+                if leave:
+                    label += " + paid leave"
+            elif leave:
+                label = "Paid leave" if leave == 1 else "Half-day leave"
+            elif unpaid:
+                label = "Unpaid leave"
+            elif pending:
+                label = "Pending punch out"
+            elif closed:
+                label = "Below minimum hours"
+            elif d == ctx.today:
+                label = "In progress"
+            else:
+                label = "Absent"
+            if d == ctx.today and not closed:
+                provisional = max(0, 1 - worked - leave - unpaid)
+        payable = worked + leave + weekly + holiday_pay
+        if unpaid and (off or holiday):
+            label += " · Unpaid leave"
+        rows.append(dict(date=d.isoformat(), status=label, scheduled=scheduled, seconds=seconds,
+                         worked=worked, leave=leave, weekly_off=weekly, holiday=holiday_pay,
+                         sandwich=penalty, unpaid=unpaid, pending=pending, provisional=provisional,
+                         payable=payable, lop=max(0, 1 - payable - provisional)))
+    totals = {key: round(sum(row[key] for row in rows), 2) for key in (
+        "scheduled", "worked", "leave", "weekly_off", "holiday", "sandwich", "unpaid",
+        "pending", "provisional", "payable", "lop", "seconds"
+    )}
+    totals["scheduled_seconds"] = sum(row["seconds"] for row in rows if row["scheduled"])
+    totals["target_seconds"] = int(totals["scheduled"] * rules["target_hours"] * 3600)
+    # A lack of punches must never shrink the employee's monthly schedule.
+    totals["month_scheduled_days"] = sum(
+        ctx.is_calendar_working_day(day) for day in dates_in_span(ctx.first_day, ctx.last_day)
+    )
+    totals["month_target_seconds"] = int(totals["month_scheduled_days"] * rules["target_hours"] * 3600)
+    return dict(totals=totals, days=rows, rules=rules, as_of=min(ctx.today, ctx.last_day).isoformat())
+
+
 def calculate_credited_working_days(ctx: AttendanceMonthContext) -> Tuple[float, float]:
-    """
-    Credited working days for employee calendar summary card.
-    Returns (total_working_days, unpaid_leave_days).
-    """
-    def _is_leave_or_absent_bridge(d):
-        if not ctx.is_calendar_working_day(d) or d in ctx.optional_leave_taken:
-            return False
-        if (
-            d in ctx.worked_full_dates
-            or d in ctx.worked_half_dates
-            or d in ctx.approved_wfh_dates
-        ):
-            return False
-        return True
-
-    unpaid_leave_days = float(ctx.summary_unpaid_accumulator)
-    sandwich_bridge_unpaid = 0.0
-    abs_bridge_marked = set()
-    current = ctx.first_day
-
-    while current <= ctx.working_days_end and current <= ctx.last_day:
-        if (
-            ctx.is_sandwich_non_working(current)
-            and current not in abs_bridge_marked
-            and current not in ctx.paid_leave_units
-            and current not in ctx.unpaid_leave_units
-        ):
-            before = current - timedelta(days=1)
-            after = current + timedelta(days=1)
-            while before >= ctx.first_day and ctx.is_sandwich_non_working(before):
-                before -= timedelta(days=1)
-            while after <= ctx.working_days_end and ctx.is_sandwich_non_working(after):
-                after += timedelta(days=1)
-            if (
-                ctx.first_day <= before <= ctx.working_days_end
-                and ctx.first_day <= after <= ctx.working_days_end
-                and _is_leave_or_absent_bridge(before)
-                and _is_leave_or_absent_bridge(after)
-            ):
-                mid = before + timedelta(days=1)
-                while mid < after:
-                    if ctx.is_sandwich_non_working(mid):
-                        abs_bridge_marked.add(mid)
-                        if (
-                            ctx.is_calendar_working_day(mid)
-                            and mid not in ctx.optional_leave_taken
-                            and mid not in ctx.paid_leave_units
-                        ):
-                            sandwich_bridge_unpaid += 1.0
-                            _add_unit(ctx.unpaid_leave_units, mid, 1.0)
-                    mid += timedelta(days=1)
-        current += timedelta(days=1)
-
-    unpaid_leave_days = round(unpaid_leave_days + sandwich_bridge_unpaid, 1)
-
-    total_working_days = 0.0
-    current = ctx.first_day
-    while current <= ctx.working_days_end and current <= ctx.last_day:
-        if not ctx.is_calendar_working_day(current):
-            current += timedelta(days=1)
-            continue
-        if current in ctx.optional_leave_taken:
-            current += timedelta(days=1)
-            continue
-
-        unpaid_u = float(ctx.unpaid_leave_units.get(current, 0.0) or 0.0)
-        paid_u = float(ctx.paid_leave_units.get(current, 0.0) or 0.0)
-
-        if unpaid_u >= 1.0 - 1e-9:
-            current += timedelta(days=1)
-            continue
-
-        if paid_u >= 1.0 - 1e-9:
-            total_working_days += 1.0
-            current += timedelta(days=1)
-            continue
-
-        if unpaid_u >= 0.5 - 1e-9 and paid_u < 1e-9:
-            if (
-                current in ctx.worked_full_dates
-                or current in ctx.worked_half_dates
-                or current in ctx.approved_wfh_dates
-            ):
-                total_working_days += 0.5
-            current += timedelta(days=1)
-            continue
-
-        if paid_u >= 0.5 - 1e-9:
-            credit = 0.5
-            if (
-                current in ctx.worked_full_dates
-                or current in ctx.worked_half_dates
-                or current in ctx.approved_wfh_dates
-            ):
-                credit += 0.5
-            total_working_days += credit
-            current += timedelta(days=1)
-            continue
-
-        if current in ctx.approved_wfh_dates or current in ctx.worked_full_dates:
-            total_working_days += 1.0
-        elif current in ctx.worked_half_dates:
-            total_working_days += 0.5
-
-        current += timedelta(days=1)
-
-    return max(0.0, round(total_working_days, 1)), unpaid_leave_days
+    totals = attendance_breakdown(ctx)["totals"]
+    return totals["worked"] + totals["leave"], totals["unpaid"]
 
 
 def calculate_accounts_totals(ctx: AttendanceMonthContext) -> Tuple[float, float]:
-    """
-    Expected working days and absent days (Accounts payroll / internal Excel).
-    Uses month-to-date cutoff for the current month.
-    """
-    expected_working_days = 0.0
-    absent_days = 0.0
-    end_date = ctx.working_days_end
-    leave_units = ctx.leave_units_accounts
-
-    current = ctx.first_day
-    while current <= end_date:
-        is_weekend = is_weekend_non_working(current, ctx.emp_type, ctx.tenant_id)
-        is_mandatory = current in ctx.mandatory_holidays
-        is_calendar_working = (not is_weekend) and (not is_mandatory)
-
-        if not is_calendar_working:
-            current += timedelta(days=1)
-            continue
-
-        if current in ctx.optional_leave_taken:
-            current += timedelta(days=1)
-            continue
-
-        expected_working_days += 1.0
-
-        if current in ctx.worked_full_dates or current in ctx.approved_wfh_dates:
-            current += timedelta(days=1)
-            continue
-
-        units = float(leave_units.get(current, 0.0) or 0.0)
-        if current in ctx.worked_half_dates:
-            absent_days += 0.0 if units >= 0.5 else 0.5
-            current += timedelta(days=1)
-            continue
-        if units >= 1.0:
-            current += timedelta(days=1)
-            continue
-        if units == 0.5:
-            absent_days += 0.5
-            current += timedelta(days=1)
-            continue
-
-        absent_days += 1.0
-        current += timedelta(days=1)
-
-    if ctx.accounts_lop_total > 0:
-        absent_days = min(
-            expected_working_days, absent_days + float(ctx.accounts_lop_total)
-        )
-
-    return expected_working_days, absent_days
+    rows = [row for row in attendance_breakdown(ctx)["days"]
+            if row["scheduled"] and row["status"] != "Optional leave"]
+    return float(len(rows)), sum(row["lop"] for row in rows)
 
 
 def load_context_for_month(admin_id: int, year: int, month: int, emp_type: Optional[str] = None):

@@ -1431,6 +1431,7 @@ def create_app():
             dialect = db.engine.dialect.name
 
             specs = [
+                ("archived_at", "TIMESTAMP NULL" if dialect == "postgresql" else "DATETIME NULL"),
                 ("vendor", "VARCHAR(150) NULL"),
                 ("purchase_date", "DATE NULL"),
                 ("location", "VARCHAR(120) NULL"),

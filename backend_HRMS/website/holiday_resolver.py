@@ -101,7 +101,7 @@ def observed_holidays_for_year(tenant_id, year, circle=None):
     return [row for row in resolved_holidays_for_year(tenant_id, year, circle) if not row.get("not_observe")]
 
 
-def holiday_map_for_admin_span(admin, start_date: date, end_date: date):
+def holiday_map_for_admin_span(admin, start_date: date, end_date: date, *, history=None):
     """date -> holiday namespace for each day using the employee's circle that day."""
     from .cache import holiday_as_date, holiday_namespace
     from .circle_transfer_utils import circle_on_date
@@ -112,7 +112,7 @@ def holiday_map_for_admin_span(admin, start_date: date, end_date: date):
         return {}
 
     tid = tenant_for_admin_id(admin.id)
-    history = (
+    history = history if history is not None else (
         EmployeeCircleHistory.query.filter_by(admin_id=admin.id)
         .order_by(EmployeeCircleHistory.effective_from.asc())
         .all()

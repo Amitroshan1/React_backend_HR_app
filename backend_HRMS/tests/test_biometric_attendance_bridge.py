@@ -80,6 +80,7 @@ def stack():
 
     class Admin(db.Model):
         __tablename__ = "admins"
+        tenant_id = db.Column(db.Integer, default=1)
         id = db.Column(db.Integer, primary_key=True)
         email = db.Column(db.String(120), nullable=True)
         emp_id = db.Column(db.String(10), nullable=True)  # unique in prod; not enforced here for ambiguous tests
@@ -157,6 +158,7 @@ def stack():
         clock_out = db.Column(db.DateTime, nullable=True)
         repeat_reason = db.Column(db.String(500), nullable=True)
         extended_hours_reason = db.Column(db.String(500), nullable=True)
+        work_override_reason = db.Column(db.String(500), nullable=True)
         auto_punched_out = db.Column(db.Boolean, nullable=False, default=False)
         is_wfh = db.Column(db.Boolean, nullable=False, default=False)
         lat = db.Column(db.Float, nullable=True)
@@ -281,7 +283,13 @@ def stack():
 
 
 @pytest.fixture
-def client(stack):
+def client(stack, monkeypatch):
+    # This bridge fixture has no manager/approval tables. Verify the handoff
+    # here and exercise the real approval workflow in test_attendance_changes.
+    from unittest.mock import Mock
+    stack.stage_leave_review = Mock()
+    monkeypatch.setitem(sys.modules, "website.attendance_changes",
+                        types.SimpleNamespace(stage_worked_during_leave=stack.stage_leave_review))
     with stack.app.app_context():
         stack.db.session.remove()
         # Wipe only attendance-related tables (avoid unrelated metadata from other imports)
@@ -533,6 +541,8 @@ def test_full_day_leave_allows_biometric_punch(client, stack):
         )
         stack.db.session.commit()
         _post_attlog(client, _att())
+        stack.stage_leave_review.assert_called_once()
+        assert stack.stage_leave_review.call_args.args[1] == datetime(2026, 8, 17).date()
         assert stack.PunchSession.query.count() == 1
         log = stack.BiometricLog.query.first()
         assert log.status in {"applied", "ok", "processed", "success"} or log.status != "ignored"

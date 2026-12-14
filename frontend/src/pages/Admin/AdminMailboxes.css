@@ -401,6 +401,13 @@
 }
 
 .work-schedule-form { display: grid; gap: 16px; padding: clamp(16px, 4vw, 28px); }
+.schedule-policy { min-width: 0; padding: 16px; border: 1px solid #cbdce6; border-radius: 12px; }
+.schedule-policy legend { font-weight: 700; color: #126864; }
+.schedule-policy small { color: #52677d; }
+.schedule-policy-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 180px), 1fr)); gap: 12px; margin: 14px 0; }
+.schedule-policy-fields label { display: grid; gap: 6px; font-weight: 600; font-size: .88rem; }
+.schedule-policy-fields .schedule-policy-switch { grid-column: 1 / -1; display: flex; align-items: center; gap: 8px; }
+.schedule-policy-switch input[type="checkbox"] { width: 17px; height: 17px; accent-color: #126864; }
 .work-schedule-month, .work-schedule-row label { display: grid; gap: 6px; font-weight: 600; }
 .work-schedule-month { max-width: 260px; }
 .work-schedule-form :is(input, select) {

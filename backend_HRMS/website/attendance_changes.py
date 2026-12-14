@@ -311,9 +311,10 @@ def _replace_source(item, source, employee, actor, *, company=False):
         if punch and punch.punch_in and not punch.punch_out:
             _fail("Wait until the employee punches out before changing leave for this date.", 409)
         if punch and punch.punch_out and proposed == "Half Day Leave" and cursor == day:
-            from .attendance_engine import FULL_DAY_WORK_SECONDS, punch_work_seconds
+            from .attendance_engine import punch_work_seconds
+            from .work_schedule import rules_on
 
-            if punch_work_seconds(punch) >= FULL_DAY_WORK_SECONDS:
+            if punch_work_seconds(punch) >= rules_on(cursor, tenant_id_for_admin(employee))["full_hours"] * 3600:
                 _fail("A full workday is recorded. Choose an outcome without a new leave deduction.", 409)
         cursor += timedelta(days=1)
 

@@ -106,6 +106,84 @@ def _acc(app, tenant_id):
 BASE = "/api/accounts"
 
 
+def test_roster_breakdown_is_scoped_and_preserves_locked_payroll(app):
+    client = app.test_client()
+    auth = _acc(app, 1)
+    path = f"{BASE}/employees-by-type-circle?emp_type=Engineering&circle=NHQ&year=2026&month=1"
+    with app.app_context():
+        db.session.get(Admin, 2).doj = date(2026, 1, 8)
+        db.session.get(MonthlyPayroll, 20).actual_working_days = 17.5
+        db.session.commit()
+    result = client.get(path, headers=auth)
+    assert result.status_code == 200, result.get_json()
+    roster = result.get_json()
+    assert [r["id"] for r in roster["employees"]] == [2]
+    employee = roster["employees"][0]
+    assert employee["saved_days"] == 17.5 and employee["payroll_status"] == "locked"
+    detail = client.get(path + "&breakdown=2", headers=auth).get_json()
+    assert detail["totals"] == employee["attendance"]
+    assert detail["days"][0]["date"] == "2026-01-08"
+    assert employee["working_days"] == sum(row["payable"] for row in detail["days"])
+    assert client.get(path + "&breakdown=4", headers=auth).status_code == 404
+    assert client.get(path.replace("month=1", "month=13"), headers=auth).status_code == 400
+    export_path = f"{BASE}/download-excel?circle=NHQ&emp_type=Engineering&month=2026-"
+    assert client.get(export_path + "13", headers=auth).status_code == 400
+    export = client.get(export_path + "01", headers=auth)
+    assert export.status_code == 200
+    from io import BytesIO
+    from openpyxl import load_workbook
+    values = list(load_workbook(BytesIO(export.data), read_only=True).worksheets[0].values)
+    assert [r[5] for r in values if isinstance(r[0], int)] == [employee["working_days"]]
+    with app.app_context():
+        assert db.session.get(MonthlyPayroll, 20).actual_working_days == 17.5
+
+
+def test_roster_full_month_target_and_completed_session_hours(app, monkeypatch):
+    from datetime import datetime
+    from website import Accounts as accounts
+    from website.models.attendance import Punch
+    from website.models.holiday_calendar import HolidayCalendar
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return cls(2026, 12, 14, 12, tzinfo=tz)
+
+    monkeypatch.setattr(accounts, "datetime", Clock)
+    client = app.test_client()
+    auth = _acc(app, 1)
+    path = f"{BASE}/employees-by-type-circle?emp_type=Engineering&circle=NHQ&year=2026&month="
+
+    def totals(month):
+        response = client.get(path + str(month), headers=auth)
+        assert response.status_code == 200
+        return response.get_json()["employees"][0]["attendance"]
+
+    with app.app_context():
+        db.session.get(Admin, 2).doj = date(2026, 1, 1)
+        db.session.commit()
+    empty = totals(12)
+    assert empty["seconds"] == 0
+    assert empty["month_scheduled_days"] == 23
+    assert empty["month_target_seconds"] == 207 * 3600
+    assert empty["target_seconds"] == 90 * 3600
+    assert totals(11)["month_target_seconds"] == 21 * 9 * 3600
+    with app.app_context():
+        db.session.add(HolidayCalendar(tenant_id=1, year=2026, holiday_name="Closed",
+                                       holiday_date=date(2026, 12, 25)))
+        for day, hours, end in [(1, "07:30:00", 18), (6, "02:00:00", 11), (14, "01:15:00", None)]:
+            db.session.add(Punch(admin_id=2, punch_date=date(2026, 12, day), today_work=hours,
+                                 punch_in=datetime(2026, 12, day, 9),
+                                 punch_out=datetime(2026, 12, day, end) if end else None))
+        db.session.commit()
+    actual = totals(12)
+    assert actual["seconds"] == (10 * 60 + 45) * 60
+    assert actual["scheduled_seconds"] == (8 * 60 + 45) * 60
+    assert actual["pending"] == 1
+    assert actual["month_target_seconds"] == 198 * 3600
+    assert client.get(path + "12&breakdown=2", headers=auth).get_json()["totals"] == actual
+
+
 def test_employee_type_count_only_own_tenant(app):
     res = app.test_client().get(f"{BASE}/employee-type-count", headers=_acc(app, 1))
     counts = {r["emp_type"]: r["count"] for r in res.get_json()["data"]}
