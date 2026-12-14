@@ -99,6 +99,12 @@ def pack_amount_blob(row, fields) -> None:
     if cached:
         for k, v in cached.items():
             if payload.get(k) is None and v is not None:
+                # A split-period draft deliberately clears this basis until attendance is rebuilt.
+                if k == "ctc_gross_salary":
+                    from sqlalchemy import inspect
+                    state = inspect(row, raiseerr=False)
+                    if state is not None and state.attrs[k].history.has_changes():
+                        continue
                 payload[k] = v
     if all(v is None for v in payload.values()) and not getattr(row, "amount_blob", None):
         return
@@ -236,6 +242,28 @@ def register_money_vault_hooks(db) -> None:
         if attrs is None or any(name in attrs for name in CTC_MONEY_FIELDS):
             unpack_amount_blob(row, CTC_MONEY_FIELDS)
 
+    @event.listens_for(MonthlyPayroll, "refresh", restore_load_context=True)
+    def _refresh_payroll(row, _ctx, attrs):
+        if attrs is None or any(name in attrs for name in PAYROLL_MONEY_FIELDS):
+            unpack_amount_blob(row, PAYROLL_MONEY_FIELDS)
+
+    @event.listens_for(EmployeeSalaryLoan, "refresh", restore_load_context=True)
+    def _refresh_loan(row, _ctx, attrs):
+        if attrs is None or any(name in attrs for name in LOAN_MONEY_FIELDS):
+            unpack_amount_blob(row, LOAN_MONEY_FIELDS)
+
+    @event.listens_for(FnfSettlement, "refresh", restore_load_context=True)
+    def _refresh_settlement(row, _ctx, attrs):
+        if attrs is None or any(name in attrs for name in FNF_MONEY_FIELDS):
+            unpack_amount_blob(row, FNF_MONEY_FIELDS)
+        if attrs is None or "snapshot" in attrs:
+            unpack_json_attr(row, "snapshot")
+
+    @event.listens_for(CTCBreakupRevision, "refresh", restore_load_context=True)
+    def _refresh_revision(row, _ctx, attrs):
+        if attrs is None or "snapshot" in attrs:
+            unpack_json_attr(row, "snapshot")
+
     @event.listens_for(CTCChangeRequest, "refresh", restore_load_context=True)
     def _refresh_ctc_request(row, _ctx, attrs):
         if attrs is None or "payload" in attrs:
@@ -260,7 +288,7 @@ def register_money_vault_hooks(db) -> None:
             elif isinstance(obj, CTCChangeRequest):
                 pack_json_attr(obj, "payload")
 
-    @event.listens_for(Session, "after_flush")
+    @event.listens_for(Session, "after_flush_postexec")
     def _restore(session, _ctx):
         for obj in list(session.identity_map.values()):
             if isinstance(obj, CTCBreakup):
@@ -392,6 +420,10 @@ def migrate_legacy_amount_blobs(logger=None) -> int:
             for row in CTCChangeRequest.query.filter(CTCChangeRequest.json_blob.is_(None)).yield_per(50):
                 pack_json_attr(row, "payload")
                 restore_json_attr(row, "payload")
+                n += 1
+            from .models.payroll_opening import PayrollOpening
+            for row in PayrollOpening.query.filter(PayrollOpening.json_blob.is_(None)).yield_per(50):
+                pack_json_attr(row, "snapshot")
                 n += 1
             for row in FnfSettlement.query.filter(FnfSettlement.json_blob.is_(None)).yield_per(50):
                 pack_json_attr(row, "snapshot")

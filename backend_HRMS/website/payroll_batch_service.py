@@ -155,6 +155,20 @@ def employee_may_see_payroll_row(row: MonthlyPayroll) -> bool:
     return (batch.status or "") in EMPLOYEE_VISIBLE_STATUSES
 
 
+def employee_paid_payroll_query(admin_id):
+    """Filter before pagination so drafts never displace released salary history."""
+    member = PayrollBatchMember
+    return (MonthlyPayroll.query.filter(MonthlyPayroll.admin_id == admin_id)
+            .outerjoin(member, member.payroll_id == MonthlyPayroll.id)
+            .outerjoin(PayrollBatch, PayrollBatch.id == member.batch_id)
+            .filter(
+                (member.id.is_(None) & MonthlyPayroll.status.in_(("paid", "locked")))
+                | (member.included.is_(True) & (member.admin_id == admin_id)
+                   & PayrollBatch.salary_credited_confirmed.is_(True)
+                   & PayrollBatch.status.in_(EMPLOYEE_VISIBLE_STATUSES))
+            ))
+
+
 def payroll_ready_for_compliance(row: MonthlyPayroll) -> bool:
     batch = batch_for_payroll_row(row)
     if batch is None:
@@ -189,6 +203,18 @@ def sync_batch_members(batch: PayrollBatch, payroll_rows: list[MonthlyPayroll]) 
             row.admin_id, batch.year, batch.month_num, exclude_batch_id=batch.id
         )
         if other:
+            if is_editable_batch(other.batch) and other.payroll_id == row.id and other.batch.tenant_id == batch.tenant_id:
+                from .finance_controls import validate_roster
+                validate_roster({row.admin_id}, batch.circle, batch.emp_type, int(batch.year), batch.month_num)
+                if other.batch.accounts_saved:
+                    try:
+                        validate_roster({row.admin_id}, other.batch.circle, other.batch.emp_type, int(batch.year), batch.month_num)
+                    except ValueError:
+                        pass  # A roster correction invalidated the old, editable department.
+                    else:
+                        continue
+                other.batch_id = batch.id
+                other.included = True
             continue
         member = existing.get(row.id)
         if member:
@@ -250,13 +276,21 @@ def submit_batch(batch: PayrollBatch, *, actor_admin_id: int, include_admin_ids=
     if mailbox_err:
         raise ValueError(mailbox_err)
 
-    include = {int(x) for x in (include_admin_ids or [])} if include_admin_ids else None
+    if include_admin_ids is not None:
+        if (not isinstance(include_admin_ids, list) or not include_admin_ids or
+                any(type(x) is not int for x in include_admin_ids) or
+                len(set(include_admin_ids)) != len(include_admin_ids) or
+                not set(include_admin_ids).issubset({m.admin_id for m in batch.members})):
+            raise ValueError("Choose a non-empty list of unique batch members.")
+    include = set(include_admin_ids) if include_admin_ids is not None else None
     warnings = []
     missing_ctc = []
     members = list(batch.members or [])
     if not members:
         raise ValueError("No payroll rows in this batch.")
 
+    from .ctc_revision_service import resolve_ctc_snapshot_for_month
+    from .payroll_tds_service import validate_payment
     for member in members:
         payroll = member.payroll or db.session.get(MonthlyPayroll, member.payroll_id)
         admin = db.session.get(Admin, member.admin_id)
@@ -267,18 +301,23 @@ def submit_batch(batch: PayrollBatch, *, actor_admin_id: int, include_admin_ids=
         if payroll and (payroll.status or "").lower() in {"paid", "locked"}:
             member.included = False
             continue
-        ctc = CTCBreakup.query.filter_by(admin_id=member.admin_id).first()
-        if not ctc or float(getattr(ctc, "gross_salary", 0) or 0) <= 0:
-            missing_ctc.append(getattr(admin, "emp_id", None) or member.admin_id)
         if admin and had_circle_transfer_in_month(admin, int(batch.year), int(batch.month_num)):
             if include is None or member.admin_id not in include:
                 member.included = False
                 warnings.append(
                     f"{getattr(admin, 'emp_id', member.admin_id)} changed circle this month and was left out."
                 )
-        if payroll and float(getattr(payroll, "statutory_bonus_final", 0) or 0) <= 0:
+                continue
+        ctc = resolve_ctc_snapshot_for_month(member.admin_id, int(batch.year), int(batch.month_num))
+        if not ctc or float(ctc.get("gross_salary") or 0) <= 0:
+            missing_ctc.append(getattr(admin, "emp_id", None) or member.admin_id)
+            continue
+        if not payroll:
+            raise ValueError("Generate all included payroll rows before submission.")
+        validate_payment(payroll)
+        if float(ctc.get("statutory_bonus_monthly") or 0) > 0 and not payroll.statutory_bonus_final:
             warnings.append("Statutory bonus is still 0 for at least one included employee.")
-        if payroll and float(getattr(payroll, "loan_recovery_final", 0) or 0) <= 0:
+        if payroll.loan_recovery_computed and not payroll.loan_recovery_final:
             warnings.append("Loan recovery is still 0 for at least one included employee.")
 
     if missing_ctc:
@@ -289,6 +328,8 @@ def submit_batch(batch: PayrollBatch, *, actor_admin_id: int, include_admin_ids=
     if not any(m.included for m in members):
         raise ValueError("No employees remain in this batch to submit.")
 
+    from .finance_controls import validate_members
+    validate_members(batch)
     warnings = list(dict.fromkeys(warnings))
     batch.status = BATCH_PENDING_FINANCE
     batch.submitted_by_admin_id = actor_admin_id
@@ -313,6 +354,10 @@ def decide_batch(batch: PayrollBatch, *, action: str, actor_admin_id: int, comme
     batch.decision_comment = (comment or "").strip() or None
     batch.updated_at = utc_now()
     if action == "approve":
+        from .payroll_tds_service import validate_payment
+        for member in batch.members:
+            if member.included:
+                validate_payment(member.payroll)
         batch.status = BATCH_APPROVED
     else:
         batch.status = BATCH_REJECTED
@@ -321,7 +366,7 @@ def decide_batch(batch: PayrollBatch, *, action: str, actor_admin_id: int, comme
 
 
 def confirm_salary_credited(batch: PayrollBatch, *, actor_admin_id: int):
-    if (batch.status or "") != BATCH_APPROVED:
+    if batch.salary_credited_confirmed or (batch.status or "") != BATCH_APPROVED:
         raise ValueError("Payslips can be generated only after Finance approves this batch.")
     batch.salary_credited_confirmed = True
     batch.salary_credited_by_admin_id = actor_admin_id
@@ -404,6 +449,9 @@ def write_generated_payslip_pdf(payroll: MonthlyPayroll, admin) -> str:
         ("Gross", float(payroll.gross_salary_for_month or 0)),
         ("Arrears", float(payroll.arrears_gross_final or 0)),
         ("Bonus", float(payroll.statutory_bonus_final or 0)),
+        ("Leave encashment", float(getattr(payroll, "leave_encashment_final", 0) or 0)),
+        ("Reimbursement", float(getattr(payroll, "reimbursement_final", 0) or 0)),
+        ("Loan recovery", float(getattr(payroll, "loan_recovery_final", 0) or 0)),
         ("EPF", float(payroll.epf_final or 0)),
         ("P.Tax", float(payroll.ptax_final or 0)),
         ("ESIC", float(payroll.esic_final or 0)),

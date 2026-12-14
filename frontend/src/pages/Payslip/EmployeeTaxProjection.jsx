@@ -24,7 +24,7 @@ const formatINRCurrency = (value) => {
 const formatCurrency = (value) => `Rs. ${formatINRCurrency(value)}`;
 
 const BASIS_LABELS = {
-    provisional: "Provisional (submitted)",
+    provisional: "Provisional (approved)",
     final: "Final (approved)",
 };
 
@@ -308,7 +308,7 @@ export const EmployeeTaxProjection = () => {
                                     </div>
                                 </div>
                                 <p className="employee-tax-muted employee-tax-decl-readonly-note">
-                                    Projection uses your saved declaration. Update the declaration to change these values.
+                                    Payroll uses approved claims. Pending amendments take effect after Finance approval.
                                 </p>
                             </div>
                         )}

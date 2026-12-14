@@ -746,7 +746,7 @@ def calculate_actual_working_days_for_payroll(admin_id: int, year: int, month_nu
     )
 
 
-def calculate_monthly_payroll_from_ctc_and_attendance(*, admin_id: int, year: int, month_num: int):
+def calculate_monthly_payroll_from_ctc_and_attendance(*, admin_id: int, year: int, month_num: int, payable_override=None):
     """
     Compute monthly payroll gross and CTC-based deductions (computed values).
     Deductions totals and final net are meant to be finalized/overridden by Accounts.
@@ -761,27 +761,26 @@ def calculate_monthly_payroll_from_ctc_and_attendance(*, admin_id: int, year: in
     from .models.employee_accounts import EmployeeAccounts
     from .ctc_settings import load_ctc_settings
 
-    ctc = CTCBreakup.query.filter_by(admin_id=admin_id).first()
-    ctc_gross_salary = float(ctc.gross_salary or 0.0) if ctc else 0.0
-    epf_amount = float(ctc.epf or 0.0) if ctc else 0.0
-    esic_amount = float(ctc.esic or 0.0) if ctc else 0.0
+    from .ctc_revision_service import salary_calendar
+    from .commands.payroll_earnings import earned_amounts
+    from types import SimpleNamespace
 
+    terms = salary_calendar(admin_id, year, month_num)
+    ctc = SimpleNamespace(**terms[max(terms)])
     emp = Employee.query.filter_by(admin_id=admin_id).first()
-    gender = getattr(emp, "gender", None) if emp else None
-
-    calendar_days = calendar.monthrange(year, month_num)[1]
-    one_day_salary = (ctc_gross_salary / float(calendar_days)) if calendar_days > 0 else 0.0
-
+    gender = getattr(emp, "gender", None)
+    calendar_days = len(terms)
     context = load_attendance_month_context(admin_id, year, month_num, emp_type=emp_type, include_pending=False)
-    totals = attendance_breakdown(context)["totals"]
-    payable_days = normalize_payable_days(totals["payable"], calendar_days)
-    gross_salary_for_month = max(0.0, one_day_salary * float(payable_days))
-
-    factor = payroll_earnings_factor(payable_days, calendar_days)
-    epf_prorated = round(epf_amount * factor, 2)
-    esic_prorated = round(esic_amount * factor, 2)
-    reimbursement_monthly = float(getattr(ctc, "reimbursement_monthly", 0) or 0) if ctc else 0.0
-    reimbursement_prorated = round(reimbursement_monthly * factor, 2)
+    breakdown = attendance_breakdown(context)
+    totals = breakdown["totals"]
+    amounts = earned_amounts(terms, breakdown["days"], payable_override)
+    ctc_gross_salary = amounts["contract"]
+    payable_days = amounts["days"]
+    gross_salary_for_month = amounts["gross"]
+    one_day_salary = gross_salary_for_month / payable_days if payable_days else ctc_gross_salary / calendar_days
+    epf_prorated = amounts["epf"]
+    esic_prorated = amounts["esic"]
+    reimbursement_prorated = amounts["reimbursement"]
     ptax_state = resolve_ptax_state_for_employee(
         explicit_state=getattr(ctc, "ptax_state", None) if ctc else None,
         saved_state=getattr(ctc, "ptax_state", None) if ctc else None,
@@ -810,6 +809,8 @@ def calculate_monthly_payroll_from_ctc_and_attendance(*, admin_id: int, year: in
         ),
     )
 
+    if not gross_salary_for_month:
+        lwf_monthly = 0.0
     deductions_total = epf_prorated + esic_prorated + ptax_amount + lwf_monthly
     net_salary = max(0.0, gross_salary_for_month - deductions_total)
 

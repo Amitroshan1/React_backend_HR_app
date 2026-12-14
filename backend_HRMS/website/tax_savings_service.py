@@ -43,12 +43,14 @@ def build_tax_savings_comparison(
     employer_nps_annual: float = 0,
     monthly_da: float = 0,
     date_of_birth=None,
+    payroll_basis=None,
 ) -> dict:
     """
     Compare projected tax with declaration inputs vs CTC/profile baseline (no deductions).
   """
     regime = normalize_regime(tax_regime)
     base_kwargs = dict(
+        payroll_basis=payroll_basis,
         monthly_gross=monthly_gross,
         monthly_basic=monthly_basic,
         monthly_hra=monthly_hra,
@@ -91,6 +93,7 @@ def build_tax_savings_comparison(
         previous_employer_taxable=decl.get("previous_employer_taxable") or 0,
         previous_employer_tds=decl.get("previous_employer_tds") or 0,
         rent_paid_annual=decl.get("rent_paid_annual") or 0,
+        rent_periods=decl.get("rent_periods"),
         is_metro=bool(decl.get("is_metro")),
         section_80c_extra=decl.get("section_80c_extra") or 0,
         section_80d=decl.get("section_80d") or 0,

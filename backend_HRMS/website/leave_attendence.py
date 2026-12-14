@@ -1603,15 +1603,23 @@ def get_expense_claims():
             "message": "Employee not found"
         }), 404
 
-    claims = ExpenseClaimHeader.query.filter_by(
+    from sqlalchemy.orm import selectinload
+    from .finance_controls import FinanceEvent
+    from .tenant_context import get_current_tenant_id
+    claims = ExpenseClaimHeader.query.options(selectinload(ExpenseClaimHeader.expenses)).filter_by(
         admin_id=admin.id
     ).order_by(ExpenseClaimHeader.id.desc()).all()
 
+    verified = {event[0] for event in db.session.query(FinanceEvent.record_id).filter_by(
+        tenant_id=get_current_tenant_id(), kind="claim", action="verified").filter(
+        FinanceEvent.record_id.in_([claim.id for claim in claims]))}
     return jsonify({
         "success": True,
         "claims": [
             {
                 "id": claim.id,
+                "payout_status": claim.payout_status,
+                "accounts_verified": claim.id in verified,
                 "employee_name": claim.employee_name,
                 "emp_id": claim.emp_id,
                 "project_name": claim.project_name,
@@ -1628,9 +1636,7 @@ def get_expense_claims():
                         "file": item.Attach_file,
                         "status": item.status
                     }
-                    for item in ExpenseLineItem.query.filter_by(
-                        claim_id=claim.id
-                    ).all()
+                    for item in sorted(claim.expenses, key=lambda entry: entry.sr_no)
                 ]
             }
             for claim in claims

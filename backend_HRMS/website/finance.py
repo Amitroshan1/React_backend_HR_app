@@ -12,6 +12,7 @@ from flask_jwt_extended import get_jwt, jwt_required
 from sqlalchemy import func, or_
 
 from . import db
+from .finance_controls import FinanceEvent, record, events, fingerprint, check_review, batch_version, validate_members
 from .datetime_utils import utc_now
 from .models.Admin_models import Admin
 from .models.attendance import LeaveApplication
@@ -80,6 +81,8 @@ def apply_claim_payout(header, action: str, actor_id: int) -> None:
     if current == "paid":
         raise ValueError("This claim is already marked paid.")
     items = list(header.expenses or [])
+    if getattr(header, "admin_id", None) == actor_id:
+        raise ValueError("You cannot pay or hold your own claim.")
     if not claim_is_fully_approved(items):
         raise ValueError("Only claims a manager has fully approved can be paid or held.")
     header.payout_status = action
@@ -129,7 +132,7 @@ def _ctc_pending_count() -> int:
         from .ctc_approval_service import pending_count
         return pending_count()
     except Exception:
-        return 0
+        return None
 
 
 def _payroll_batch_pending_count() -> int:
@@ -137,7 +140,7 @@ def _payroll_batch_pending_count() -> int:
         from .payroll_batch_service import pending_finance_count
         return pending_finance_count()
     except Exception:
-        return 0
+        return None
 
 
 @finance_bp.route("/summary", methods=["GET"])
@@ -169,21 +172,12 @@ def finance_summary():
     gross = sum(float(d.get("gross") or 0) for d in dept_rows)
     net = sum(float(d.get("net") or 0) for d in dept_rows)
 
-    approved_claims = (
-        ExpenseClaimHeader.query.filter(ExpenseClaimHeader.admin_id.in_(tenant_admin_ids())).all()
-    )
-    to_pay = 0
-    on_hold = 0
-    for claim in approved_claims:
-        if not claim_is_fully_approved(claim.expenses or []):
-            continue
-        status = (claim.payout_status or "").strip().lower()
-        if status == "paid":
-            continue
-        if status == "hold":
-            on_hold += 1
-        else:
-            to_pay += 1
+    claims = ExpenseClaimHeader.query.filter(ExpenseClaimHeader.admin_id.in_(tenant_admin_ids()))
+    approved = claims.filter(ExpenseClaimHeader.expenses.any(),
+                             ~ExpenseClaimHeader.expenses.any(func.coalesce(ExpenseLineItem.status, "Pending") != "Approved"))
+    to_pay = approved.filter(func.coalesce(ExpenseClaimHeader.payout_status, "") != "paid",
+                             func.coalesce(ExpenseClaimHeader.payout_status, "") != "hold").count()
+    on_hold = approved.filter(ExpenseClaimHeader.payout_status == "hold").count()
 
     tax_pending = 0
     try:
@@ -197,17 +191,14 @@ def finance_summary():
             ),
         ).count()
     except Exception:
-        tax_pending = 0
+        tax_pending = None
 
-    claims_pending_review = 0
-    for claim in approved_claims:
-        lines = claim.expenses or []
-        if any(str(getattr(item, "status", "") or "").strip().lower() == "pending" for item in lines):
-            claims_pending_review += 1
+    claims_pending_review = claims.filter(ExpenseClaimHeader.expenses.any(
+        func.coalesce(ExpenseLineItem.status, "Pending") == "Pending")).count()
 
     fnf_open = FnfSettlement.query.filter(
         FnfSettlement.admin_id.in_(tenant_admin_ids()),
-        FnfSettlement.status.notin_(tuple(FNF_CLOSED)),
+        FnfSettlement.status.notin_(tuple(FNF_CLOSED | {"superseded"})),
     ).count()
 
     purchase_pending = 0
@@ -225,7 +216,7 @@ def finance_summary():
             InventoryPurchaseRequest.status == "pending_manager",
         ).count()
     except Exception:
-        purchase_pending = 0
+        purchase_pending = None
         purchase_waiting_manager = 0
 
     return jsonify({
@@ -242,7 +233,7 @@ def finance_summary():
             "claims_to_pay": to_pay,
             "claims_on_hold": on_hold,
             "claims_pending_review": claims_pending_review,
-            "claims_open": claims_pending_review + to_pay,
+            "claims_open": claims_pending_review + to_pay + on_hold,
             "ytd_expenses": _ytd_claim_amount(now.year),
             "tax_pending": tax_pending,
             "fnf_open": fnf_open,
@@ -335,11 +326,25 @@ def finance_claim_payout(claim_id):
     if err:
         return err
     data = request.get_json(silent=True) or {}
-    row = db.session.get(ExpenseClaimHeader, claim_id)
+    row = ExpenseClaimHeader.query.filter_by(id=claim_id).with_for_update().first()
     if not row or not admin_id_in_tenant(row.admin_id):
         return jsonify({"success": False, "message": "Claim not found"}), 404
     try:
+        if data.get("action") not in ("paid", "hold"):
+            raise ValueError("Choose paid or hold.")
+        if row.payout_status == data["action"]:
+            raise ValueError("This claim is already in that payment state.")
         apply_claim_payout(row, data.get("action"), viewer.id)
+        if events("claim", row.id).filter(FinanceEvent.action.in_(("verified", "approve")), FinanceEvent.actor_id == viewer.id).first():
+            raise ValueError("An independent Finance reviewer must record this payout.")
+        if not events("claim", row.id).filter_by(action="verified").first():
+            raise ValueError("Accounts must verify the approved claim before payment.")
+        if row.payout_status == "paid":
+            if len({line.currency for line in row.expenses}) != 1 or sum(line.amount for line in row.expenses) <= 0:
+                raise ValueError("Resolve currency or amount discrepancies before payment.")
+        record("claim", row.id, row.payout_status, viewer.id, data,
+               payment=row.payout_status == "paid", reason_required=row.payout_status == "hold",
+               earliest=max(line.date for line in row.expenses))
         db.session.commit()
     except ValueError as exc:
         db.session.rollback()
@@ -353,21 +358,8 @@ def finance_fnf_list():
     viewer, err = _viewer()
     if err:
         return err
-    rows = (
-        FnfSettlement.query.join(Admin, FnfSettlement.admin_id == Admin.id)
-        .filter(admin_tenant_clause())
-        .order_by(FnfSettlement.id.desc())
-        .all()
-    )
-    settlements = []
-    for row in rows:
-        emp = row.admin
-        payload = row.to_dict()
-        payload["employee_name"] = (emp.first_name if emp else "") or ""
-        payload["emp_id"] = (emp.emp_id if emp else "") or ""
-        payload["open"] = (row.status or "").strip().lower() not in FNF_CLOSED
-        settlements.append(payload)
-    return jsonify({"success": True, "settlements": settlements}), 200
+    from .payroll_lifecycle_service import settlement_page
+    return jsonify(settlement_page(request.args.get("page", 1, type=int))), 200
 
 
 @finance_bp.route("/fnf/<int:settlement_id>/paid", methods=["POST"])
@@ -376,14 +368,34 @@ def finance_fnf_paid(settlement_id):
     viewer, err = _viewer()
     if err:
         return err
-    row = db.session.get(FnfSettlement, settlement_id)
+    target = db.session.query(FnfSettlement.admin_id).filter_by(id=settlement_id).first()
+    if not target or not admin_id_in_tenant(target.admin_id):
+        return jsonify(success=False, message="Settlement not found"), 404
+    tenant_admin_query().filter(Admin.id == target.admin_id).with_for_update().one()
+    row = FnfSettlement.query.filter_by(id=settlement_id).with_for_update().first()
     if not row or not admin_id_in_tenant(row.admin_id):
         return jsonify({"success": False, "message": "Settlement not found"}), 404
     prev = (row.status or "").strip().lower()
     if prev in FNF_CLOSED:
         return jsonify({"success": False, "message": "This settlement is already closed."}), 409
     try:
+        data = request.get_json(silent=True) or {}
+        if viewer.id in (row.admin_id, row.created_by_admin_id) or events("settlement", row.id).filter_by(action="finalized", actor_id=viewer.id).first():
+            raise ValueError("An independent Finance reviewer must confirm payment.")
+        if FnfSettlement.query.filter_by(admin_id=row.admin_id, last_working_day=row.last_working_day).filter(
+                FnfSettlement.id != row.id, FnfSettlement.status.in_(tuple(FNF_CLOSED))).with_for_update().first():
+            raise ValueError("A payment for this exit has already been recorded.")
+        if float(row.net_payable or 0) < 0:
+            raise ValueError("Resolve the outstanding recovery before payment.")
         row = update_fnf_settlement_status(settlement_id, "paid")
+        if row.net_payable == 0:
+            from .datetime_utils import IST, ensure_utc
+            if row.last_working_day > ensure_utc(utc_now()).astimezone(IST).date():
+                raise ValueError("Wait until the last working day to close this settlement.")
+            record("settlement", row.id, "closed_zero", viewer.id, data, reason_required=True)
+            db.session.commit()
+            return jsonify(success=True)
+        record("settlement", row.id, "paid", viewer.id, data, payment=True, earliest=row.last_working_day)
         db.session.commit()
     except ValueError as exc:
         db.session.rollback()
@@ -391,10 +403,13 @@ def finance_fnf_paid(settlement_id):
     try:
         from .exit_interview_service import send_fnf_paid_documents_to_employee
 
-        send_fnf_paid_documents_to_employee(settlement_id, created_by_admin_id=viewer.id)
+        delivered = send_fnf_paid_documents_to_employee(settlement_id, created_by_admin_id=viewer.id)
         db.session.commit()
+        if not delivered:
+            return jsonify(success=True, warning="Payment recorded. Check employee document delivery."), 200
     except Exception:
         db.session.rollback()
+        return jsonify(success=True, warning="Payment recorded. Employee documents could not be sent. Review delivery."), 200
     fresh = db.session.get(FnfSettlement, settlement_id)
     return jsonify({"success": True, "settlement": fresh.to_dict() if fresh else row.to_dict()}), 200
 
@@ -477,7 +492,7 @@ def finance_ctc_approvals():
     rows = list_queue(status)
     return jsonify({
         "success": True,
-        "items": [row.to_dict() for row in rows],
+        "items": [dict(row.to_dict(), review_version=fingerprint(row.to_dict())) for row in rows],
     }), 200
 
 
@@ -507,13 +522,18 @@ def finance_ctc_decide(req_id):
         return jsonify({"success": False, "message": "Request not found"}), 404
     data = request.get_json(silent=True) or {}
     try:
+        if data.get("action") not in ("approve", "reject"):
+            raise ValueError("Choose approve or reject.")
+        version = fingerprint(req.to_dict())
         req, apply_now = decide(
             req,
             actor=viewer,
-            action=data.get("action") or "approve",
+            action=data["action"],
             reason=data.get("reason"),
             step="finance",
         )
+        check_review(data, version)
+        record("ctc", req.id, data["action"], viewer.id, data)
         if apply_now:
             _apply_approved_change_request(req, viewer.id)
         db.session.commit()
@@ -552,15 +572,20 @@ def finance_payroll_batch_detail(batch_id):
     if not batch or int(batch.tenant_id) != int(get_current_tenant_id()):
         return jsonify({"success": False, "message": "Batch not found"}), 404
     members = []
-    for member in batch.members or []:
+    try:
+        included = validate_members(batch, check_roster=False)
+    except ValueError as exc:
+        return jsonify(success=False, message=str(exc)), 409
+    for member in included:
         if not member.included:
             continue
         payroll = member.payroll or db.session.get(MonthlyPayroll, member.payroll_id)
         admin = db.session.get(Admin, member.admin_id)
         if not payroll:
             continue
+        from .finance_controls import deduction_exceptions
         members.append({
-            **payroll.to_dict(),
+            **payroll.to_dict(), "exceptions": deduction_exceptions(payroll),
             "name": getattr(admin, "first_name", None) if admin else None,
             "empId": getattr(admin, "emp_id", None) if admin else None,
         })
@@ -568,6 +593,7 @@ def finance_payroll_batch_detail(batch_id):
         "success": True,
         "batch": batch_public_payload(batch),
         "members": members,
+        "review_version": batch_version(batch),
     }), 200
 
 
@@ -586,9 +612,20 @@ def finance_payroll_batch_decide(batch_id):
         return jsonify({"success": False, "message": "Batch not found"}), 404
     data = request.get_json(silent=True) or {}
     try:
+        db.session.refresh(batch, with_for_update=True)
+        if data.get("action") not in ("approve", "reject"):
+            raise ValueError("Choose approve or reject.")
+        validate_members(batch, check_roster=data["action"] == "approve")
+        check_review(data, batch_version(batch))
+        from .finance_controls import deduction_exceptions
+        has_override = any(deduction_exceptions(m.payroll) for m in batch.members if m.included)
+        if has_override and data["action"] == "approve" and data.get("acknowledge_overrides") is not True:
+            raise ValueError("Explicitly acknowledge the deduction overrides and document the review.")
+        record("payroll", batch.id, data["action"], viewer.id, data,
+               reason_required=has_override or data["action"] == "reject")
         status = decide_batch(
             batch,
-            action=data.get("action") or "approve",
+            action=data["action"],
             actor_admin_id=viewer.id,
             comment=data.get("reason") or data.get("comment"),
         )
@@ -609,3 +646,78 @@ def finance_payroll_batch_decide(batch_id):
     except Exception:
         pass
     return jsonify({"success": True, "batch": batch_public_payload(batch)}), 200
+
+
+
+@finance_bp.route("/history", methods=["GET"])
+@jwt_required()
+def finance_history():
+    from .tenant_context import get_current_tenant_id
+
+    viewer, err = _viewer()
+    if err:
+        return err
+    page = max(1, request.args.get("page", 1, type=int))
+    q = FinanceEvent.query.filter_by(tenant_id=get_current_tenant_id())
+    if request.args.get("kind"):
+        q = q.filter_by(kind=request.args["kind"])
+    if request.args.get("reference"):
+        q = q.filter_by(reference=request.args["reference"].strip().upper())
+    rows = q.order_by(FinanceEvent.id.desc()).offset((page - 1) * 25).limit(26).all()
+    return jsonify(success=True, items=[row.public() for row in rows[:25]], has_more=len(rows) > 25)
+
+
+
+@finance_bp.route("/payroll/reconciliation", methods=["GET"])
+@jwt_required()
+def finance_payroll_reconciliation():
+    """Current approved tax basis compared with the selected payroll run."""
+    from .payroll_tds_service import compute_monthly_tds_for_payroll
+    from .payroll_tax_basis import withholding
+    from .payroll_batch_service import employee_paid_payroll_query
+
+    viewer, err = _viewer()
+    if err:
+        return err
+    try:
+        period = datetime.strptime(request.args.get("month", ""), "%Y-%m")
+    except ValueError:
+        return jsonify(success=False, message="Choose a valid payroll month."), 400
+    page = max(1, request.args.get("page", 1, type=int))
+    rows = (db.session.query(MonthlyPayroll, Admin)
+            .join(Admin, MonthlyPayroll.admin_id == Admin.id)
+            .filter(admin_tenant_clause(), MonthlyPayroll.year == str(period.year),
+                    MonthlyPayroll.month_num == period.month)
+            .order_by(MonthlyPayroll.id).offset((page - 1) * 15).limit(16).all())
+    items = []
+    for row, employee in rows[:15]:
+        item = dict(id=row.id, employee=employee.first_name, emp_id=employee.emp_id,
+                    credited=employee_paid_payroll_query(row.admin_id).filter(MonthlyPayroll.id == row.id).first() is not None, payroll_tds=withholding(row),
+                    computed=row.tds_computed)
+        try:
+            result = compute_monthly_tds_for_payroll(row.admin_id, period.year, period.month, current=row)
+        except ValueError as exc:
+            item["warning"] = str(exc)
+        else:
+            source = result["declaration_source"]
+            item["basis"] = source.get("tds_basis") or source.get("label")
+            if result.get("skipped"):
+                item["warning"] = source.get("label")
+            else:
+                item["ytd_tds"] = result.get("ytd_tds")
+                if result.get("missing_months"):
+                    item["warning"] = "Incomplete payroll history: " + ", ".join(result["missing_months"])
+                else:
+                    for key in ("taxable_income", "deductions", "annual_tax", "remaining_tax", "excess_withheld"):
+                        item[key] = result.get(key)
+                item["previous_tds"] = result["inputs_used"]["previous_employer_tds"]
+                item["proof"] = source.get("final_proof_status")
+        items.append(item)
+    return jsonify(success=True, items=items, has_more=len(rows) > 15)
+
+
+@finance_bp.route("/payroll/openings", methods=["GET", "POST"])
+@jwt_required()
+def payroll_openings():
+    from .opening_service import opening_queue
+    return opening_queue(finance=True)

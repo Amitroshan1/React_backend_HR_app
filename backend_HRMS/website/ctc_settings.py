@@ -29,7 +29,7 @@ _DEFAULTS = {
     "require_finance_approve_ctc": True,
     "require_hr_prepare": False,
     "require_admin_if_increment_pct_over": 0.0,
-    "allow_self_approve_if_dual_role": True,
+    "allow_self_approve_if_dual_role": False,
     "active_statutory_pack_id": "",
 }
 

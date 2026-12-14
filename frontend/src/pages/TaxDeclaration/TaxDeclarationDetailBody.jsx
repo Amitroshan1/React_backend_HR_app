@@ -12,7 +12,7 @@ import {
     statusBadgeClass,
 } from "./taxDeclarationReviewUtils";
 
-export function TaxDeclarationDetailBody({ decl, schema, employee, history, footer, fileApiBase }) {
+export function TaxDeclarationDetailBody({ decl, schema, employee, history, footer, fileApiBase, reviewedAmounts, onAdjust }) {
     const [downloadingId, setDownloadingId] = useState(null);
     const apiBase = fileApiBase || "/api/accounts";
 
@@ -129,6 +129,19 @@ export function TaxDeclarationDetailBody({ decl, schema, employee, history, foot
                                                         data-label="Amount / Value"
                                                     >
                                                         {amountCell}
+                                                        {it.meta_json?.reviewed_amount != null && <div>
+                                                            Reviewed {formatAmount(it.meta_json.reviewed_amount)}
+                                                            {it.meta_json.reason && <small> · {it.meta_json.reason}</small>}
+                                                        </div>}
+                                                        {onAdjust && it.final_amount > 0 &&
+                                                            !["OTHER_INCOME", "PREV_EMPLOYER", "NEW_REGIME_DED"].includes(it.section_code) &&
+                                                            !["EPF", "DEDUCTION_PCT"].includes(it.item_code) &&
+                                                            <label className="tax-decl-field">Eligible amount
+                                                                <input className="tax-decl-control" type="number" min="0" step="0.01"
+                                                                    max={it.final_amount}
+                                                                    value={reviewedAmounts[it.id] ?? it.meta_json?.reviewed_amount ?? it.final_amount}
+                                                                    onChange={event => onAdjust(it.id, event.target.value)} />
+                                                            </label>}
                                                     </td>
                                                     <td
                                                         className="tax-decl-review-table__doc-name"

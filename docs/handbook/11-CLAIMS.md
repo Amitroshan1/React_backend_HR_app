@@ -19,10 +19,11 @@ Travel / expense reimbursement:
 
 1. Employee submits a **claim header + line items** (optional receipts)  
 2. Manager can **bulk-approve/reject all Pending lines**  
-3. Accounts can **approve/reject individual Pending lines**, export Excel, open receipts  
-4. Org Admin can **list** claims org-wide (read-only)
+3. Accounts expands a fully approved claim, examines receipts and verifies it.
+4. A separate Finance reviewer can hold it with a reason or record payment with a reference and date.
+5. Org Admin can list claims.
 
-There is **no separate “Paid” status** in code. Manager and Accounts both write the same line `status` (`Pending` → `Approved` / `Rejected`). Whichever side acts first on a Pending line wins; the other gets **409**.
+Line decisions, Accounts verification and payout are separate. The header stores payout status. Finance events retain each new decision.
 
 ---
 
@@ -31,7 +32,7 @@ There is **no separate “Paid” status** in code. Manager and Accounts both wr
 | Stage | Who | Gate |
 |-------|-----|------|
 | Submit / own history | Any logged-in employee | JWT; SPA feature `dashboard_claims` (Basic plans off) |
-| Manager review | L1–L3 on employee’s `ManagerContact` (+ optional self-approval roles) | `/api/manager` + `_is_manager_for_target` |
+| Manager review | L1–L3 on employee’s `ManagerContact` (excluding the claimant) | `/api/manager` + `_is_manager_for_target` |
 | Accounts action | Accounts panel users | `account_panel` via Accounts plan guard |
 | Org-wide read | Admin emp_types | `/api/admin/claims` |
 | HR | Email CC only | No routes |
@@ -87,27 +88,16 @@ Functions: `manager._claim_status`, `Accounts._claim_status_from_line_items`, `A
 - No decision email (silent)  
 - Self-approval may write audit via `_append_self_approval_audit_if_needed`
 
-### 4.3 Accounts per-line action
+### 4.3 Accounts verification and Finance payout
 
-`POST /api/accounts/expense-claims/line-items/<id>/action`:
+The assigned manager owns pending line decisions. Accounts opens Expense Claims and expands the claim to verify all approved lines. Clear date filters when they omit lines. The claimant cannot act at any step. A recorded manager cannot verify or pay that claim. The verifier cannot pay it. Previously approved claims without manager events require a manual history check before verification.
 
-| Rule | Detail |
-|------|--------|
-| Action | `approve` \| `reject` |
-| Reject | **`rejection_reason` required** |
-| Only Pending | Else **409** |
-| Email | `send_claim_line_item_decision_email` to employee |
+Finance records an external payment once, with a unique company transaction reference. A hold needs a reason. Paid claims are closed.
 
-Still sets `"Approved"` / `"Rejected"` — not a payout ledger status.
+### 4.4 Receipts
 
-### 4.4 Race / ordering
-
-Manager bulk and Accounts per-line **compete for Pending**. Typical product intent is manager then Accounts, but the API does not enforce a two-stage machine. If manager already Approved a line, Accounts cannot act.
-
-### 4.5 Receipts & Excel
-
-| Path | Behavior |
-|------|----------|
+| Viewer | Access |
+|---|---|
 | Manager file | `GET …/claim-requests/<id>/files/<line_item_id>` (watermark PDF path when applicable) |
 | Accounts file | `GET /api/accounts/file/<path>` for `expenses/…` |
 | Excel | `GET …/expense-claims/<id>/excel` → `generate_expense_claim_excel` using template `website/templates/Expenses_Claim_Form_FT.xlsx` |
@@ -143,7 +133,8 @@ Admin employee payload may show claim status from the **first line only** — do
 |--------|------|-------|
 | GET | `/expense-claims` | Filters: status, circle, emp_type, q, month/year, from/to |
 | GET | `/expense-claims/<claim_id>/excel` | Excel download |
-| POST | `/expense-claims/line-items/<line_item_id>/action` | Per-line approve/reject |
+| POST | `/expense-claims/line-items/<line_item_id>/action` | Assigned manager only |
+| POST | `/expense-claims/<claim_id>/verify` | Independent Accounts verification |
 | GET | `/file/<path>` | Protected receipt download |
 | GET | `/payroll-summary` | Includes YTD expense amount metric |
 
@@ -185,7 +176,8 @@ ClaimRequests / ManagerClaimDetails
 ```text
 Account.jsx → expenseClaims
   → GET /api/accounts/expense-claims
-  → POST …/line-items/<id>/action (+ reason on reject)
+  → POST …/<id>/verify
+  → Finance POST /api/finance/expense-claims/<id>/payout
   → optional Excel / file download
 ```
 
@@ -216,7 +208,7 @@ Account.jsx → expenseClaims
 |--------|------|
 | Plan `dashboard_claims` | Show employee Claims nav (off on Basic) |
 | Plan `account_panel` | Accounts expense endpoints |
-| `MANAGER_SELF_APPROVAL_ROLES` | Optional self-approve claims |
+| `MANAGER_SELF_APPROVAL_ROLES` | Does not permit approving an own claim |
 | Email env | `ZEPTO_CC_ACCOUNT`, `ZEPTO_CC_HR`, sender |
 | Excel template | `website/templates/Expenses_Claim_Form_FT.xlsx` |
 | Upload root | `static/uploads/tenants/{id}/expenses` (legacy `static/uploads/expenses`) |
@@ -225,14 +217,14 @@ Account.jsx → expenseClaims
 
 ## 10. How to change safely
 
-1. **Do not invent a “Paid” status** without a schema + dual-stage workflow (manager vs Accounts) and UI updates — today both sides share one field.  
+1. Keep manager decisions, verification and payout independent.
 2. Keep all three derived-status helpers in sync.  
 3. Manager list scans headers then filters by team — watch performance at scale (see module **05**).  
 4. Adding employee cancel must define what happens to Pending lines already under manager/Accounts action.  
 5. Align rejection_reason: Accounts requires it; manager currently does not.  
 6. Excel export depends on the FT template file being present in deploy.  
 7. Attachment helpers live in `expense_utils.py` — use them for path normalization.  
-8. Updating handbook **05** wording: “manager ≠ paid” is product intent; implementation is still shared Approved/Rejected.
+8. Receipt access must match company, claimant and review permissions.
 
 ---
 

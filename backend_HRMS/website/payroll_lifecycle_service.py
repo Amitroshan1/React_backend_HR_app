@@ -48,7 +48,9 @@ def apply_loan_recovery_after_payroll(admin_id: int, amount: float) -> None:
     remaining = round(max(0.0, float(amount or 0)), 2)
     if remaining <= 0:
         return
-    for loan in active_loans_for_admin(admin_id):
+    loans = (EmployeeSalaryLoan.query.filter_by(admin_id=admin_id, status="active")
+             .order_by(EmployeeSalaryLoan.id.asc()).with_for_update().all())
+    for loan in loans:
         if remaining <= 0:
             break
         bal = float(loan.balance_remaining or 0)
@@ -82,6 +84,40 @@ def preview_leave_encashment(admin_id: int, *, include_cl: bool = False) -> dict
     return {"admin_id": admin_id, **enc}
 
 
+def assert_no_settled_salary(row):
+    from .models.Admin_models import Admin
+    db.session.query(Admin.id).filter_by(id=row.admin_id).with_for_update().first()
+    first = date(int(row.year), row.month_num, 1)
+    last = first.replace(day=calendar.monthrange(first.year, first.month)[1])
+    for settlement in FnfSettlement.query.filter_by(admin_id=row.admin_id).filter(
+            FnfSettlement.last_working_day.between(first, last), FnfSettlement.status.notin_(("draft", "superseded"))).with_for_update():
+        if not (settlement.snapshot or {}).get("earnings"):
+            raise ValueError("Reconcile missing settlement earnings before payroll.")
+        if settlement.snapshot["earnings"].get("pending_salary", 0):
+            raise ValueError("Exit salary is included in a finalized settlement. Reconcile before payroll.")
+
+
+def exit_salary_state(admin_id, day):
+    from .models.payroll_opening import PayrollOpening
+    from .payroll_batch_service import batch_for_payroll_row, is_frozen_batch
+    opening = PayrollOpening.query.filter_by(admin_id=admin_id, period=day.replace(day=1)).first()
+    if opening and opening.status != "rejected":
+        return "paid" if opening.status == "approved" else "pending"
+    row = MonthlyPayroll.query.filter_by(admin_id=admin_id, year=str(day.year), month_num=day.month).first()
+    if not row:
+        return "unpaid"
+    batch = batch_for_payroll_row(row)
+    if row.status in ("paid", "locked"):
+        return "paid"
+    if batch and not any(m.payroll_id == row.id and m.included for m in batch.members):
+        return "unpaid"
+    if batch and batch.salary_credited_confirmed:
+        return "paid"
+    if is_frozen_batch(batch) or row.status == "reviewed":
+        return "pending"
+    return "unpaid"
+
+
 def preview_fnf_settlement(
     admin_id: int,
     *,
@@ -94,19 +130,22 @@ def preview_fnf_settlement(
     other_earnings: float = 0,
 ) -> dict:
     admin = Admin.query.get(admin_id)
-    ctc = CTCBreakup.query.filter_by(admin_id=admin_id).first()
+    from .ctc_revision_service import salary_calendar
+    ctc = salary_calendar(admin_id, last_working_day.year, last_working_day.month)[last_working_day.isoformat()]
     accounts = EmployeeAccounts.query.filter_by(admin_id=admin_id).first()
     lb = LeaveBalance.query.filter_by(admin_id=admin_id).first()
 
-    gross = float(ctc.gross_salary or 0) if ctc else 0.0
-    basic = float(ctc.basic_salary or 0) if ctc else 0.0
-    da = float(ctc.dearness_allowance or 0) if ctc else 0.0
+    gross = float(ctc.get("gross_salary") or 0) if ctc else 0.0
+    basic = float(ctc.get("basic_salary") or 0) if ctc else 0.0
+    da = float(ctc.get("dearness_allowance") or 0) if ctc else 0.0
     y, m = last_working_day.year, last_working_day.month
     cal_days = calendar.monthrange(y, m)[1]
     one_day = gross / float(cal_days) if cal_days > 0 else 0.0
 
-    if pending_salary_days is None:
-        pending_salary_days = float(last_working_day.day)
+    salary_state = exit_salary_state(admin_id, last_working_day)
+    if salary_state != "unpaid":
+        pending_salary_days = 0
+
 
     doj = None
     if accounts and accounts.date_of_joining:
@@ -114,6 +153,14 @@ def preview_fnf_settlement(
     elif admin and admin.doj:
         doj = admin.doj
 
+    if doj and last_working_day < doj:
+        raise ValueError("The last working day cannot precede joining.")
+    first_day = max(last_working_day.replace(day=1), doj) if doj else last_working_day.replace(day=1)
+    maximum = (last_working_day - first_day).days + 1
+    if pending_salary_days is None:
+        pending_salary_days = float(maximum)
+    if pending_salary_days > maximum:
+        raise ValueError("Pending salary exceeds days employed in this month.")
     yrs = years_of_service(doj, last_working_day)
     loan_rec = round(
         sum(float(l.balance_remaining or 0) for l in active_loans_for_admin(admin_id)),
@@ -138,6 +185,7 @@ def preview_fnf_settlement(
         other_earnings=other_earnings,
     )
 
+    settlement["salary_state"] = salary_state
     resignation = (
         Resignation.query.filter_by(admin_id=admin_id)
         .order_by(Resignation.id.desc())
@@ -180,6 +228,21 @@ def save_fnf_settlement(
     return row
 
 
+def settlement_page(page, *, drafts_only=False):
+    from .tenant_context import admin_tenant_clause
+
+    query = (db.session.query(FnfSettlement, Admin)
+             .join(Admin, FnfSettlement.admin_id == Admin.id).filter(admin_tenant_clause()))
+    query = query.filter(FnfSettlement.status != "superseded")
+    if drafts_only:
+        query = query.filter(FnfSettlement.status == "draft")
+    rows = query.order_by(FnfSettlement.id.desc()).offset((max(1, page)-1)*25).limit(26).all()
+    return dict(success=True, has_more=len(rows) > 25, settlements=[
+        dict(row.to_dict(), employee_name=admin.first_name, emp_id=admin.emp_id,
+             open=row.status in ("draft", "finalized")) for row, admin in rows[:25]
+    ])
+
+
 def list_fnf_settlements(admin_id: int) -> list[dict]:
     rows = (
         FnfSettlement.query.filter_by(admin_id=admin_id)
@@ -197,8 +260,30 @@ def update_fnf_settlement_status(settlement_id: int, status: str) -> FnfSettleme
     if not row:
         raise ValueError("Settlement not found")
     st = (status or "").strip().lower()
+    if ((row.status or "").lower(), st) not in {("draft", "finalized"), ("finalized", "paid")}:
+        raise ValueError("Only drafts can be finalized. Only finalized settlements can be paid.")
     if st not in FNF_STATUSES:
         raise ValueError(f"Invalid status. Allowed: {', '.join(sorted(FNF_STATUSES))}")
+    totals = row.snapshot or {}
+    state = exit_salary_state(row.admin_id, row.last_working_day)
+    if state == "pending":
+        raise ValueError("Resolve pending exit-month payroll before settling.")
+    if state == "paid" and (totals.get("earnings") or {}).get("pending_salary"):
+        raise ValueError("Salary already credited. Create a new settlement preview.")
+    if totals.get("salary_state", state) != state:
+        raise ValueError("Payroll changed. Create a fresh settlement preview.")
+    if totals.get("salary_state"):
+        loan = sum(float(item.balance_remaining or 0) for item in active_loans_for_admin(row.admin_id))
+        if abs(loan - float(totals["deductions"]["loan_recovery"])) > 0.005:
+            raise ValueError("Loan balance changed. Recalculate the settlement.")
+    if st == "paid":
+        if any((totals.get(key) or {}).get("total") is None for key in ("earnings", "deductions")):
+            raise ValueError("Reconcile missing settlement totals before closure.")
+        earnings = float((totals.get("earnings") or {}).get("total") or 0)
+        deductions = float((totals.get("deductions") or {}).get("total") or 0)
+        if earnings < deductions or abs((earnings - deductions) - float(row.net_payable or 0)) > 0.005:
+            raise ValueError("Reconcile the settlement totals and outstanding recoveries before payment.")
+        apply_loan_recovery_after_payroll(row.admin_id, deductions and totals.get("deductions", {}).get("loan_recovery"))
     row.status = st
     return row
 

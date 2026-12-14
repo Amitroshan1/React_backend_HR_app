@@ -10,7 +10,7 @@ from .commands.tds_logic import fy_start_end
 _SETTINGS_PATH = Path(__file__).resolve().parent / "data" / "tds_settings.json"
 
 _DEFAULTS = {
-    "payroll_tds_approved_only": False,
+    "payroll_tds_approved_only": True,
     "block_employee_regime_change_after_submit": True,
     "regime_override_hr_only": True,
     "employer_name": "Saffo Solution Technology",
@@ -64,6 +64,10 @@ def employer_details(tenant_id=None) -> dict:
 
 
 def load_tds_settings(tenant_id=None) -> dict:
+    return {**_stored_tds_settings(tenant_id), "payroll_tds_approved_only": True}
+
+
+def _stored_tds_settings(tenant_id=None) -> dict:
     store = _company_store()
     if store is not None:
         tid = store.settings_tenant_id(tenant_id)
@@ -91,7 +95,7 @@ def _load_file() -> dict:
 def save_tds_settings(updates: dict, tenant_id=None, *, admin_id=None) -> dict:
     current = load_tds_settings(tenant_id)
     if "payroll_tds_approved_only" in updates:
-        current["payroll_tds_approved_only"] = bool(updates["payroll_tds_approved_only"])
+        current["payroll_tds_approved_only"] = True
     if "block_employee_regime_change_after_submit" in updates:
         current["block_employee_regime_change_after_submit"] = bool(
             updates["block_employee_regime_change_after_submit"]
@@ -131,8 +135,8 @@ def save_tds_settings(updates: dict, tenant_id=None, *, admin_id=None) -> dict:
             )
         except (TypeError, ValueError):
             pass
-    if "declaration_deadline_overrides" in updates:
-        raw = updates.get("declaration_deadline_overrides")
+    for key in ("declaration_deadline_overrides", "proof_deadline_overrides"):
+        raw = updates.get(key)
         if isinstance(raw, dict):
             cleaned: dict[str, str] = {}
             for fy_key, val in raw.items():
@@ -144,7 +148,7 @@ def save_tds_settings(updates: dict, tenant_id=None, *, admin_id=None) -> dict:
                     cleaned[str(fy_key).strip()] = date.fromisoformat(str(val).strip()).isoformat()
                 except ValueError:
                     continue
-            current["declaration_deadline_overrides"] = cleaned
+            current[key] = cleaned
     store = _company_store()
     if store is not None:
         store.save_settings(_NAMESPACE, store.settings_tenant_id(tenant_id), current, admin_id=admin_id)
@@ -156,7 +160,7 @@ def save_tds_settings(updates: dict, tenant_id=None, *, admin_id=None) -> dict:
 
 
 def payroll_tds_approved_only() -> bool:
-    return bool(load_tds_settings().get("payroll_tds_approved_only"))
+    return True
 
 
 def payroll_declaration_statuses() -> frozenset[str]:
@@ -252,6 +256,14 @@ def declaration_deadline_payload(financial_year: str, as_of: date | None = None)
         "default_deadline": default_deadline.isoformat(),
         "notice": notice,
     }
+
+
+def proof_deadline_payload(financial_year):
+    deadlines = load_tds_settings().get("proof_deadline_overrides") or {}
+    raw = deadlines.get(fy_compact_key(financial_year))
+    deadline = date.fromisoformat(raw) if raw else None
+    return {"deadline": raw, "is_open": deadline is None or date.today() <= deadline,
+            "is_extended": bool(raw), "deadline_display": _format_deadline_display(deadline) if raw else "No deadline"}
 
 
 def set_declaration_deadline_override(financial_year: str, deadline: date | None) -> dict:

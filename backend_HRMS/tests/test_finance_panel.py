@@ -54,3 +54,18 @@ def test_hold_then_paid():
     apply_claim_payout(claim, "paid", 4)
     assert claim.payout_status == "paid"
     assert claim.payout_by_admin_id == 4
+
+
+def test_dual_role_does_not_skip_hr_or_admin(monkeypatch):
+    from website import ctc_approval_service as approvals
+
+    policy = dict(require_finance_approve_ctc=True, require_hr_prepare=True,
+                  require_admin_if_increment_pct_over=20)
+    monkeypatch.setattr(approvals, "approval_settings", lambda: policy)
+    monkeypatch.setattr(approvals, "can_self_approve", lambda actor: True)
+    monkeypatch.setattr(approvals, "actor_is_hr", lambda actor: False)
+    monkeypatch.setattr(approvals, "actor_is_admin", lambda actor: False)
+    assert approvals._initial_status(None, increment=30, kind="employee_ctc") == "pending_hr"
+    policy["require_hr_prepare"] = False
+    assert approvals._initial_status(None, increment=30, kind="employee_ctc") == "pending_admin"
+    assert approvals._initial_status(None, increment=10, kind="employee_ctc") == "approved"

@@ -106,6 +106,7 @@ def reencrypt_tenant_payloads(tenant_id: int) -> dict:
     from .models.employee_accounts import EmployeeAccounts
     from .models.employee_salary_loan import EmployeeSalaryLoan
     from .models.fnf_settlement import FnfSettlement
+    from .models.payroll_opening import PayrollOpening
     from .models.monthly_payroll import MonthlyPayroll
     from .models.payroll_finance_fact import PayrollFinanceFact
     from .models.ctc_breakup_revision import CTCBreakupRevision
@@ -130,6 +131,7 @@ def reencrypt_tenant_payloads(tenant_id: int) -> dict:
         "payroll": 0,
         "loans": 0,
         "fnf": 0,
+        "payroll_openings": 0,
         "facts": 0,
         "ctc_revisions": 0,
         "ctc_change_requests": 0,
@@ -169,6 +171,10 @@ def reencrypt_tenant_payloads(tenant_id: int) -> dict:
             unpack_json_attr(row, "snapshot")
             pack_json_attr(row, "snapshot")
             counts["ctc_revisions"] += 1
+    for row in PayrollOpening.query.filter_by(tenant_id=int(tenant_id)).yield_per(50):
+        row.amounts()  # Abort rotation if the prior ciphertext is unreadable.
+        pack_json_attr(row, "snapshot")
+        counts["payroll_openings"] += 1
     for row in CTCChangeRequest.query.filter(CTCChangeRequest.tenant_id == int(tenant_id)).yield_per(50):
         unpack_json_attr(row, "payload")
         pack_json_attr(row, "payload")

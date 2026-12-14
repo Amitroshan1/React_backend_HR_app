@@ -19,7 +19,6 @@ const NUMBER_FIELDS = [
 ];
 
 const CHECK_FIELDS = [
-    { key: "payroll_tds_approved_only", label: "Payroll TDS uses approved declarations only" },
     { key: "block_employee_regime_change_after_submit", label: "Block employee regime change after submit" },
     { key: "regime_override_hr_only", label: "Only HR / Accounts can override the tax regime" },
     { key: "form16_variance_alert_enabled", label: "Alert when Form 16 TDS differs from payroll" },
@@ -87,6 +86,7 @@ export function TdsSettingsPanel({ apiBase = "/api/accounts", onSaved }) {
     return (
         <section className="tax-decl-review-deadline tax-decl-tds-settings">
             <h3>Company TDS &amp; employer settings</h3>
+            <p>Payroll uses Finance-approved claims. An amendment keeps the previous approval active until the replacement is approved.</p>
             <p>
                 Used on this company&apos;s offer, confirmation and relieving letters, F&amp;F and Form 16,
                 and for declaration rules. Other companies keep their own values.

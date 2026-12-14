@@ -300,6 +300,8 @@ export const EmployeeForm16 = () => {
                             )}
                         </div>
                     )}
+                    {!summaryLoading && summary?.tax_review?.warnings?.map(warning =>
+                        <p className="employee-form16-recon" role="status" key={warning}>{warning}</p>)}
                     {!summaryLoading && summary?.reconciliation?.has_uploaded_figures && (
                         <div className={`employee-form16-recon employee-form16-recon--${summary.reconciliation.match_status}`}>
                             <div className="employee-form16-recon-header">

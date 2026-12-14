@@ -312,21 +312,19 @@ def authorize_upload_access(admin: Admin, rel: str, claims: Optional[dict] = Non
         return True, "ok"
 
     if rel.startswith("tax_declarations/"):
+        from .models.employee_tax_declaration import TaxDeclarationDocument
+        from .tenant_context import admin_id_in_tenant
         from .sensitive_data_auth import require_sensitive_for_employee
 
-        parts = rel.split("/")
-        if len(parts) >= 2 and parts[1].isdigit():
-            from .models.employee_tax_declaration import EmployeeTaxDeclaration
-
-            decl = EmployeeTaxDeclaration.query.get(int(parts[1]))
-            if decl:
-                if not can_access_payroll_files and decl.admin_id != admin.id:
-                    return False, "Access denied"
-                blocked = require_sensitive_for_employee(admin, decl.admin_id)
-                if blocked:
-                    return False, "Sensitive verification required"
-                return True, "ok"
-        return (True, "ok") if can_access_payroll_files else (False, "Access denied")
+        doc = TaxDeclarationDocument.query.filter_by(file_path=full_rel).first()
+        decl = doc.declaration if doc else None
+        if not decl or not admin_id_in_tenant(decl.admin_id):
+            return False, "File not found"
+        if decl.admin_id != admin.id:
+            return (True, "ok") if can_access_payroll_files else (False, "Access denied")
+        if require_sensitive_for_employee(admin, decl.admin_id):
+            return False, "Sensitive verification required"
+        return True, "ok"
 
     if rel.startswith("signatures/"):
         parts = rel.split("/")
@@ -387,10 +385,25 @@ def authorize_upload_access(admin: Admin, rel: str, claims: Optional[dict] = Non
                 return True, "ok"
         return False, "Access denied"
 
-    if rel.startswith("expenses/"):
-        # Claimant path is hard to reverse from filename; allow privileged always,
-        # and any authenticated user who already knows the path (managers open via UI).
-        return True, "ok"
+    if rel.lower().startswith("expenses/"):
+        from .models.expense import ExpenseClaimHeader, ExpenseLineItem
+        from .tenant_context import tenant_admin_ids
+        names = [full_rel]
+        if full_rel == rel:
+            names.append(rel.split("/", 1)[1])
+        owners = ExpenseClaimHeader.query.join(ExpenseLineItem).filter(
+            ExpenseLineItem.Attach_file.in_(names), ExpenseClaimHeader.admin_id.in_(tenant_admin_ids())
+        ).all()
+        if not owners:
+            return False, "Receipt not found"
+        if ((can_access_accounts_panel(claims) and operation_allowed("account", protected=True))
+                or (can_access_finance_panel(claims) and operation_allowed("finance", protected=True))
+                or has_company_admin_access(admin)):
+            return True, "ok"
+        from .manager import _is_manager_for_target
+        if all(row.admin_id == admin.id or _is_manager_for_target(admin, row.admin) for row in owners):
+            return True, "ok"
+        return False, "Access denied"
 
     if rel.startswith("policies/"):
         return True, "ok"

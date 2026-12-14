@@ -1,4 +1,5 @@
-import { useCallback, useState } from "react";
+import { PaymentConfirmation } from "./PaymentConfirmation";
+import { useCallback, useState, useRef } from "react";
 import {
   Building2,
   CalendarDays,
@@ -57,7 +58,11 @@ function initials(name) {
 }
 
 export function FinanceClaims() {
-  const [filters, setFilters] = useState({ circle: "All", emp_type: "All", month_year: "", q: "" });
+  const [page, setPage] = useState(1);
+  const [more, setMore] = useState(false);
+  const sequence = useRef(0);
+  const setFilters = value => { setPage(1); updateFilters(value); };
+  const [filters, updateFilters] = useState({ circle: "All", emp_type: "All", month_year: "", q: "" });
   const [options, setOptions] = useState({ circles: [], emp_types: [] });
   const [claims, setClaims] = useState([]);
   const [openId, setOpenId] = useState(null);
@@ -65,13 +70,13 @@ export function FinanceClaims() {
   const [loading, setLoading] = useState(true);
   const [busyId, setBusyId] = useState(null);
   const [excelId, setExcelId] = useState(null);
-  const [rejecting, setRejecting] = useState(null);
-  const [reason, setReason] = useState("");
+
 
   const load = useCallback(async () => {
+    const current = ++sequence.current;
     try {
       setLoading(true);
-      const params = new URLSearchParams();
+      const params = new URLSearchParams({page});
       if (filters.circle && filters.circle !== "All") params.set("circle", filters.circle);
       if (filters.emp_type && filters.emp_type !== "All") params.set("emp_type", filters.emp_type);
       if (filters.month_year) params.set("month_year", filters.month_year);
@@ -81,57 +86,29 @@ export function FinanceClaims() {
       if (!response.ok || data.success === false) {
         throw new Error(data.message || "Could not load claims");
       }
+      if (sequence.current !== current) return;
+      setMore(Boolean(data.has_more));
       setClaims(data.claims || []);
       setOptions(data.filter_options || { circles: [], emp_types: [] });
       setError("");
     } catch (err) {
+      if (sequence.current !== current) return;
+      setClaims([]);
       setError(err.message || "Could not load claims");
     } finally {
-      setLoading(false);
+      if (sequence.current === current) setLoading(false);
     }
-  }, [filters]);
+  }, [filters,page]);
 
-  useRefreshOnNavigate(load, [filters.circle, filters.emp_type, filters.month_year, filters.q]);
+  useRefreshOnNavigate(load, [page,filters.circle, filters.emp_type, filters.month_year, filters.q]);
 
-  const decide = async (claimId, lineId, action, rejectionReason = "") => {
-    try {
-      setBusyId(lineId);
-      const response = await fetch(`${API}/expense-claims/line-items/${lineId}/action`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json", ...authHeaders() },
-        body: JSON.stringify({ action, rejection_reason: rejectionReason || undefined }),
-      });
-      const data = await response.json().catch(() => ({}));
-      if (!response.ok || !data.success) throw new Error(data.message || "Could not update this item");
-      setClaims((prev) => prev.map((claim) => {
-        if (claim.id !== claimId) return claim;
-        return {
-          ...claim,
-          status: data.claim_status || claim.status,
-          line_items: (claim.line_items || []).map((item) => (
-            item.id === lineId
-              ? { ...item, status: data.line_item?.status, rejection_reason: data.line_item?.rejection_reason || null }
-              : item
-          )),
-        };
-      }));
-      setRejecting(null);
-      setReason("");
-      setError("");
-    } catch (err) {
-      setError(err.message || "Could not update this item");
-    } finally {
-      setBusyId(null);
-    }
-  };
-
-  const payout = async (claimId, action) => {
+  const payout = async (claimId, action, fields) => {
     try {
       setBusyId(`payout-${claimId}`);
       const response = await fetch(`/api/finance/expense-claims/${claimId}/payout`, {
         method: "POST",
         headers: { "Content-Type": "application/json", ...authHeaders() },
-        body: JSON.stringify({ action }),
+        body: JSON.stringify({ action, ...fields }),
       });
       const data = await response.json().catch(() => ({}));
       if (!response.ok || data.success === false) {
@@ -141,6 +118,7 @@ export function FinanceClaims() {
         claim.id === claimId ? { ...claim, payout_status: action } : claim
       )));
       setError("");
+      return true;
     } catch (err) {
       setError(err.message || "Could not update payout");
     } finally {
@@ -197,9 +175,10 @@ export function FinanceClaims() {
       <header className="fc-head">
         <div>
           <h2>Claims</h2>
-          <p>Review each line, then pay or hold the claim after every line is approved.</p>
+          <p>Managers approve claims. Accounts verifies receipts before Finance records payment.</p>
         </div>
         <div className="fc-stats">
+          <div className="fc-stat"><span>Page</span><strong>{page}</strong></div>
           <div className="fc-stat">
             <span><Receipt size={15} /> Claims</span>
             <strong>{claims.length}</strong>
@@ -209,7 +188,7 @@ export function FinanceClaims() {
             <strong>{pendingCount}</strong>
           </div>
           <div className="fc-stat is-brand">
-            <span><IndianRupee size={15} /> Total</span>
+            <span><IndianRupee size={15} /> Page total</span>
             <strong>{inr(totalAmount)}</strong>
           </div>
         </div>
@@ -251,6 +230,10 @@ export function FinanceClaims() {
         </button>
       </div>
 
+      {(page > 1 || more) && <div className="fin-decision">
+        <button type="button" className="fc-btn" disabled={loading || page===1} onClick={() => setPage(page-1)}>Previous</button>
+        <button type="button" className="fc-btn" disabled={loading || !more} onClick={() => setPage(page+1)}>Next</button>
+      </div>}
       {error ? <p className="fc-error">{error}</p> : null}
 
       {loading ? (
@@ -307,28 +290,17 @@ export function FinanceClaims() {
                         </span>
                       ) : null}
                     </div>
-                    {canPay && payoutStatus !== "paid" ? (
+                    {canPay && !claim.own_claim && payoutStatus !== "paid" && (
+                      !claim.all_lines_visible ? <span>Clear date filters to see all lines</span> :
+                      !claim.accounts_verified ? <span>Awaiting Accounts verification</span> :
                       <div className="fc-decide">
-                        <button
-                          type="button"
-                          className="fc-approve"
-                          disabled={busyId === `payout-${claim.id}`}
-                          onClick={() => payout(claim.id, "paid")}
-                        >
-                          Mark paid
-                        </button>
-                        {payoutStatus !== "hold" ? (
-                          <button
-                            type="button"
-                            className="fc-btn is-ghost"
-                            disabled={busyId === `payout-${claim.id}`}
-                            onClick={() => payout(claim.id, "hold")}
-                          >
-                            Hold
-                          </button>
-                        ) : null}
+                        <PaymentConfirmation label="Record payment" earliest={lines.map(line=>line.date).sort().at(-1)} busy={busyId !== null}
+                          description={claim.employee_name + " · " + lines[0].currency + " " + claim.total_amount}
+                          onConfirm={fields => payout(claim.id, "paid", fields)} />
+                        {payoutStatus !== "hold" && <PaymentConfirmation label="Hold" reasonOnly busy={busyId !== null}
+                          onConfirm={fields => payout(claim.id, "hold", fields)} />}
                       </div>
-                    ) : null}
+                    )}
                     <button type="button" className="fc-btn" disabled={excelId === claim.id} onClick={() => downloadExcel(claim)}>
                       <FileSpreadsheet size={15} />
                       {excelId === claim.id ? "Downloading…" : "Excel"}
@@ -376,16 +348,7 @@ export function FinanceClaims() {
                                 ) : <span className="fc-dash">—</span>}
                               </td>
                               <td className="is-end">
-                                {(item.status || "Pending") === "Pending" ? (
-                                  <div className="fc-decide">
-                                    <button type="button" className="fc-approve" disabled={busyId === item.id} onClick={() => decide(claim.id, item.id, "approve")}>
-                                      <Check size={14} /> Approve
-                                    </button>
-                                    <button type="button" className="fc-reject" disabled={busyId === item.id} onClick={() => { setRejecting(item); setReason(""); }}>
-                                      <X size={14} /> Reject
-                                    </button>
-                                  </div>
-                                ) : <span className="fc-dash">—</span>}
+                                {item.status === "Pending" ? "Awaiting manager" : "—"}
                               </td>
                             </tr>
                           ))}
@@ -400,29 +363,6 @@ export function FinanceClaims() {
         </ul>
       ) : null}
 
-      {rejecting ? (
-        <div className="fc-modal" role="presentation" onClick={() => setRejecting(null)}>
-          <div className="fc-modal-card" role="dialog" aria-modal="true" onClick={(event) => event.stopPropagation()}>
-            <h3>Reject this item</h3>
-            <p>The employee and their manager receive this reason.</p>
-            <textarea value={reason} onChange={(e) => setReason(e.target.value)} rows={4} placeholder="Reason for rejection" autoFocus />
-            <div className="fc-modal-actions">
-              <button type="button" className="fc-btn is-ghost" onClick={() => setRejecting(null)}>Cancel</button>
-              <button
-                type="button"
-                className="fc-btn is-danger"
-                disabled={!reason.trim() || busyId === rejecting.id}
-                onClick={() => {
-                  const claim = claims.find((row) => (row.line_items || []).some((item) => item.id === rejecting.id));
-                  if (claim) decide(claim.id, rejecting.id, "reject", reason.trim());
-                }}
-              >
-                Reject item
-              </button>
-            </div>
-          </div>
-        </div>
-      ) : null}
     </div>
   );
 }

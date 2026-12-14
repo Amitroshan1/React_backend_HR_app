@@ -170,3 +170,40 @@ def test_saving_default_company_moves_it_off_the_file(app):
         assert ctc_settings.load_ctc_settings(1)["hra_max_pct"] == 40.0
         assert ctc_settings.load_ctc_settings(2)["hra_max_pct"] == 50.0  # module default
     assert json.loads(ctc_settings._SETTINGS_PATH.read_text(encoding="utf-8")) == {"hra_max_pct": 45.0}
+
+
+def test_salary_settings_save_only_company_inputs(app):
+    client = app.test_client()
+    headers = _headers(app, 3)
+    path = "/api/accounts/ctc-policy"
+    original = client.get(path, headers=headers).get_json()["policy"]
+    assert not original["allow_self_approve_if_dual_role"]
+    changes = dict(default_hra_pct="35", medical_cap_is_annual=True, medical_cap_monthly="35000")
+    response = client.put(path, headers=headers, json=changes)
+    assert response.status_code == 200, response.get_json()
+    for invalid in ({"default_hra_pct": 102}, {"default_hra_pct": ""},
+                    {"default_ptax_state": "ZZ"}, {"pf_unrestricted": "false"},
+                    {"active_statutory_pack_id": "bypass"}, {"statutory": {"epf": {}}}):
+        assert client.put(path, headers=headers, json=invalid).status_code == 400
+    saved = client.get(path, headers=headers).get_json()["policy"]
+    assert saved["default_hra_pct"] == 35 and saved["medical_cap_monthly"] == 35000
+    assert saved["medical_cap_is_annual"] is True
+    assert saved["statutory"] == original["statutory"]
+    assert client.get(path, headers=_headers(app, 1)).get_json()["policy"]["default_hra_pct"] != 35
+
+
+def test_proof_deadline_is_separate_and_per_company(app):
+    client = app.test_client()
+    url = "/api/accounts/tax-declaration/deadline"
+    headers = _headers(app, 3)
+    payload = dict(financial_year=FY, stage="proof", deadline_date="2020-12-01")
+    saved = client.put(url, json=payload, headers=headers)
+    assert saved.status_code == 200, saved.get_json()
+    assert not saved.get_json()["submission_deadline"]["is_open"]
+    with tenant_scope(2):
+        assert tds_settings.proof_deadline_payload("2026-27")["deadline"] == "2020-12-01"
+        assert tds_settings.effective_declaration_deadline(FY) == date(2027, 2, 25)
+    with tenant_scope(1):
+        assert tds_settings.proof_deadline_payload(FY)["deadline"] is None
+    reset = client.put(url, json=dict(payload, clear=True), headers=headers)
+    assert reset.get_json()["submission_deadline"]["is_open"]

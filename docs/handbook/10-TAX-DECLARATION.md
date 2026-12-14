@@ -12,10 +12,10 @@
 
 ## 1. Purpose
 
-Annual India tax workflow for Section 192:
+Annual India salary withholding workflow
 
 1. Employee declares investments / HRA / previous employer (old or new regime)  
-2. Finance reviews → approve / reject / amend unlock  
+2. Accounts verifies and a separate Finance reviewer decides
 3. Year-end **final proof** (actual amounts) after provisional approval  
 4. **TDS projection** from CTC + declaration rollups → monthly schedule  
 5. **Payroll TDS** on `MonthlyPayroll` uses declaration when payroll-ready  
@@ -67,22 +67,12 @@ Accounts blueprint skips its panel guard for `/tax-declaration*` (handlers enfor
 ### 4.1 Status machine
 
 ```text
-draft ──submit──► submitted ──Finance──► approved
-  ▲                    │                   │
-  │                    └──── reject ──► rejected (editable)
-  │                                          │
-  └──────── amend unlock (Finance) ◄─────────┘
-            (clears final-proof; phase → provisional)
+draft → submitted → Accounts verified → Finance approved
+                    ↳ returned for correction or rejected
+approved → Finance unlocks amendment → draft
 ```
 
-| Action | Who | Result |
-|--------|-----|--------|
-| Save draft (`submit=false`) | Employee | `draft` |
-| Submit (`submit=true`) | Employee | `submitted`; needs open deadline, CTC, acceptances, caps |
-| Approve / reject | Finance | Only from `submitted` |
-| Amend unlock | Finance | Only from `approved` → `draft`; history `amend_unlock` |
-
-UI `payroll_ready` = `status == "approved"`.
+The previous approval remains in payroll during amendment. Keep its documents and the snapshot on the unlock event. The employee cannot review their own claims. Apply separate verification and approval to final proofs too.
 
 ### 4.2 Final proof (year-end)
 
@@ -91,7 +81,7 @@ UI `payroll_ready` = `status == "approved"`.
 | Unlock | After declaration `approved` |
 | Editable fps | empty / `draft` / `rejected` |
 | Submit | → `final_proof_status=submitted` |
-| Finance approve | → fps `approved`, `declaration_phase=final` |
+| Accounts verifies, then Finance approves | → fps `approved`, `declaration_phase=final` |
 | TDS basis | Uses item **`final_amount`** when phase=`final` and fps=`approved`; else provisional `amount` |
 
 ### 4.3 Regime
@@ -99,7 +89,7 @@ UI `payroll_ready` = `status == "approved"`.
 | Rule | Detail |
 |------|--------|
 | Normalize | String containing `"old"` → `old`; else **`new`** |
-| Effective regime | Submitted/approved declaration wins; else HR override; else profile |
+| Effective regime | Payroll uses the approved declaration, then an HR override recorded that Indian tax year, then the profile |
 | Employee change after submit | Blocked when `block_employee_regime_change_after_submit` |
 | Caps / Chapter VI-A | Enforced for **old** regime (`validate_declaration_caps`, projection) |
 
@@ -115,7 +105,9 @@ Bundled FYs observed: **2025-26**, **2026-27**.
 
 Default: day **25** / month **2** of the FY **end** calendar year (e.g. FY 2026-27 → **2027-02-25**).  
 Per-FY overrides: `declaration_deadline_overrides` in the company's TDS settings (Finance PUT; per company — company 1 falls back to `tds_settings.json` until it saves).  
-Submit blocked when `is_declaration_submission_open` is false.
+Final evidence has a separate optional deadline (stage=proof). Explicitly enter zero for dropped claims. Finance reductions require a reason.
+
+Provisional submission is blocked when `is_declaration_submission_open` is false.
 
 ### 4.6 Amend limits
 
@@ -131,14 +123,7 @@ items → rollup_items_to_tds_inputs / declaration_tds_inputs_for_row
   → compute_monthly_tds_for_payroll / apply_tds_to_payroll_row
 ```
 
-| Setting | Effect |
-|---------|--------|
-| `payroll_tds_approved_only=true` | Payroll uses only **approved** declarations |
-| `false` (default in JSON) | Payroll may use **approved** or **submitted** |
-
-Draft / rejected / missing → investment deductions treated as zero; profile regime only.
-
-Lifecycle events (submit, review, amend, final-proof) call `recalculate_payroll_tds_for_financial_year`.
+Payroll always uses approved declarations. Submitted amounts can be previewed. If no approval exists, payroll omits employee claims. Approval and eligible draft recalculation commit together. Paid rows, locked rows and manual TDS require separate reconciliation. Published CTC revisions affect estimates from their effective month.
 
 Projection API also merges past months with payroll actuals (`merge_schedule_with_payroll_actuals`) and can emit variance (`build_tds_variance_report` / `POST /tds/variance`).
 
@@ -186,7 +171,7 @@ Auth Form16/TDS handlers delegate into Accounts implementations with `admin_id` 
 | POST | `/tax-declarations/<id>/amend` | Unlock amendment |
 | POST | `/tax-declarations/<id>/final-proof-review` | Approve/reject final proof |
 | GET/PUT | `/tax-declaration/deadline` | Read / override |
-| POST | `/tax-declaration/backfill-regime` | Sync approved → profile |
+| POST | `/tax-declaration/backfill-regime` | Retired (410). Elections stay with their financial year. |
 | PUT/DELETE | `/employees/<admin_id>/tax-regime-override` | HR override |
 | GET | `/tax-rules` | Rules for FY (or list) |
 | POST | `/tds/projection`, `/tds/variance` | Any employee if reviewer |
@@ -208,7 +193,7 @@ Typical errors: **400** validation/caps/deadline; **403** not owner/reviewer; **
 GET self (+ form-schema)
   → edit items / upload docs
   → POST self submit=true
-  → Finance GET /tax-declarations
+  → Accounts verifies via review, then Finance reviews
   → POST …/review approve|reject
   → payroll TDS recalc for FY
 ```
@@ -224,7 +209,7 @@ Finance POST …/amend (reason, under limit)
 
 ```text
 approved → GET/POST self/final-proof (final_amount + proofs)
-  → Finance final-proof-review approve
+  → Accounts verifies evidence → Finance final-proof-review approve
   → phase=final; TDS uses finals; payroll recalc
 ```
 
@@ -262,7 +247,6 @@ Side effects on lifecycle:
 
 - `recalculate_payroll_tds_for_financial_year`  
 - Payroll generate/update → `apply_tds_to_payroll_row` / `refresh_payroll_tds_final`  
-- Optional `POST …/backfill-regime`  
 - Form16 upload → `notify_form16_variance_if_needed`
 
 ---
@@ -283,7 +267,7 @@ Side effects on lifecycle:
 
 1. Prefer **new FY JSON** (rules + forms) over editing `run_tds_projection` for slab/cap/UI changes.  
 2. Status / history action strings are FE + email contracts — keep literals stable.  
-3. Flipping `payroll_tds_approved_only` changes who gets declaration-based payroll TDS immediately.  
+3. Verify that pending changes never replace approved payroll inputs.
 4. Final-proof approve switches TDS basis to finals — expect payroll recalc side effects.  
 5. Keep unique `(admin_id, financial_year)`; do not invent parallel open declarations.  
 6. Employee auth Form16/TDS must keep forcing `admin_id` to self.  
@@ -322,7 +306,7 @@ Accounts.py                  # Finance mounts + Form16 upload
 - [ ] Draft save then submit → locked; further POST edit returns locked message  
 - [ ] Submit past deadline → blocked; Finance deadline override reopens  
 - [ ] Old-regime caps reject over-limit 80C / 80D  
-- [ ] Finance approve → `payroll_ready`; payroll TDS non-zero when CTC present  
+- [ ] Finance approve → `payroll_ready`; payroll TDS matches remaining liability, including zero
 - [ ] Reject → employee can edit again  
 - [ ] Amend unlock → draft; third unlock blocked when max=2  
 - [ ] Final proof approve → phase `final`; projection `tds_basis` final  

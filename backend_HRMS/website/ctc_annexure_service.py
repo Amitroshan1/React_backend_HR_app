@@ -187,7 +187,7 @@ def generate_ctc_annexure_pdf(admin_id: int) -> BytesIO:
         money_row(label, amt)
     money_row("Total Deductions", float(ctc.get("deductions_total") or 0))
 
-    section("C. Net Take-Home (Monthly)")
+    section("C. Monthly pay before TDS")
     money_row("Net Salary", float(ctc.get("net_salary") or 0))
 
     section("D. Annual Employer Contributions")

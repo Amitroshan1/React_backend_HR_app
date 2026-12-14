@@ -33,6 +33,13 @@ class _Row:
 
 
 class TestPayrollYtd(unittest.TestCase):
+    def test_paid_adjustments_and_explicit_zero_tax(self):
+        row = _Row(2026, 12, gross_salary_for_month=50000, statutory_bonus_final=2000,
+                   reimbursement_final=300, tds_final=0, tds_computed=200)
+        ytd = payroll_logic.sum_payroll_ytd([row], through_year=2026, through_month=12)
+        self.assertEqual(ytd["total_gross"], 52300)
+        self.assertEqual(ytd["tds_final"], 0)
+
     def test_fy_april_through_june(self):
         rows = [
             _Row(2026, 4, gross_salary_for_month=10000, arrears_gross_final=500,

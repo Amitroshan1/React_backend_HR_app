@@ -153,7 +153,7 @@ def is_protected_operation():
         if not route.startswith(routine) or "/offer/send" in route:
             return True
     if request.blueprint == "Accounts":
-        if any(term in path for term in ("settings", "policy", "/tds", "/tax-rules", "/payroll-batches", "/statutory")):
+        if any(term in path for term in ("settings", "policy", "/tds", "/tax-rules", "/payroll-batches", "/statutory", "/fnf-settlements", "/payroll/openings", "/expense-claims/")):
             return True
     words = ("approv", "reject", "decide", "payout", "finaliz", "submit_exit", "publish", "backfill", "delete", "confirm_paid", "generate-payslips", "password")
     return request.method == "DELETE" or any(word in endpoint or word in path for word in words)

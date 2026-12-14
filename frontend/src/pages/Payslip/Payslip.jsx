@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { Link } from "react-router-dom";
 import { useUser } from "../../components/layout/UserContext";
 import { useRefreshOnNavigate } from "../../hooks/useRefreshOnNavigate";
 import { hasFeature } from "../../utils/planFeatures";
@@ -37,6 +38,7 @@ const formatPtaxMonthLabel = (ptaxMonth) => {
 
 export const Payslip = () => {
     const { userData } = useUser();
+    const [view, setView] = useState("Overview");
     const [history, setHistory] = useState([]);
     const [loading, setLoading] = useState(true);
     const [error, setError] = useState("");
@@ -208,6 +210,8 @@ export const Payslip = () => {
         }
     };
 
+    const latest = payrollHistory.find(row => row.salary_paid && row.net_salary_final != null);
+    const tabs = ["Overview", "Payslips", ...(hasFeature("payslip_payroll_history") ? ["Salary history"] : [])];
     const fixedCtc = resolveAnnualCtcTotal(ctcBreakup);
     const totalCtc = resolveTotalCtcAnnual(ctcBreakup);
     const hasCtcData = ctcBreakup && (fixedCtc > 0 || Number(ctcBreakup.basic_salary || 0) > 0);
@@ -218,7 +222,9 @@ export const Payslip = () => {
         { label: "EPF (Employee)", value: ctcBreakup?.epf },
         { label: "ESIC (Employee)", value: ctcBreakup?.esic },
         { label: "Professional Tax", value: ctcBreakup?.ptax },
-        { label: "Total Deductions", value: ctcBreakup?.deductions_total, tone: "red" },
+        { label: "Labour Welfare Fund", value: Math.max(0, Number(ctcBreakup?.deductions_total || 0)
+            - Number(ctcBreakup?.epf || 0) - Number(ctcBreakup?.ptax || 0) - Number(ctcBreakup?.esic || 0)) },
+        { label: "Total before TDS", value: ctcBreakup?.deductions_total, tone: "red" },
     ];
 
     const annualRows = [
@@ -235,24 +241,44 @@ export const Payslip = () => {
             <div className="sensitive-lock-row">
                 <LockSensitiveDataButton />
             </div>
+            <div className="salary-top">
+                <h1>My salary</h1>
+                <nav aria-label="Salary views">{tabs.map(tab =>
+                    <button key={tab} type="button" aria-pressed={view === tab} onClick={() => setView(tab)}>{tab}</button>)}
+                    {hasFeature("account_ctc_breakup") && <Link to="/tax-declaration/tax-projection">Tax &amp; TDS ↗</Link>}
+                </nav>
+            </div>
+            {view === "Overview" && <>
+            {latest && !loading && <div className="salary-paid">
+                <div><span>Take-home · {latest.month} {latest.year}</span>
+                    <strong>{formatRupee(latest.net_salary_final)}</strong></div>
+                <div><span>Total deductions</span><b>{formatRupee(latest.deductions_total_final)}</b></div>
+                <div><span>TDS included</span><b>{formatRupee(latest.tds_final)}</b></div>
+                <button type="button" onClick={() => handlePayrollDownload(latest)} disabled={downloadingPayrollId === latest.id}>
+                    {downloadingPayrollId === latest.id ? "Downloading…" : "Download payslip"}
+                </button>
+            </div>}
             <div className="payslip-ctc-card">
                 <div className="payslip-ctc-header">
-                    <h2 className="payslip-ctc-title">{displayName}'s CTC Breakup</h2>
+                    <h2 className="payslip-ctc-title">Salary structure · {displayName}</h2>
                 </div>
                 <div className="payslip-ctc-body">
                     {ctcLoading && <div className="payslip-loading">Loading CTC breakup…</div>}
                     {ctcError && !ctcLoading && <div className="payslip-error">{ctcError}</div>}
                     {!ctcLoading && !ctcError && !hasCtcData && (
-                        <div className="payslip-empty">No CTC breakup on file yet. Contact Accounts if this looks wrong.</div>
+                        <div className="payslip-empty">Salary structure pending. You can still check your payslips.</div>
                     )}
                     {!ctcLoading && hasCtcData && (
                         <>
                             <div className="payslip-ctc-hero">
-                                <span className="payslip-ctc-hero-label">Fixed Annual CTC</span>
-                                <span className="payslip-ctc-hero-value">{formatRupee(fixedCtc)}</span>
+                                <div className="salary-values">
+                                    <div><span>Annual CTC</span><b>{formatRupee(totalCtc)}</b></div>
+                                    <div><span>Monthly gross</span><b>{formatRupee(ctcBreakup.gross_salary)}</b></div>
+                                    <div><span>Monthly pay before TDS</span><b>{formatRupee(ctcBreakup.net_salary)}</b></div>
+                                </div>
                                 {Number(ctcBreakup?.variable_ctc_annual || 0) > 0 && (
                                     <span className="payslip-ctc-hero-meta">
-                                        Total CTC (incl. variable): {formatRupee(totalCtc)}
+                                        Fixed {formatRupee(fixedCtc)} · Variable {formatRupee(ctcBreakup.variable_ctc_annual)}
                                     </span>
                                 )}
                                 {ctcBreakup?.updated_at && (
@@ -261,6 +287,7 @@ export const Payslip = () => {
                                     </span>
                                 )}
                             </div>
+                            <details className="salary-fold"><summary>Monthly earnings and deductions</summary>
                             <div className="payslip-ctc-grid">
                                 <section className="payslip-ctc-panel payslip-ctc-panel--earnings">
                                     <h3 className="payslip-ctc-panel-title">Monthly Earnings</h3>
@@ -296,8 +323,8 @@ export const Payslip = () => {
                                     )}
                                 </section>
                             </div>
-                            <section className="payslip-ctc-panel payslip-ctc-panel--annual">
-                                <h3 className="payslip-ctc-panel-title">Annual Employer Cost &amp; Benefits</h3>
+                            </details>
+                            <details className="salary-fold"><summary>Annual employer costs and benefits</summary>
                                 <div className="payslip-ctc-annual-grid">
                                     {annualRows.map((row) => (
                                         <div key={row.label} className="payslip-ctc-stat">
@@ -306,17 +333,19 @@ export const Payslip = () => {
                                         </div>
                                     ))}
                                 </div>
-                            </section>
+                            </details>
                         </>
                     )}
                 </div>
             </div>
 
-            <div className="payslip-card">
+            </>}
+            {view !== "Overview" && <div className="payslip-card">
                 <div className="payslip-card-header">
-                    <h2 className="payslip-title">My Payslips</h2>
+                    <h2 className="payslip-title">{view}</h2>
                 </div>
                 <div className="payslip-card-body">
+                    {view === "Payslips" && <>
                     <p className="payslip-desc">View and download your payslip statements.</p>
                     {loading && <div className="payslip-loading">Loading payslips…</div>}
                     {error && <div className="payslip-error">{error}</div>}
@@ -381,9 +410,10 @@ export const Payslip = () => {
                         </>
                     )}
 
-                    {hasFeature("payslip_payroll_history") && (
+                    </>}
+                    {view === "Salary history" && hasFeature("payslip_payroll_history") && (
                     <div className="payroll-history-block">
-                        <h3 className="payroll-history-title">Payroll History</h3>
+                        <p className="payslip-desc">Released pay statements for the latest payroll periods.</p>
                         {loading ? (
                             <div className="payslip-loading">Loading payroll…</div>
                         ) : payrollHistory.length === 0 ? (
@@ -394,7 +424,7 @@ export const Payslip = () => {
                                     <div key={item.id} className="payroll-month-card">
                                         <div className="payroll-month-title">{`${item.month || ""} ${item.year || ""}`.trim() || "Payroll"}</div>
                                         <div className="payroll-month-row">
-                                            <span>Working Days</span>
+                                            <span>Payable days</span>
                                             <strong>{Number(item.actual_working_days || 0).toFixed(2)}</strong>
                                         </div>
                                         <div className="payroll-month-row">
@@ -432,7 +462,7 @@ export const Payslip = () => {
                     </div>
                     )}
                 </div>
-            </div>
+            </div>}
         </div>
     );
 };

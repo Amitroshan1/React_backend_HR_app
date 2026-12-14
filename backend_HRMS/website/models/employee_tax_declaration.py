@@ -196,6 +196,8 @@ class TaxDeclarationApprovalHistory(db.Model):
         nullable=False,
         index=True,
     )
+    # Immutable record of the approved inputs. Never expose via generic history lists.
+    approved_snapshot = db.Column(db.JSON, nullable=True)
     action = db.Column(db.String(40), nullable=False)
     from_status = db.Column(db.String(30), nullable=True)
     to_status = db.Column(db.String(30), nullable=False)

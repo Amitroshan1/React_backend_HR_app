@@ -1,3 +1,4 @@
+import DeclarationFile from "./DeclarationFile";
 import { useCallback, useMemo, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { ArrowLeft, CheckCircle2, FileCheck, Upload } from "lucide-react";
@@ -58,6 +59,7 @@ export function TaxDeclarationFinalProof() {
     const [schema, setSchema] = useState(null);
     const [declaration, setDeclaration] = useState(null);
     const [documents, setDocuments] = useState([]);
+    const [deadline, setDeadline] = useState(null);
     const [editable, setEditable] = useState(false);
     const [regime, setRegime] = useState("new");
     const [finalAmounts, setFinalAmounts] = useState({});
@@ -82,7 +84,7 @@ export function TaxDeclarationFinalProof() {
                 map[k] =
                     row?.final_amount != null && row.final_amount !== ""
                         ? row.final_amount
-                        : row?.amount ?? "";
+                        : "";
             });
         });
         setFinalAmounts(map);
@@ -108,6 +110,7 @@ export function TaxDeclarationFinalProof() {
                 setSchema(data.schema || {});
                 setDeclaration(data.declaration || null);
                 setDocuments(data.declaration?.documents || []);
+                setDeadline(data.proof_deadline);
                 setEditable(Boolean(data.editable));
                 setRegime(reg);
                 hydrateFinalAmounts(data.declaration, data.schema, reg);
@@ -170,19 +173,14 @@ export function TaxDeclarationFinalProof() {
                 const finalVal = finalAmounts[row.key];
                 const hasAmount =
                     finalVal !== "" && finalVal != null && Number(finalVal) >= 0;
-                const provDocs = docsForItem(
-                    documents,
-                    row.section.id,
-                    row.def.code
-                );
                 const finalDocs = docsForItem(
                     documents,
                     row.section.id,
                     row.def.code,
                     FINAL_PROOF_DOC_TYPE
                 );
-                const needsDoc = row.proofRequired && Number(finalVal || row.declared) > 0;
-                const hasDoc = provDocs.length > 0 || finalDocs.length > 0;
+                const needsDoc = row.proofRequired && Number(finalVal) > 0;
+                const hasDoc = finalDocs.length > 0;
                 if (hasAmount && (!needsDoc || hasDoc)) {
                     done += 1;
                 }
@@ -198,7 +196,7 @@ export function TaxDeclarationFinalProof() {
                 item_code: row.def.code,
                 final_amount:
                     finalAmounts[row.key] === "" || finalAmounts[row.key] == null
-                        ? row.declared
+                        ? null
                         : Number(finalAmounts[row.key]),
             }))
         );
@@ -324,10 +322,10 @@ export function TaxDeclarationFinalProof() {
                 </div>
 
                 <p className="tax-decl-muted tax-decl-final-proof-intro">
-                    Enter actual amounts invested or spent after the financial year ends. Your
-                    provisional declaration proofs are shown for reference — upload year-end proof
-                    only if amounts changed or you have updated receipts. Finance will review
-                    before payroll uses final figures.
+                    {deadline?.deadline && <strong>{deadline.is_open ? "Submit by " : "Closed on "}{deadline.deadline_display}. </strong>}
+                    Confirm each actual amount, including zero for claims you did not make.
+                    For positive claims marked as requiring evidence, attach a final document.
+                    Payroll continues using the approved declaration until Finance approves these figures.
                 </p>
 
                 <div className="tax-decl-final-proof-toolbar">
@@ -434,7 +432,6 @@ export function TaxDeclarationFinalProof() {
                                                                     disabled={!editable || saving}
                                                                     value={
                                                                         finalAmounts[row.key]
-                                                                        ?? row.declared
                                                                         ?? ""
                                                                     }
                                                                     onChange={(e) =>
@@ -449,15 +446,7 @@ export function TaxDeclarationFinalProof() {
                                                                 {provisionalDocs.length > 0 ? (
                                                                     <div className="tax-decl-final-proof-doc-cell">
                                                                         {provisionalDocs.map((doc) => (
-                                                                            <a
-                                                                                key={doc.id}
-                                                                                href={doc.url}
-                                                                                target="_blank"
-                                                                                rel="noopener noreferrer"
-                                                                                className="tax-decl-final-proof-prov-link"
-                                                                            >
-                                                                                {doc.original_name || "View"}
-                                                                            </a>
+                                                                            <DeclarationFile key={doc.id} doc={doc} />
                                                                         ))}
                                                                     </div>
                                                                 ) : (
@@ -492,13 +481,7 @@ export function TaxDeclarationFinalProof() {
                                                                                 key={doc.id}
                                                                                 className="tax-decl-item-doc"
                                                                             >
-                                                                                <a
-                                                                                    href={doc.url}
-                                                                                    target="_blank"
-                                                                                    rel="noopener noreferrer"
-                                                                                >
-                                                                                    {doc.original_name || "View"}
-                                                                                </a>
+                                                                                <DeclarationFile key={doc.id} doc={doc} />
                                                                                 <button
                                                                                     type="button"
                                                                                     onClick={() => removeDoc(doc.id)}
@@ -510,20 +493,13 @@ export function TaxDeclarationFinalProof() {
                                                                         {provisionalDocs.length > 0
                                                                             && finalDocs.length === 0 && (
                                                                             <span className="tax-decl-muted tax-decl-final-proof-hint">
-                                                                                Provisional proof above is kept unless you upload here.
+                                                                                Earlier evidence is for reference only.
                                                                             </span>
                                                                         )}
                                                                     </div>
                                                                 ) : finalDocs.length > 0 ? (
                                                                     finalDocs.map((doc) => (
-                                                                        <a
-                                                                            key={doc.id}
-                                                                            href={doc.url}
-                                                                            target="_blank"
-                                                                            rel="noopener noreferrer"
-                                                                        >
-                                                                            {doc.original_name || "View"}
-                                                                        </a>
+                                                                        <DeclarationFile key={doc.id} doc={doc} />
                                                                     ))
                                                                 ) : provisionalDocs.length > 0 ? (
                                                                     <span className="tax-decl-muted">
@@ -556,7 +532,7 @@ export function TaxDeclarationFinalProof() {
                                 <button
                                     type="button"
                                     className="tax-decl-btn tax-decl-btn--primary"
-                                    disabled={saving}
+                                    disabled={saving || !!uploadingKey || progress.done !== progress.total}
                                     onClick={() => saveFinalProof(true)}
                                 >
                                     {saving ? "Submitting…" : "Submit final proof"}

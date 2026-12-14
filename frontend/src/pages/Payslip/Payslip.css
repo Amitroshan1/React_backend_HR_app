@@ -673,3 +673,20 @@
     font-size: 1.35rem;
   }
 }
+
+.salary-top,.salary-paid,.salary-top nav,.salary-values{display:flex;align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap}
+.salary-top,.salary-paid{margin-bottom:18px}
+.salary-top h1{font-size:24px;margin:0;color:#152840}
+.salary-top nav{gap:5px}
+.salary-top button,.salary-top a,.salary-paid button{padding:10px 14px;border:0;background:white;border-radius:9px;color:#146459;font-weight:600;cursor:pointer;font-size:14px;text-decoration:none}
+.salary-top button[aria-pressed=true]{background:#09675e;color:white}
+.salary-paid{padding:24px;border-radius:16px;background:linear-gradient(120deg,#101b31,#193951);color:#fff}
+.salary-paid span,.salary-values span{display:block;margin-bottom:6px;font-size:13px}
+.salary-paid strong{color:#8ef0c9;font-size:clamp(22px,3vw,28px)}
+.salary-values{width:100%;color:#19344c}
+.salary-values b{font-size:clamp(17px,2.2vw,21px)}
+.salary-fold summary{font-size:15px;padding:16px 0;cursor:pointer;color:#076a60;font-weight:650}
+.salary-fold+.salary-fold{border-top:1px solid #dbe4ec}
+.payslip-page .payslip-ctc-hero{background:#f0f8f7;color:#19344c}
+.payslip-page .payslip-ctc-hero-meta{color:#496075}
+@media(max-width:560px){.salary-top nav{justify-content:flex-start}.salary-paid>div:first-child,.salary-paid button{width:100%}.salary-values{align-items:flex-start;flex-direction:column}}

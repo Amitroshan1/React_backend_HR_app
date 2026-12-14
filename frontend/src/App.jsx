@@ -46,6 +46,7 @@ const NocApplication = page(() => import("./pages/Separation/NocApplication"));
 const Wfh = page(() => import("./pages/Wfh/Wfh"), "Wfh");
 const EmployeePerformance = page(() => import("./pages/Performance/EmployeePerformance"), "EmployeePerformance");
 const HolidayCalendarUser = page(() => import("./pages/Holiday/HolidayCalendarUser"), "HolidayCalendarUser");
+const PayrollSettings = page(() => import("./pages/Account/PayrollSettings"));
 const Account = page(() => import("./pages/Account/Account"), "Account");
 const Finance = page(() => import("./pages/Finance/Finance"), "Finance");
 const Hr = page(() => import("./pages/HR/Hr"), "Hr");
@@ -182,6 +183,7 @@ export const App = () => {
         { path: "wfh",                             element: <Wfh /> },
         { path: "performance",                     element: <EmployeePerformance /> },
         { path: "holiday-calendar",                element: <HolidayCalendarUser /> },
+        { path: "account/payroll-settings", element: <RequirePanel panel="account"><PayrollSettings /></RequirePanel> },
         { path: "account",                         element: <RequirePanel panel="account"><Account /></RequirePanel> },
         { path: "finance",                         element: <RequirePanel panel="finance"><Finance /></RequirePanel> },
         { path: "hr",                              element: <RequirePanel panel="hr"><Hr /></RequirePanel> },

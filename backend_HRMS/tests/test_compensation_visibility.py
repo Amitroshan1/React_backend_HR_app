@@ -48,7 +48,13 @@ class TestMaskAndAudit(unittest.TestCase):
 
 class TestEvaluateAccess(unittest.TestCase):
     def setUp(self):
+        from website import db
+        from website.models.company_setting import EmployeeModuleAccess
         self.app = Flask("vis")
+        self.app.config["SQLALCHEMY_DATABASE_URI"] = "sqlite:///:memory:"
+        db.init_app(self.app)
+        with self.app.app_context():
+            EmployeeModuleAccess.__table__.create(db.engine)
 
     def test_manager_denied_other_employee(self):
         with self.app.test_request_context("/"):

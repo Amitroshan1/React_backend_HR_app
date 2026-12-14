@@ -885,10 +885,10 @@ def act_on_claim_request(claim_id):
     if payload_err:
         return payload_err
 
-    claim = ExpenseClaimHeader.query.get(claim_id)
+    claim = ExpenseClaimHeader.query.filter_by(id=claim_id).with_for_update().first()
     if not claim or _other_tenant(approver, claim.admin):
         return jsonify({"success": False, "message": "Claim request not found"}), 404
-    if not _is_manager_for_target(approver, claim.admin):
+    if approver.id == claim.admin_id or not _is_manager_for_target(approver, claim.admin):
         return jsonify({"success": False, "message": "Not allowed for this employee"}), 403
 
     new_status = "Approved" if action == "approve" else "Rejected"
@@ -902,14 +902,8 @@ def act_on_claim_request(claim_id):
     if changed == 0:
         return jsonify({"success": False, "message": "No pending line items to update"}), 409
 
-    _append_self_approval_audit_if_needed(
-        approver=approver,
-        target=claim.admin,
-        entity_name="claim",
-        entity_id=claim.id,
-        action=action,
-        final_status=new_status,
-    )
+    from .finance_controls import record
+    record("claim", claim.id, action, approver.id)
     db.session.commit()
     return jsonify({"success": True, "message": f"Claim request {new_status.lower()}"}), 200
 

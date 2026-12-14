@@ -61,8 +61,13 @@ class EmployeeAccounts(db.Model):
 
     def to_dict(self):
         from ..pii_crypto import pii_get
+        from ..tax_regime_service import override_for_year
 
         return {
+            "active_tax_regime_override": override_for_year({
+                "tax_regime_override": self.tax_regime_override,
+                "tax_regime_override_at": self.tax_regime_override_at,
+            }),
             "id": self.id,
             "admin_id": self.admin_id,
             "employee_number": self.employee_number,

@@ -69,6 +69,35 @@ def resolve_ctc_snapshot_for_month(admin_id: int, year: int, month_num: int) -> 
     return None
 
 
+def salary_calendar(admin_id, year, month_num, *, terms=None):
+    """Approved daily terms. Same-date corrections supersede earlier revisions."""
+    end = date(year, month_num, calendar.monthrange(year, month_num)[1])
+    return calendar_from_terms(end, terms if terms is not None else approved_terms(admin_id, end))
+
+
+def approved_terms(admin_id, end):
+    revisions = (CTCBreakupRevision.query.filter_by(admin_id=admin_id)
+                 .filter(CTCBreakupRevision.effective_from <= end)
+                 .order_by(CTCBreakupRevision.effective_from, CTCBreakupRevision.id).all())
+    terms = {r.effective_from: dict(r.snapshot) for r in revisions if r.snapshot}
+    live = CTCBreakup.query.filter_by(admin_id=admin_id).first()
+    if live and (live.effective_from or date.min) <= end:
+        terms.setdefault(live.effective_from or date.min, snapshot_from_row(live))
+    return terms
+
+
+def calendar_from_terms(end, terms):
+    ordered = sorted(terms)
+    active = {}
+    days = {}
+    for day in range(1, end.day + 1):
+        current = end.replace(day=day)
+        while ordered and ordered[0] <= current:
+            active = terms[ordered.pop(0)]
+        days[current.isoformat()] = active
+    return days
+
+
 def previous_revision_before(admin_id: int, effective_from: date) -> dict | None:
     rev = (
         CTCBreakupRevision.query.filter_by(admin_id=admin_id)

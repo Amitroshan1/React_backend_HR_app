@@ -98,7 +98,7 @@ Accounts = Blueprint('Accounts', __name__)
 
 _ACCOUNTS_ROUTE_FEATURES = (
     ("account_payroll", ("/payroll", "/payroll-summary")),
-    ("account_ctc_breakup", ("/ctc-breakup", "/tds", "/tax-rules")),
+    ("account_ctc_breakup", ("/ctc-breakup", "/ctc-policy", "/tds", "/tax-rules")),
 )
 
 
@@ -173,7 +173,7 @@ def _accounts_plan_guard():
         )):
             return module_denied("account")
         return None
-    if "/expense-claims" in path:
+    if "/expense-claims" in path and not path.endswith("/verify"):
         if any(check(claims) and operation_allowed(module, protected=protected) for module, check in (
             ("account", can_access_accounts_panel), ("finance", can_access_finance_panel),
         )):
@@ -508,7 +508,7 @@ from .commands.professional_tax import (
 from .ctc_settings import ctc_policy_payload, load_ctc_settings, save_ctc_settings
 from . import ctc_revision_service as ctc_rev
 from .commands.arrears_logic import compute_salary_arrears, _month_range
-from .commands.lwf import lwf_employee_monthly
+from .commands.lwf import lwf_employee_monthly, lwf_employer_yearly_for_state
 from .commands.ctc_advanced_logic import (
     employer_pf_eps_split,
     hra_exemption_hint_old_regime,
@@ -880,8 +880,9 @@ def _ctc_bonus_lwf_from_row(row):
         if getattr(row, "include_lwf_in_ctc", None) is None
         else bool(row.include_lwf_in_ctc)
     )
-    return include_bonus, include_lwf, float(policy.get("statutory_bonus_pct", 8.33)), float(
-        policy.get("lwf_employer_yearly", 12.0)
+    return include_bonus, include_lwf, float(policy.get("statutory_bonus_pct", 8.33)), lwf_employer_yearly_for_state(
+        getattr(row, "ptax_state", None) or policy.get("default_ptax_state", "MH"),
+        policy_employer_yearly=policy.get("lwf_employer_yearly", 12.0),
     )
 
 
@@ -979,7 +980,8 @@ def _apply_payroll_computed_result(row, result, *, overwrite_finals=True):
 
 
 def _payroll_ytd_for_employee(admin_id, year, month_num):
-    rows = MonthlyPayroll.query.filter_by(admin_id=admin_id).all()
+    fy = payroll_tds.financial_year_for_calendar_month(year, month_num)
+    rows = payroll_tds.settled_rows(admin_id, fy)
     return sum_payroll_ytd(rows, through_year=int(year), through_month=int(month_num))
 
 
@@ -1072,6 +1074,8 @@ def _ctc_calculate(
 
     mediclaim = max(0.0, float(mediclaim_yearly or 0))
     da = max(0.0, float(dearness_allowance or 0))
+    lwf_employer_yearly_amount = lwf_employer_yearly_for_state(
+        ptax_state, policy_employer_yearly=lwf_employer_yearly_amount)
     employer_kw = dict(
         include_pf_admin_in_ctc=include_pf_admin_in_ctc,
         include_edli_in_ctc=include_edli_in_ctc,
@@ -1266,6 +1270,30 @@ def _ctc_calculate(
     }
 
 
+def _automatic_ctc(*, annual_ctc, **inputs):
+    """Balance the special allowance against the same forward calculation used on save."""
+    monthly = annual_ctc / 12
+    inputs.pop("other_allowance", None)
+    # Start at the centre of the basic wage band. Preserve explicit DA and other heads.
+    policy = load_ctc_settings()
+    midpoint = (float(policy["basic_min_pct_of_ctc"]) + float(policy["basic_max_pct_of_ctc"])) / 2
+    inputs["basic_salary"] = _round2(monthly * midpoint / 100 - inputs["dearness_allowance"])
+    inputs["special_allowance"] = 0
+    if not math.isfinite(monthly) or inputs["basic_salary"] <= 0:
+        raise ValueError("Enter a higher fixed CTC or adjust DA in Custom mode.")
+    for _ in range(12):
+        result = _ctc_calculate(**inputs)
+        difference = annual_ctc - result["computed"]["fixed_ctc_annual"]
+        if abs(difference) <= 1:
+            result["derived"] = {**result["inputs"], "annual_ctc": annual_ctc}
+            return result
+        balance = _round2(inputs["special_allowance"] + difference / 12)
+        if balance < 0:
+            break
+        inputs["special_allowance"] = balance
+    raise ValueError("These components cannot match the fixed CTC. Review allowances in Custom mode.")
+
+
 def _ctc_reverse_from_annual(
     *,
     annual_ctc,
@@ -1302,6 +1330,8 @@ def _ctc_reverse_from_annual(
     """
     Derive Basic from fixed annual CTC including employer PF, ESIC, mediclaim, gratuity.
     """
+    lwf_employer_yearly_amount = lwf_employer_yearly_for_state(
+        ptax_state, policy_employer_yearly=lwf_employer_yearly_amount)
     heads, allowance_total = normalize_allowance_heads(
         special_allowance=special_allowance,
         conveyance_allowance=conveyance_allowance,
@@ -1450,6 +1480,9 @@ def _recompute_saved_ctc_row(row, data=None):
     row.gross_salary = computed.get("gross_salary")
     row.net_salary = computed.get("net_salary")
     row.epf = computed.get("epf_amount")
+    row.epf_mode = inputs["epf_mode"]
+    row.epf_pct = inputs["epf_pct"]
+    row.ptax_state = inputs["ptax_state"]
     row.esic = computed.get("esic_employee_amount")
     row.esic_employer = computed.get("esic_employer_amount")
     row.ptax = computed.get("ptax_amount")
@@ -2230,20 +2263,35 @@ def ctc_policy():
     if not admin:
         return jsonify({"success": False, "message": "Unauthorized user"}), 401
 
+    if not _can_edit_employee_ctc(admin):
+        return jsonify(success=False, message="Payroll settings access required."), 403
     if request.method == "GET":
         return jsonify({"success": True, "policy": ctc_policy_payload()}), 200
 
-    emp_type_lower = (getattr(admin, "emp_type", None) or "").strip().lower()
-    can_edit = emp_type_lower in (
-        "account", "accounts", "accountant", "hr", "human resource", "admin"
-    )
-    if not can_edit:
-        return jsonify({"success": False, "message": "Access denied"}), 403
-
-    data = request.get_json(silent=True) or {}
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict) or not data:
+        return jsonify(success=False, message="Provide changed settings."), 400
+    from .ctc_settings import _BOOL_KEYS, _FLOAT_KEYS
+    if set(data) - {*_BOOL_KEYS, *_FLOAT_KEYS, "default_ptax_state"}:
+        return jsonify(success=False, message="Use the statutory update workflow to change rules."), 400
+    if any(type(data[k]) is not bool for k in data.keys() & set(_BOOL_KEYS)):
+        return jsonify(success=False, message="Invalid policy switch."), 400
+    if any(not _is_unsigned_amount(data[k]) for k in data.keys() & set(_FLOAT_KEYS)):
+        return jsonify(success=False, message="Enter valid non-negative numbers."), 400
+    current = ctc_policy_payload()
+    if "default_ptax_state" in data and data["default_ptax_state"] not in [s["code"] for s in current["ptax_states"]]:
+        return jsonify(success=False, message="Choose a valid professional tax state."), 400
+    for pct in ("hra", "basic"):
+        suffix = "_pct" if pct == "hra" else "_pct_of_ctc"
+        lower, upper = [float(data.get(k, current[k])) for k in
+                        (pct + "_min" + suffix, pct + "_max" + suffix)]
+        if not 0 <= lower <= upper <= 100:
+            return jsonify(success=False, message="Check the salary percentage range."), 400
+        if pct == "hra" and "default_hra_pct" in data and not lower <= float(data["default_hra_pct"]) <= upper:
+            return jsonify(success=False, message="Default HRA must be within the company range."), 400
     try:
         _validate_ctc_amounts(data)
-        saved = save_ctc_settings(data, admin_id=admin.id)
+        save_ctc_settings(data, admin_id=admin.id)
         return jsonify({"success": True, "policy": ctc_policy_payload()}), 200
     except Exception as e:
         return jsonify({"success": False, "message": str(e)}), 400
@@ -2256,6 +2304,8 @@ def ctc_recalc_candidates():
     if not admin or not _can_edit_employee_ctc(admin):
         return jsonify({"success": False, "message": "Access denied"}), 403
     from . import ctc_approval_service as ctc_appr
+    if request.args.get("summary") == "1":
+        return jsonify(success=True, count=ctc_appr.recalc_candidate_count()), 200
     caps = ctc_appr.recalc_queue_caps()
     return jsonify({
         "success": True,
@@ -2273,7 +2323,11 @@ def ctc_adopt_pack():
         return jsonify({"success": False, "message": "Access denied"}), 403
     from . import ctc_approval_service as ctc_appr
     data = request.get_json(silent=True) or {}
-    pack_id = (data.get("pack_id") or "").strip()
+    if not isinstance(data, dict) or type(data.get("include_recalc", False)) is not bool:
+        return jsonify(success=False, message="Invalid update options."), 400
+    pack_id = str(data.get("pack_id") or "").strip()
+    if pack_id != ctc_policy_payload()["statutory"]["active_pack"]["id"]:
+        return jsonify(success=False, message="The statutory rules changed. Reload and review the current update."), 409
     if not pack_id:
         return jsonify({"success": False, "message": "pack_id is required"}), 400
     try:
@@ -2306,11 +2360,12 @@ def ctc_accounts_decide(req_id):
         return jsonify({"success": False, "message": "Unauthorized user"}), 401
     from . import ctc_approval_service as ctc_appr
     from .models.ctc_change_request import CTCChangeRequest
-    req = CTCChangeRequest.query.get(req_id)
+    from .tenant_context import tenant_column_clause
+    req = CTCChangeRequest.query.filter(CTCChangeRequest.id == req_id, tenant_column_clause(CTCChangeRequest.tenant_id)).with_for_update().first()
     if not req:
         return jsonify({"success": False, "message": "Request not found"}), 404
     data = request.get_json(silent=True) or {}
-    action = (data.get("action") or "cancel").strip().lower()
+    action = (data.get("action") or "").strip().lower()
     step = "hr"
     if action == "cancel":
         step = "hr"
@@ -2501,7 +2556,8 @@ def reverse_calculate_ctc_breakup():
         vpf_m, include_nps, nps_pct, reimb_m = _ctc_advanced_from_data(data)
         is_metro = _resolve_metro_hra(admin_id, data=data)
         ptax_state = _resolve_ptax_state(admin_id, data=data)
-        result = _ctc_reverse_from_annual(
+        calculate = _automatic_ctc if data.get("automatic") is True else _ctc_reverse_from_annual
+        result = calculate(
             annual_ctc=annual_ctc,
             dearness_allowance=_parse_amount(data.get("dearness_allowance")) or 0,
             other_allowance=_parse_amount(data.get("other_allowance")) or 0,
@@ -2611,6 +2667,10 @@ def _prepare_ctc_revision(admin_id, data, live=None):
         row.esic_covered = _parse_ctc_bool(data.get("esic_covered"), False)
     row.effective_from = ctc_rev.parse_effective_from(data.get("effective_from"), strict=True)
     _recompute_saved_ctc_row(row, data)
+    if data.get("automatic") is True and (
+        not row.annual_ctc or abs(row.annual_ctc_computed - row.annual_ctc) > 1
+    ):
+        raise ValueError("Fixed CTC no longer matches the preview. Recalculate before submitting.")
     _validate_ctc_money_range({field: getattr(row, field) for field in _CTC_MONEY_FIELDS})
     for amount in (row.gross_salary, row.annual_ctc_computed, row.total_ctc_annual()):
         if not math.isfinite(amount or 0) or (amount or 0) <= 0:
@@ -2620,10 +2680,56 @@ def _prepare_ctc_revision(admin_id, data, live=None):
     return row
 
 
+def _refresh_ctc_drafts(admin_id, effective_from):
+    """Reprice editable drafts while preserving deliberate Accounts overrides."""
+    drafts = MonthlyPayroll.query.filter_by(admin_id=admin_id, status="draft").with_for_update().all()
+    for draft in drafts:
+        year, month = int(draft.year), int(draft.month_num)
+        if date(year, month, calendar.monthrange(year, month)[1]) < effective_from:
+            if payroll_tds.financial_year_for_calendar_month(year, month) != financial_year_for_date(effective_from):
+                continue
+            reprice = False
+        else:
+            reprice = True
+        try:
+            payroll_batch.assert_row_not_batch_frozen(draft)
+        except ValueError:
+            continue
+        manual_tax = draft.tds_final is not None and draft.tds_final != draft.tds_computed
+        tax_override = draft.tds_final
+        if reprice:
+            try:
+                result = calculate_monthly_payroll_from_ctc_and_attendance(
+                    admin_id=admin_id, year=year, month_num=month, payable_override=draft.actual_working_days)
+            except ValueError as exc:
+                from .commands.payroll_earnings import SplitPeriodError
+                if not isinstance(exc, SplitPeriodError):
+                    raise
+                # Preserve the original aggregate. Regeneration must resolve the date allocation.
+                draft.ctc_gross_salary = None
+                continue
+            overrides = {field: getattr(draft, field + "_final")
+                         for field in ("epf", "esic", "ptax", "lwf", "loan_recovery", "reimbursement")
+                         if getattr(draft, field + "_final") is not None and
+                         getattr(draft, field + "_final") != getattr(draft, field + "_computed")}
+            _apply_payroll_computed_result(draft, result)
+            for field, value in overrides.items():
+                setattr(draft, field + "_final", value)
+        if manual_tax:
+            draft.tds_final = tax_override
+        payroll_tds.apply_tds_to_payroll_row(draft, overwrite_final=not manual_tax)
+
+
 def _publish_ctc_revision(candidate, live, actor_id, note):
     """Write the validated amounts and their matching history snapshot together."""
     row = live if live is not None else candidate
     if live is not None:
+        if (live.effective_from and live.effective_from < candidate.effective_from
+                and not ctc_rev.CTCBreakupRevision.query.filter_by(
+                    admin_id=live.admin_id, effective_from=live.effective_from).first()):
+            ctc_rev.save_ctc_revision(admin_id=live.admin_id, effective_from=live.effective_from,
+                                      snapshot=ctc_rev.snapshot_from_row(live),
+                                      note="Prior salary before revision", created_by_admin_id=actor_id)
         for field in _CTC_REVISION_FIELDS:
             setattr(row, field, getattr(candidate, field))
     else:
@@ -2637,6 +2743,8 @@ def _publish_ctc_revision(candidate, live, actor_id, note):
         note=note,
         created_by_admin_id=actor_id,
     )
+    db.session.flush()
+    _refresh_ctc_drafts(row.admin_id, row.effective_from)
     return row
 
 
@@ -2837,8 +2945,17 @@ def payroll_apply_arrears():
         return jsonify({"success": False, "message": "Access denied"}), 403
 
     data = request.get_json(silent=True) or {}
-    admin_id = int(data.get("admin_id"))
-    applications = data.get("applications") or []
+    try:
+        admin_id = int(data.get("admin_id"))
+        applications = data.get("applications") or []
+        if not isinstance(applications, list) or any(
+            not isinstance(a, dict) or not 1 <= int(a.get("month_num")) <= 12
+            or not 1 <= int(a.get("year")) <= 9999
+            or not _is_unsigned_amount(a.get("arrears_gross")) for a in applications
+        ):
+            raise ValueError
+    except (TypeError, ValueError, OverflowError):
+        return jsonify(success=False, message="Invalid employee, period or arrears amount."), 400
     if not applications:
         return jsonify({"success": False, "message": "applications list is required"}), 400
     if not admin_id_in_tenant(admin_id):
@@ -2854,13 +2971,14 @@ def payroll_apply_arrears():
         ).first()
         if not row:
             continue
-        row.arrears_gross_computed = amt
-        row.arrears_gross_final = amt
         try:
             payroll_gov.assert_payroll_editable(row)
+            payroll_batch.assert_row_not_batch_frozen(row)
         except ValueError:
             continue
-        payroll_tds.recompute_payroll_deduction_totals(row)
+        row.arrears_gross_computed = amt
+        row.arrears_gross_final = amt
+        payroll_tds.apply_tds_to_payroll_row(row)
         updated.append(row.to_dict())
 
     db.session.commit()
@@ -3010,7 +3128,7 @@ def tds_projection():
     profile_row = EmployeeAccounts.query.filter_by(admin_id=admin_id).first()
     profile = profile_row.to_dict() if profile_row else {}
 
-    financial_year = (data.get("financial_year") or "").strip() or financial_year_for_date()
+    financial_year = tax_decl.normalize_financial_year(data.get("financial_year"))
     as_of_str = (data.get("as_of") or "").strip()
     as_of = _parse_iso_date(as_of_str) if as_of_str else date.today()
 
@@ -3018,10 +3136,19 @@ def tds_projection():
         getattr(target_admin, "doj", None)
     )
 
-    ytd_gross, ytd_tds = _tds_ytd_gross_and_tds(admin_id, financial_year)
+    scenario = None
+    if amounts["ctc_basis"] == "pending_what_if":
+        scenario = dict(gross_salary=amounts["monthly_gross"], basic_salary=amounts["monthly_basic"],
+                        dearness_allowance=amounts["monthly_da"], hra=amounts["monthly_hra"],
+                        epf=amounts["monthly_epf"], ptax=amounts["monthly_ptax"],
+                        employer_nps_monthly=amounts.get("employer_nps_annual", 0) / 12)
+    try:
+        annual = payroll_tds.annual_basis(admin_id, financial_year, as_of, joining=doj, scenario=scenario)
+    except ValueError as e:
+        return jsonify(success=False, message=str(e)), 400
+    ytd_gross, ytd_tds = annual["ytd"], annual["deducted"]
 
-    monthly_ptax = amounts["monthly_ptax"]
-    ptax_annual = monthly_ptax * 12
+    ptax_annual = annual["pt"]
 
     use_declaration = data.get("use_declaration", True)
     if isinstance(use_declaration, str):
@@ -3052,6 +3179,7 @@ def tds_projection():
 
     try:
         projection = run_tds_projection(
+            payroll_basis=annual,
             monthly_gross=amounts["monthly_gross"],
             monthly_basic=amounts["monthly_basic"],
             monthly_hra=amounts["monthly_hra"],
@@ -3083,6 +3211,12 @@ def tds_projection():
     except ValueError as e:
         return jsonify({"success": False, "message": str(e)}), 400
 
+    projection["next_salary_month"] = annual["remaining"][0] if annual["remaining"] else None
+    projection["missing_salary_months"] = annual["missing"]
+    projection["approved_salary"] = {
+        "gross": amounts["monthly_gross"], "basic": amounts["monthly_basic"],
+        "epf": amounts["monthly_epf"], "hra": amounts["monthly_hra"],
+    }
     projection["employee"] = {
         "admin_id": admin_id,
         "name": (target_admin.first_name or "").strip() or target_admin.email,
@@ -3120,6 +3254,7 @@ def tds_projection():
         admin_id, financial_year, projection
     )
     projection["tax_savings"] = tax_savings.build_tax_savings_comparison(
+        payroll_basis=annual,
         monthly_gross=amounts["monthly_gross"],
         monthly_basic=amounts["monthly_basic"],
         monthly_hra=amounts["monthly_hra"],
@@ -3159,7 +3294,7 @@ def tds_projection():
         )
     if projection_mode == "what_if" and not basis["payroll_would_use"]["uses_this_declaration"]:
         projection.setdefault("warnings", []).append(
-            "What-if declaration is not payroll-ready. Payslip TDS uses submitted or approved values only."
+            "What-if declaration is not payroll-ready. Payroll uses approved declarations only."
         )
     if use_declaration and not tds_inputs.get("declaration_source", {}).get("found"):
         projection.setdefault("warnings", []).append(
@@ -3172,7 +3307,7 @@ def tds_projection():
         )
     elif tds_inputs.get("declaration_source", {}).get("status") == "submitted":
         projection.setdefault("warnings", []).append(
-            "Provisional declaration — payroll TDS uses submitted values until Accounts approves (final)."
+            "Submitted declarations are excluded until Accounts approves them."
         )
     elif tds_inputs.get("declaration_source", {}).get("status") == "approved":
         projection.setdefault("warnings", []).append(
@@ -3578,7 +3713,7 @@ def serve_uploaded_file(relative_path):
     _, inner = split_tenant_rel(normalized)
     from .module_access import operation_allowed
 
-    if inner.lower().startswith("queries/"):
+    if inner.lower().startswith(("queries/", "expenses/")):
         from .secure_file_service import authorize_upload_access
 
         allowed, reason = authorize_upload_access(admin, normalized, get_jwt())
@@ -3621,23 +3756,19 @@ def serve_uploaded_file(relative_path):
                 return blocked
 
     if inner.startswith("tax_declarations/"):
-        parts = inner.split("/")
-        if len(parts) >= 2 and parts[1].isdigit():
-            from .models.employee_tax_declaration import EmployeeTaxDeclaration
-            decl = db.session.get(EmployeeTaxDeclaration, int(parts[1]))
-            if decl and not admin_id_in_tenant(decl.admin_id):
-                return jsonify({"success": False, "message": "File not found"}), 404
-            if decl:
-                can_view_any = can_view_staff_files
-                if not can_view_any and decl.admin_id != admin.id:
-                    return jsonify({
-                        "success": False,
-                        "message": "Access denied"
-                    }), 403
-                blocked = require_sensitive_for_employee(admin, decl.admin_id)
-                if blocked:
-                    return blocked
-    elif not inner.startswith(("payslips/", "form16/", "tax_declarations/")) and not inner.lower().startswith("queries/"):
+        from .models.employee_tax_declaration import TaxDeclarationDocument
+        doc = TaxDeclarationDocument.query.filter_by(file_path=normalized).first()
+        decl = doc.declaration if doc else None
+        if not decl or not admin_id_in_tenant(decl.admin_id):
+            return jsonify(success=False, message="File not found"), 404
+        if decl.admin_id != admin.id:
+            if not tax_decl._accounts_reviewer(admin):
+                return jsonify(success=False, message="Access denied"), 403
+        else:
+            blocked = require_sensitive_for_employee(admin, decl.admin_id)
+            if blocked:
+                return blocked
+    elif not inner.startswith(("payslips/", "form16/", "tax_declarations/")) and not inner.lower().startswith(("queries/", "expenses/")):
         # Unknown upload prefixes: Accounts panel (or org admin) only — no open JWT file browse.
         from .plan_features import can_access_accounts_panel, is_org_admin
 
@@ -4018,46 +4149,45 @@ def list_expense_claims():
     except ValueError:
         return jsonify({"success": False, "message": "Invalid from_date or to_date (YYYY-MM-DD)"}), 400
 
-    rows = (
-        ExpenseClaimHeader.query
-        .join(Admin, ExpenseClaimHeader.admin_id == Admin.id)
-        .filter(admin_tenant_clause())
-        .order_by(ExpenseClaimHeader.id.desc())
-        .all()
-    )
-
+    from sqlalchemy.orm import selectinload, joinedload
+    from sqlalchemy import and_
+    query = (ExpenseClaimHeader.query.options(selectinload(ExpenseClaimHeader.expenses), joinedload(ExpenseClaimHeader.admin))
+             .join(Admin, ExpenseClaimHeader.admin_id == Admin.id)
+             .filter(admin_tenant_clause()).order_by(ExpenseClaimHeader.id.desc()))
+    if circle and circle.lower() != "all":
+        query = query.filter(func.lower(func.trim(Admin.circle)) == circle.lower())
+    if emp_type and emp_type.lower() != "all":
+        query = query.filter(func.lower(func.trim(Admin.emp_type)) == emp_type.lower())
+    if q:
+        query = query.filter(or_(*(func.lower(field).contains(q.lower(), autoescape=True) for field in (
+            ExpenseClaimHeader.employee_name, ExpenseClaimHeader.emp_id, ExpenseClaimHeader.email,
+            ExpenseClaimHeader.project_name, Admin.first_name, Admin.email))))
+    dates = []
+    if from_date:
+        dates.append(ExpenseLineItem.date >= from_date)
+    if to_date:
+        dates.append(ExpenseLineItem.date <= to_date)
+    if filter_month:
+        dates.append(func.extract("month", ExpenseLineItem.date) == filter_month)
+    if filter_year:
+        dates.append(func.extract("year", ExpenseLineItem.date) == filter_year)
+    if dates:
+        query = query.filter(ExpenseClaimHeader.expenses.any(and_(*dates)))
+    page = request.args.get("page", type=int)
+    if page is not None and status.lower() == "all":
+        query = query.offset((max(1, page)-1)*25).limit(26)
+    rows = query.all()
+    has_more = page is not None and status.lower() == "all" and len(rows) > 25
+    if has_more:
+        rows = rows[:25]
+    from .finance_controls import FinanceEvent
+    verified = {x[0] for x in db.session.query(FinanceEvent.record_id).filter_by(
+        tenant_id=get_current_tenant_id(), kind="claim", action="verified").filter(
+            FinanceEvent.record_id.in_([r.id for r in rows]))}
     claims_out = []
     for row in rows:
         emp = row.admin
-        if circle and circle.lower() != "all":
-            if (getattr(emp, "circle", None) or "").strip().lower() != circle.lower():
-                continue
-        if emp_type and emp_type.lower() != "all":
-            if (getattr(emp, "emp_type", None) or "").strip().lower() != emp_type.lower():
-                continue
-        if q:
-            like = q.lower()
-            haystack = " ".join(
-                filter(
-                    None,
-                    [
-                        row.employee_name,
-                        row.emp_id,
-                        row.email,
-                        row.project_name,
-                        getattr(emp, "first_name", None),
-                        getattr(emp, "email", None),
-                    ],
-                )
-            ).lower()
-            if like not in haystack:
-                continue
-
-        line_items = (
-            ExpenseLineItem.query.filter_by(claim_id=row.id)
-            .order_by(ExpenseLineItem.sr_no.asc())
-            .all()
-        )
+        line_items = sorted(row.expenses, key=lambda item: item.sr_no)
         derived_status = _claim_status_from_line_items(line_items)
         if status and status.lower() != "all" and derived_status.lower() != status.lower():
             continue
@@ -4105,6 +4235,9 @@ def list_expense_claims():
                 "travel_from_date": row.travel_from_date.isoformat() if row.travel_from_date else None,
                 "travel_to_date": row.travel_to_date.isoformat() if row.travel_to_date else None,
                 "status": derived_status,
+                "accounts_verified": row.id in verified,
+                "all_lines_visible": len(items_out) == len(line_items),
+                "own_claim": row.admin_id == admin.id,
                 "payout_status": (getattr(row, "payout_status", None) or "to_pay"),
                 "line_items": items_out,
                 "total_amount": sum(i["amount"] for i in items_out),
@@ -4138,6 +4271,7 @@ def list_expense_claims():
         {
             "success": True,
             "count": len(claims_out),
+            "has_more": has_more,
             "filter_options": filter_options,
             "claims": claims_out,
         }
@@ -4179,6 +4313,26 @@ def download_expense_claim_excel(claim_id):
     return send_excel_file(output, filename)
 
 
+@Accounts.route("/expense-claims/<int:claim_id>/verify", methods=["POST"])
+@jwt_required()
+def verify_expense_claim(claim_id):
+    from .finance_controls import events, record
+    actor = current_admin()
+    row = ExpenseClaimHeader.query.filter_by(id=claim_id).with_for_update().first()
+    if not actor or not row or not admin_id_in_tenant(row.admin_id):
+        return jsonify(success=False, message="Claim not found"), 404
+    history = events("claim", row.id)
+    if actor.id == row.admin_id or history.filter_by(actor_id=actor.id, action="approve").first():
+        return jsonify(success=False, message="Another Accounts reviewer must verify this claim."), 403
+    if row.payout_status == "paid" or history.filter_by(action="verified").first():
+        return jsonify(success=False, message="Claim already verified or paid."), 409
+    if not row.expenses or any(line.status != "Approved" for line in row.expenses):
+        return jsonify(success=False, message="Manager approval is required on every line."), 409
+    record("claim", row.id, "verified", actor.id)
+    db.session.commit()
+    return jsonify(success=True), 200
+
+
 @Accounts.route("/expense-claims/line-items/<int:line_item_id>/action", methods=["POST"])
 @jwt_required()
 def act_on_expense_claim_line_item(line_item_id):
@@ -4198,9 +4352,14 @@ def act_on_expense_claim_line_item(line_item_id):
         return jsonify({"success": False, "message": "Rejection reason is required"}), 400
 
     line_item = db.session.get(ExpenseLineItem, line_item_id)
-    claim = db.session.get(ExpenseClaimHeader, line_item.claim_id) if line_item else None
+    claim = ExpenseClaimHeader.query.filter_by(id=line_item.claim_id).with_for_update().first() if line_item else None
     if not line_item or not claim or not admin_id_in_tenant(claim.admin_id):
         return jsonify({"success": False, "message": "Expense line item not found"}), 404
+    from .manager import _is_manager_for_target
+    from .finance_controls import record
+    if approver.id == claim.admin_id or not _is_manager_for_target(approver, claim.admin):
+        return jsonify(success=False, message="Only the assigned manager can review this claim."), 403
+    db.session.refresh(line_item, with_for_update=True)
     if (line_item.status or "Pending") != "Pending":
         return jsonify({"success": False, "message": "Only pending items can be updated"}), 409
 
@@ -4211,6 +4370,7 @@ def act_on_expense_claim_line_item(line_item_id):
     new_status = "Approved" if action == "approve" else "Rejected"
     line_item.status = new_status
     line_item.rejection_reason = rejection_reason if action == "reject" else None
+    record("claim", claim.id, action, approver.id, {"reason": rejection_reason[:500]})
 
     db.session.commit()
 
@@ -4313,7 +4473,7 @@ def payroll_generate():
     except Exception as e:
         return jsonify({"success": False, "message": str(e) or "Invalid input"}), 400
 
-    if not _accounts_can_access_any_profile(viewer) and admin_id != viewer.id:
+    if not _accounts_can_access_any_profile(viewer):
         return jsonify({"success": False, "message": "Access denied"}), 403
     if not admin_id_in_tenant(admin_id):
         return jsonify({"success": False, "message": "Employee not found"}), 404
@@ -4407,7 +4567,7 @@ def payroll_deductions_update():
     except Exception as e:
         return jsonify({"success": False, "message": str(e) or "Invalid input"}), 400
 
-    if not _accounts_can_access_any_profile(viewer) and admin_id != viewer.id:
+    if not _accounts_can_access_any_profile(viewer):
         return jsonify({"success": False, "message": "Access denied"}), 403
     if not admin_id_in_tenant(admin_id):
         return jsonify({"success": False, "message": "Employee not found"}), 404
@@ -4416,7 +4576,7 @@ def payroll_deductions_update():
         admin_id=admin_id,
         month_num=month_num,
         year=str(year_int),
-    ).first()
+    ).with_for_update().first()
     if not row:
         return jsonify({"success": False, "message": "Payroll row not found. Generate it first."}), 404
 
@@ -4430,12 +4590,28 @@ def payroll_deductions_update():
         ("epf_final", "EPF"), ("ptax_final", "P.Tax"), ("esic_final", "ESIC"),
         ("lwf_final", "LWF"), ("arrears_gross_final", "Arrears"),
         ("tds_final", "TDS"), ("actual_working_days", "Working days"),
+        ("reimbursement_final", "Reimbursement"), ("loan_recovery_final", "Loan recovery"),
+        ("leave_encashment_final", "Leave encashment"),
     ):
         if field not in data:
             continue
         if not _is_unsigned_amount(data[field]):
             return jsonify(success=False, message=f"{label} must be zero or a positive number without a sign."), 400
 
+    from .models.payroll_opening import PayrollOpening
+    if PayrollOpening.query.filter_by(admin_id=admin_id, period=date(year_int, month_num, 1)).filter(
+            PayrollOpening.status != "rejected").first():
+        return jsonify(success=False, message="This month has an opening balance. Review it before editing."), 409
+
+    reason = data.get("override_reason") or ""
+    if not isinstance(reason, str) or len(reason.strip()) > 240:
+        return jsonify(success=False, message="Enter a deduction reason of up to 240 characters."), 400
+    reason = reason.strip()
+    edited = ("epf_final", "esic_final", "ptax_final", "lwf_final", "tds_final")
+    overrides = [key for key in edited if key in data
+                 and abs(float(data[key] or 0) - float(getattr(row, key) or 0)) > 0.005]
+    if overrides and not reason:
+        return jsonify(success=False, message="Enter a reason for overriding statutory deductions."), 400
     before = payroll_gov.snapshot_payroll_fields(row)
     prev_awd = float(row.actual_working_days or 0)
     working_days_changed = False
@@ -4445,38 +4621,26 @@ def payroll_deductions_update():
             row.calendar_days or calendar.monthrange(year_int, month_num)[1]
         )
         awd = float(data.get("actual_working_days") or 0.0)
-        row.actual_working_days = max(0.0, min(float(calendar_days), awd))
+        maximum = (0 if date(year_int, month_num, 1) > payroll_batch._today_ist() else
+                   payroll_batch.counted_through_date(year_int, month_num).day)
+        if awd > min(maximum, calendar_days):
+            return jsonify(success=False, message=f"Payable days exceed the {maximum} days available."), 400
+        row.actual_working_days = awd
         working_days_changed = abs(float(row.actual_working_days or 0) - prev_awd) > 1e-6
-        one_day = float(row.one_day_salary or 0.0)
-        row.gross_salary_for_month = max(
-            0.0, one_day * float(row.actual_working_days or 0.0)
-        )
+        if working_days_changed:
+            try:
+                result = calculate_monthly_payroll_from_ctc_and_attendance(
+                    admin_id=admin_id, year=year_int, month_num=month_num, payable_override=awd)
+            except ValueError as exc:
+                db.session.rollback()
+                return jsonify(success=False, message=str(exc)), 409
+            _apply_payroll_computed_result(row, result, overwrite_finals=False)
+            for key in ("epf", "esic", "ptax", "lwf", "reimbursement"):
+                final = key + "_final"
+                if final in data and float(data[final] or 0) == float(getattr(row, final) or 0):
+                    data.pop(final)
+                setattr(row, final, getattr(row, key + "_computed"))
 
-        factor = payroll_earnings_factor(row.actual_working_days, calendar_days)
-        ctc = CTCBreakup.query.filter_by(admin_id=admin_id).first()
-        emp = Employee.query.filter_by(admin_id=admin_id).first()
-        gender = getattr(emp, "gender", None) if emp else None
-        if ctc:
-            row.epf_final = round(float(ctc.epf or 0.0) * factor, 2)
-            row.esic_final = round(float(ctc.esic or 0.0) * factor, 2)
-            row.reimbursement_final = round(
-                float(getattr(ctc, "reimbursement_monthly", 0) or 0) * factor, 2
-            )
-            row.reimbursement_computed = row.reimbursement_final
-        ptax_state = _resolve_ptax_state(admin_id, row=ctc)
-        row.ptax_final = professional_tax(
-            float(row.gross_salary_for_month or 0.0), gender, month_num, state_code=ptax_state
-        )
-        policy = load_ctc_settings()
-        row.lwf_final = lwf_employee_monthly(
-            ptax_state,
-            month_num,
-            policy_employee_yearly=float(
-                getattr(ctc, "lwf_employee_yearly", None) or policy.get("lwf_employee_yearly") or 0
-            ),
-        )
-
-    # Screen values win after any day-based recalculation.
     if "epf_final" in data:
         row.epf_final = float(data.get("epf_final") or 0.0)
     if "esic_final" in data:
@@ -4501,15 +4665,18 @@ def payroll_deductions_update():
     requested_tds = None
     if "tds_final" in data:
         requested_tds = float(data.get("tds_final") or 0.0)
+    elif not working_days_changed and row.tds_final is not None and row.tds_final != row.tds_computed:
+        requested_tds = row.tds_final
 
     payroll_tds.refresh_payroll_tds_final(
         row,
-        working_days_changed=working_days_changed,
+        working_days_changed=working_days_changed and "tds_final" not in overrides,
         requested_tds_final=requested_tds,
     )
 
-    if data.get("apply_loan_balance"):
-        apply_loan_recovery_after_payroll(admin_id, float(row.loan_recovery_final or 0))
+    if row.deductions_total_final > row.total_gross_amount():
+        db.session.rollback()
+        return jsonify(success=False, message="Deductions exceed earnings. Review the payroll amounts."), 409
 
     after = payroll_gov.snapshot_payroll_fields(row)
     changes = payroll_gov.diff_payroll_fields(before, after)
@@ -4518,6 +4685,7 @@ def payroll_deductions_update():
             row,
             "deductions_update",
             viewer.id,
+            comment=reason[:240] if overrides else None,
             field_changes=changes,
         )
 
@@ -4564,7 +4732,7 @@ def payroll_status_update():
             admin_id=admin_id,
             month_num=month_num,
             year=str(year_int),
-        ).first()
+        ).with_for_update().first()
         if not row or admin_id not in allowed_ids:
             errors.append({"admin_id": admin_id, "message": "Payroll row not found"})
             continue
@@ -4708,12 +4876,27 @@ def payroll_list():
         if not (len(admin_ids) == 1 and admin_ids[0] == viewer.id):
             return jsonify({"success": False, "message": "Access denied"}), 403
 
+    if len(admin_ids) != len(set(admin_ids)):
+        return jsonify(success=False, message="Duplicate employee selection."), 400
+    if circle and emp_type and _accounts_can_access_any_profile(viewer):
+        from .finance_controls import validate_roster
+        try:
+            validate_roster(admin_ids, circle, emp_type, year_int, month_num)
+        except ValueError as exc:
+            return jsonify(success=False, message=str(exc)), 409
     allowed_ids = _tenant_admin_id_set(admin_ids)
     admin_ids = [a for a in admin_ids if a in allowed_ids]
 
     month_name = calendar.month_name[month_num]
     year_str = str(year_int)
 
+    openings = {}
+    if admin_ids and _accounts_can_access_any_profile(viewer):
+        from .models.payroll_opening import PayrollOpening
+        openings = {r.admin_id: r.status for r in PayrollOpening.query.filter(
+            PayrollOpening.admin_id.in_(admin_ids), PayrollOpening.period == date(year_int, month_num, 1),
+            PayrollOpening.status != "rejected").all()}
+        admin_ids = [aid for aid in admin_ids if aid not in openings]
     payrolls = []
     rows_to_create = []
     batch = None
@@ -4741,6 +4924,11 @@ def payroll_list():
             and any(float(r.gross_salary_for_month or 0) > 0 or float(r.actual_working_days or 0) > 0 for r in existing_rows)
         ):
             batch.accounts_saved = True
+    if not _accounts_can_access_any_profile(viewer):
+        existing_by_admin = {key: row for key, row in existing_by_admin.items()
+                             if payroll_batch.employee_may_see_payroll_row(row)}
+        admin_ids = []
+        payrolls.extend(existing_by_admin.values())
     overwrite_finals = bool(
         force_refresh or payroll_batch.should_overwrite_computed(batch)
     ) and not payroll_batch.is_frozen_batch(batch)
@@ -4797,9 +4985,11 @@ def payroll_list():
     return jsonify({
         "success": True,
         "batch": payroll_batch.batch_public_payload(batch) if batch else None,
+        "opening_status": openings,
         "payrolls": [
             {
                 "admin_id": p.admin_id,
+                "requires_attendance_refresh": p.ctc_gross_salary is None and p.status == "draft",
                 "month": p.month,
                 "month_num": p.month_num,
                 "year": p.year,
@@ -4813,6 +5003,7 @@ def payroll_list():
                 "arrears_gross_final": p.arrears_gross_final,
                 "leave_encashment_final": p.leave_encashment_final,
                 "loan_recovery_final": p.loan_recovery_final,
+                "reimbursement_final": p.reimbursement_final,
                 "statutory_bonus_final": p.statutory_bonus_final,
                 "status": payroll_gov.normalize_payroll_status(getattr(p, "status", None)),
                 "payroll_id": p.id,
@@ -4945,7 +5136,9 @@ def download_payroll_slip(payroll_id):
         return jsonify({"success": False, "message": "Employee not found"}), 404
 
     profile = EmployeeAccounts.query.filter_by(admin_id=admin.id).first()
-    ctc = CTCBreakup.query.filter_by(admin_id=admin.id).first()
+    from types import SimpleNamespace
+    snapshot = ctc_rev.resolve_ctc_snapshot_for_month(admin.id, int(payroll.year), int(payroll.month_num))
+    ctc = SimpleNamespace(**snapshot) if snapshot else None
     employee_details = Employee.query.filter_by(admin_id=admin.id).first()
 
     emp_name = (getattr(admin, "first_name", None) or getattr(admin, "user_name", None) or "Employee").strip()
@@ -5298,7 +5491,11 @@ def download_payroll_slip(payroll_id):
     ytd_pairs = (
         ("Gross", ytd.get("gross_salary_for_month", 0)),
         ("Arrears", ytd.get("arrears_gross_final", 0)),
-        ("Total gross", ytd.get("total_gross", 0)),
+        ("Bonus", ytd.get("statutory_bonus_final", 0)),
+        ("Leave encashment", ytd.get("leave_encashment_final", 0)),
+        ("Reimbursement", ytd.get("reimbursement_final", 0)),
+        ("Loan recovery", ytd.get("loan_recovery_final", 0)),
+        ("Total earnings", ytd.get("total_gross", 0)),
         ("EPF", ytd.get("epf_final", 0)),
         ("P.Tax", ytd.get("ptax_final", 0)),
         ("ESIC", ytd.get("esic_final", 0)),
@@ -5416,6 +5613,9 @@ def payroll_batch_submit(batch_id):
         return jsonify({"success": False, "message": "Batch not found"}), 404
     data = request.get_json(silent=True) or {}
     try:
+        db.session.refresh(batch, with_for_update=True)
+        if "include_admin_ids" in data and not data["include_admin_ids"]:
+            raise ValueError("Select at least one employee.")
         warnings = payroll_batch.submit_batch(
             batch,
             actor_admin_id=viewer.id,
@@ -5442,6 +5642,31 @@ def payroll_batch_submit(batch_id):
     }), 200
 
 
+@Accounts.route("/payroll-batches/<int:batch_id>/return", methods=["POST"])
+@jwt_required()
+def return_unpaid_batch(batch_id):
+    from .finance_controls import record
+    actor = current_admin()
+    if not actor or not _accounts_can_access_any_profile(actor):
+        return jsonify(success=False, message="Access denied"), 403
+    batch = _batch_or_404(batch_id)
+    if not batch:
+        return jsonify(success=False, message="Batch not found"), 404
+    db.session.refresh(batch, with_for_update=True)
+    if batch.status != "approved" or batch.salary_credited_confirmed:
+        return jsonify(success=False, message="Only approved, unpaid batches can be returned."), 409
+    try:
+        event = record("payroll", batch.id, "returned", actor.id, request.get_json(silent=True), reason_required=True)
+        batch.status = payroll_batch.BATCH_REJECTED
+        batch.accounts_saved = True
+        batch.decision_comment = event.reason
+        db.session.commit()
+    except ValueError as exc:
+        db.session.rollback()
+        return jsonify(success=False, message=str(exc)), 400
+    return jsonify(success=True), 200
+
+
 @Accounts.route("/payroll-batches/<int:batch_id>/generate-payslips", methods=["POST"])
 @jwt_required()
 def payroll_batch_generate_payslips(batch_id):
@@ -5454,29 +5679,42 @@ def payroll_batch_generate_payslips(batch_id):
     if not batch:
         return jsonify({"success": False, "message": "Batch not found"}), 404
     data = request.get_json(silent=True) or {}
-    if not data.get("confirm_salary_credited"):
+    if data.get("confirm_salary_credited") is not True:
         return jsonify({
             "success": False,
             "message": "Confirm that salary has been credited before generating payslips.",
         }), 400
     try:
+        db.session.refresh(batch, with_for_update=True)
+        from .finance_controls import FinanceEvent, record, events, validate_members, batch_version
+        from .payroll_tds_service import validate_payment
+        if batch.salary_credited_confirmed or batch.status != "approved":
+            raise ValueError("Only approved, uncredited batches can be released.")
+        included = validate_members(batch)
+        approval = events("payroll", batch.id).filter_by(action="approve").order_by(FinanceEvent.id.desc()).first()
+        if not approval or approval.review_version != batch_version(batch):
+            raise ValueError("Return this unpaid batch for a fresh Finance review before release.")
+        admins = {emp.id: emp for emp in tenant_admin_query().filter(
+            Admin.id.in_([m.admin_id for m in included])).order_by(Admin.id).with_for_update().all()}
+        for member in included:
+            validate_payment(member.payroll)
+            if payroll_batch.existing_payslip(member.admin_id, batch.month, batch.year):
+                raise ValueError("An employee already has a payslip for this month. Reconcile before release.")
         payroll_batch.confirm_salary_credited(batch, actor_admin_id=viewer.id)
+        month_end = date(int(batch.year), batch.month_num, calendar.monthrange(int(batch.year), batch.month_num)[1])
+        record("payroll", batch.id, "credited", viewer.id, data, payment=True, earliest=month_end)
     except ValueError as e:
+        db.session.rollback()
         return jsonify({"success": False, "message": str(e)}), 409
 
     created = 0
     skipped = 0
     mailed = 0
-    for member in batch.members or []:
-        if not member.included:
-            continue
-        payroll = member.payroll or db.session.get(MonthlyPayroll, member.payroll_id)
-        admin = get_admin_in_tenant(member.admin_id)
-        if not payroll or not admin:
-            continue
-        if payroll_batch.existing_payslip(member.admin_id, batch.month, batch.year):
-            skipped += 1
-            continue
+    recipients = []
+    for member in included:
+        payroll = member.payroll
+        admin = admins[member.admin_id]
+        apply_loan_recovery_after_payroll(member.admin_id, float(payroll.loan_recovery_final or 0))
         rel_path = payroll_batch.write_generated_payslip_pdf(payroll, admin)
         db.session.add(PaySlip(
             admin_id=member.admin_id,
@@ -5485,14 +5723,16 @@ def payroll_batch_generate_payslips(batch_id):
             file_path=rel_path,
         ))
         created += 1
+        recipients.append(admin)
+    payroll_batch.mark_payslips_issued(batch)
+    db.session.commit()
+    for admin in recipients:
         try:
             ok, _ = send_payslip_uploaded_email(admin, batch.month, batch.year)
             if ok:
                 mailed += 1
         except Exception:
-            current_app.logger.warning("Payslip mail failed for batch member %s", member.admin_id)
-    payroll_batch.mark_payslips_issued(batch)
-    db.session.commit()
+            current_app.logger.warning("Payslip mail failed for batch member %s", admin.id)
     return jsonify({
         "success": True,
         "batch": payroll_batch.batch_public_payload(batch),
@@ -6082,6 +6322,24 @@ def payroll_leave_encashment_preview():
     return jsonify({"success": True, "preview": preview}), 200
 
 
+def _settlement_preview(data, admin_id, separation_date, last_working_day):
+    def amount(key):
+        value = float(data.get(key) or 0)
+        if not math.isfinite(value) or value < 0:
+            raise ValueError("Enter valid non-negative settlement amounts and days.")
+        return value
+
+    days = amount("pending_salary_days") if data.get("pending_salary_days") is not None else None
+    if days is not None and days > last_working_day.day:
+        raise ValueError("Pending salary days exceed the last working day.")
+    return preview_fnf_settlement(
+        admin_id, separation_date=separation_date, last_working_day=last_working_day,
+        pending_salary_days=days, include_cl_encashment=data.get("include_cl_encashment") is True,
+        notice_recovery_days=amount("notice_recovery_days"),
+        other_deductions=amount("other_deductions"), other_earnings=amount("other_earnings"),
+    )
+
+
 @Accounts.route("/payroll/fnf-preview", methods=["POST"])
 @jwt_required()
 def payroll_fnf_preview():
@@ -6104,24 +6362,16 @@ def payroll_fnf_preview():
     if not admin_id_in_tenant(admin_id):
         return jsonify({"success": False, "message": "Employee not found"}), 404
 
-    pending_days = data.get("pending_salary_days")
-    preview = preview_fnf_settlement(
-        admin_id,
-        separation_date=separation_date,
-        last_working_day=last_working_day,
-        pending_salary_days=float(pending_days) if pending_days is not None else None,
-        include_cl_encashment=bool(data.get("include_cl_encashment")),
-        notice_recovery_days=float(data.get("notice_recovery_days") or 0),
-        other_deductions=float(data.get("other_deductions") or 0),
-        other_earnings=float(data.get("other_earnings") or 0),
-    )
+    try:
+        preview = _settlement_preview(data, admin_id, separation_date, last_working_day)
+    except (TypeError, ValueError) as exc:
+        return jsonify(success=False, message=str(exc)), 400
     return jsonify({"success": True, "preview": preview}), 200
 
 
 @Accounts.route("/payroll/fnf-settlements", methods=["GET", "POST"])
 @jwt_required()
 def payroll_fnf_settlements():
-    email = get_jwt().get("email")
     viewer = current_admin()
     if not viewer:
         return jsonify({"success": False, "message": "Unauthorized user"}), 401
@@ -6129,6 +6379,9 @@ def payroll_fnf_settlements():
         return jsonify({"success": False, "message": "Access denied"}), 403
 
     if request.method == "GET":
+        if request.args.get("queue") == "drafts":
+            from .payroll_lifecycle_service import settlement_page
+            return jsonify(settlement_page(request.args.get("page", 1, type=int), drafts_only=True)), 200
         admin_id = request.args.get("admin_id", type=int)
         if not admin_id:
             return jsonify({"success": False, "message": "admin_id is required"}), 400
@@ -6151,16 +6404,19 @@ def payroll_fnf_settlements():
     if not admin_id_in_tenant(admin_id):
         return jsonify({"success": False, "message": "Employee not found"}), 404
 
-    snapshot = data.get("settlement") or data.get("snapshot")
-    if not snapshot:
-        preview = preview_fnf_settlement(
-            admin_id,
-            separation_date=separation_date,
-            last_working_day=last_working_day,
-            include_cl_encashment=bool(data.get("include_cl_encashment")),
-            notice_recovery_days=float(data.get("notice_recovery_days") or 0),
-        )
-        snapshot = preview.get("settlement") or preview
+    if viewer.id == admin_id:
+        return jsonify(success=False, message="Another preparer must prepare your settlement."), 403
+    tenant_admin_query().filter(Admin.id == admin_id).with_for_update().one()
+    if FnfSettlement.query.filter_by(admin_id=admin_id, last_working_day=last_working_day).filter(
+            FnfSettlement.status != "draft").with_for_update().first():
+        return jsonify(success=False, message="A settlement for this last working day is already finalized."), 409
+    try:
+        snapshot = _settlement_preview(data, admin_id, separation_date, last_working_day)["settlement"]
+    except (TypeError, ValueError) as exc:
+        return jsonify(success=False, message=str(exc)), 400
+    supplied = data.get("settlement", data.get("snapshot"))
+    if supplied is not None and supplied != snapshot:
+        return jsonify(success=False, message="Settlement figures changed. Refresh the preview before saving."), 409
 
     row = save_fnf_settlement(
         admin_id,
@@ -6186,30 +6442,32 @@ def payroll_fnf_settlement_update(settlement_id):
         return jsonify({"success": False, "message": "Access denied"}), 403
 
     data = request.get_json() or {}
-    status = (data.get("status") or "").strip()
-    if not status:
-        return jsonify({"success": False, "message": "status is required"}), 400
-
+    if data.get("status") != "finalized":
+        return jsonify(success=False, message="Only Finance may record settlement payments."), 403
+    target = db.session.query(FnfSettlement.admin_id).filter_by(id=settlement_id).first()
+    if not target or not admin_id_in_tenant(target.admin_id):
+        return jsonify(success=False, message="Settlement not found"), 404
+    tenant_admin_query().filter(Admin.id == target.admin_id).with_for_update().one()
+    row = FnfSettlement.query.filter_by(id=settlement_id).with_for_update().first()
+    if not row or not admin_id_in_tenant(row.admin_id):
+        return jsonify(success=False, message="Settlement not found"), 404
+    if row.admin_id == viewer.id:
+        return jsonify(success=False, message="Another preparer must finalize your settlement."), 403
+    from .finance_controls import record
     try:
-        row = db.session.get(FnfSettlement, settlement_id)
-        if not row or not admin_id_in_tenant(row.admin_id):
-            return jsonify({"success": False, "message": "Settlement not found"}), 404
-        prev_status = (row.status or "").strip().lower()
-        row = update_fnf_settlement_status(settlement_id, status)
+        if FnfSettlement.query.filter_by(admin_id=row.admin_id, last_working_day=row.last_working_day).filter(
+                FnfSettlement.id != row.id, FnfSettlement.status != "draft").with_for_update().first():
+            raise ValueError("Another settlement for this exit was already finalized.")
+        update_fnf_settlement_status(settlement_id, "finalized")
+        # Preserve earlier previews for audit without leaving unpayable drafts in either queue.
+        FnfSettlement.query.filter_by(admin_id=row.admin_id, last_working_day=row.last_working_day,
+                                      status="draft").filter(FnfSettlement.id != row.id).update(
+            {"status": "superseded"}, synchronize_session=False)
+        record("settlement", row.id, "finalized", viewer.id)
         db.session.commit()
-    except ValueError as e:
+    except ValueError as exc:
         db.session.rollback()
-        return jsonify({"success": False, "message": str(e)}), 400
-
-    new_status = (status or "").strip().lower()
-    if new_status in ("paid", "settled", "completed") and prev_status not in ("paid", "settled", "completed"):
-        try:
-            from .exit_interview_service import send_fnf_paid_documents_to_employee
-
-            send_fnf_paid_documents_to_employee(settlement_id, created_by_admin_id=viewer.id)
-            db.session.commit()
-        except Exception:
-            db.session.rollback()
+        return jsonify(success=False, message=str(exc)), 409
 
     return jsonify({"success": True, "settlement": row.to_dict()}), 200
 
@@ -6296,3 +6554,10 @@ def update_salary_revision_request(req_id):
         row.notes = (data.get("notes") or "").strip() or row.notes
     db.session.commit()
     return jsonify({"success": True, "request": row.to_dict()}), 200
+
+
+@Accounts.route("/payroll/openings", methods=["GET", "POST"])
+@jwt_required()
+def payroll_openings():
+    from .opening_service import opening_queue
+    return opening_queue(finance=False)

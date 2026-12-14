@@ -80,6 +80,13 @@ def transition_payroll_status(
     if to_status == from_status:
         return
 
+    if to_status == "paid":
+        from .finance_controls import deduction_exceptions
+        if deduction_exceptions(row):
+            raise ValueError("Submit manual deductions in a payroll batch for independent Finance review.")
+        payroll_tds.validate_payment(row)
+        from .payroll_lifecycle_service import apply_loan_recovery_after_payroll
+        apply_loan_recovery_after_payroll(row.admin_id, float(row.loan_recovery_final or 0))
     row.status = to_status
     row.status_changed_at = datetime.now()
     row.status_changed_by_admin_id = actor_admin_id
@@ -104,7 +111,10 @@ def compute_statutory_bonus_amount(
     *,
     payout_mode: str = "monthly",
 ) -> float:
-    ctc = CTCBreakup.query.filter_by(admin_id=admin_id).first()
+    from types import SimpleNamespace
+    from .ctc_revision_service import resolve_ctc_snapshot_for_month
+    snapshot = resolve_ctc_snapshot_for_month(admin_id, int(row.year), int(row.month_num))
+    ctc = SimpleNamespace(**snapshot) if snapshot else None
     if not ctc:
         return 0.0
     basic = float(ctc.basic_salary or 0)
@@ -139,7 +149,7 @@ def apply_statutory_bonus_to_row(
     amount = compute_statutory_bonus_amount(row.admin_id, row, payout_mode=payout_mode)
     row.statutory_bonus_computed = amount
     row.statutory_bonus_final = amount
-    payroll_tds.recompute_payroll_deduction_totals(row)
+    payroll_tds.apply_tds_to_payroll_row(row)
     after = snapshot_payroll_fields(row)
     changes = diff_payroll_fields(before, after)
     log_payroll_audit(

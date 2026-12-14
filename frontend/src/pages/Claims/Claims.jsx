@@ -194,6 +194,8 @@ export const Claims = () => {
               amount: item.amount,
               currency: item.currency,
               status: item.status,
+              payout: claim.payout_status === 'paid' ? 'Paid' : claim.payout_status === 'hold' ? 'On hold'
+                : claim.accounts_verified ? 'Awaiting Finance' : claim.items.every(line => line.status === 'Approved') ? 'Awaiting Accounts' : null,
               file: item.file,
               travelFrom: claim.travel_from_date,
               travelTo: claim.travel_to_date,
@@ -671,6 +673,7 @@ export const Claims = () => {
                         <span className={`claims-status-badge claims-status-${(claim.status || 'pending').toLowerCase()}`}>
                           {(claim.status || 'Pending').toUpperCase()}
                         </span>
+                        {claim.payout && <div>{claim.payout}</div>}
                       </td>
                     </tr>
                   ))

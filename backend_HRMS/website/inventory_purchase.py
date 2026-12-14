@@ -483,9 +483,11 @@ def finance_action(request_id):
         return err
     if not _can_finance(viewer):
         return _err("Finance access required", 403)
-    row = _tenant_query().filter_by(id=request_id).first()
+    row = _tenant_query().filter_by(id=request_id).with_for_update().first()
     if not row:
         return _err("Request not found", 404)
+    if row.manager_admin_id == viewer.id:
+        return _err("A different Finance reviewer must decide this purchase.", 403)
     if row.requested_by_admin_id == viewer.id:
         return _err("Another Finance approver must review a purchase you requested.", 403)
     if row.status != "pending_finance":
@@ -503,6 +505,8 @@ def finance_action(request_id):
     row.finance_name = _display_name(viewer)
     row.finance_remarks = remarks or None
     row.finance_acted_at = utc_now()
+    from .finance_controls import record
+    record("purchase", row.id, action, viewer.id, {"reason": remarks[:500]})
     row.status = "finance_approved" if action == "approve" else "finance_rejected"
     db.session.commit()
     try:

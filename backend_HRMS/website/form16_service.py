@@ -56,7 +56,7 @@ def build_quarterly_tds_schedule(admin_id: int, financial_year: str) -> list[dic
         "Q3": {"label": "Oct–Dec", "gross": 0.0, "tds": 0.0},
         "Q4": {"label": "Jan–Mar", "gross": 0.0, "tds": 0.0},
     }
-    for row in MonthlyPayroll.query.filter_by(admin_id=admin_id).all():
+    for row in payroll_tds.settled_rows(admin_id, fy):
         try:
             y = int(row.year)
             m = int(row.month_num)
@@ -66,7 +66,7 @@ def build_quarterly_tds_schedule(admin_id: int, financial_year: str) -> list[dic
         if not (fy_start <= d <= fy_end):
             continue
         q = _quarter_for_month(m)
-        quarters[q]["gross"] += float(row.gross_salary_for_month or 0)
+        quarters[q]["gross"] += payroll_tds.taxable_pay(row)
         quarters[q]["tds"] += float(
             row.tds_final if row.tds_final is not None else row.tds_computed or 0
         )
@@ -109,7 +109,7 @@ def build_chapter_via_schedule(deductions: dict | None) -> list[dict]:
 
 def _latest_uploaded_figures(admin_id: int, financial_year: str) -> dict | None:
     row = (
-        Form16.query.filter_by(admin_id=admin_id, financial_year=financial_year)
+        Form16.query.filter_by(admin_id=admin_id).filter(Form16.financial_year.in_(tax_decl.year_keys(financial_year)))
         .order_by(Form16.id.desc())
         .first()
     )
@@ -139,7 +139,7 @@ def _latest_uploaded_figures(admin_id: int, financial_year: str) -> dict | None:
 def list_form16_certificates(admin_id: int, financial_year: str) -> list[dict]:
     fy = tax_decl.normalize_financial_year(financial_year)
     rows = (
-        Form16.query.filter_by(admin_id=admin_id, financial_year=fy)
+        Form16.query.filter_by(admin_id=admin_id).filter(Form16.financial_year.in_(tax_decl.year_keys(fy)))
         .order_by(Form16.created_at.desc(), Form16.id.desc())
         .all()
     )
@@ -236,13 +236,12 @@ def build_form16_summary(admin_id: int, financial_year: str | None = None) -> di
         raise ValueError("CTC breakup not found or gross salary is zero")
 
     ytd_gross, ytd_tds = payroll_tds.payroll_ytd_in_financial_year(admin_id, fy)
-    tds_inputs = tax_decl.resolved_tds_inputs_for_projection(
-        admin_id, fy, profile, use_declaration=True
-    )
+    tds_inputs = payroll_tds.resolved_tds_inputs_for_payroll(admin_id, fy, profile)
     doj = _parse_doj(profile, admin)
     monthly_ptax = float(ctc.ptax or 0) * 12
 
     projection = run_tds_projection(
+        payroll_basis=payroll_tds.annual_basis(admin_id, fy, date.today(), joining=doj),
         monthly_gross=float(ctc.gross_salary or 0),
         monthly_basic=float(ctc.basic_salary or 0),
         monthly_hra=float(ctc.hra or 0),
@@ -333,7 +332,17 @@ def build_form16_summary(admin_id: int, financial_year: str | None = None) -> di
             "Official Form 16 from TRACES may be uploaded separately by Accounts."
         ),
     }
+    if int(fy[:4]) >= 2026:
+        payload["certificate_form"] = "Form 130"
+        payload["statement_form"] = "Form 138"
+        payload["disclaimer"] = "Internal reconciliation only. Obtain the official Form 130 from TRACES."
     payload["reconciliation"] = build_form16_reconciliation(admin_id, fy, payload)
+    payload["tax_review"] = {
+        "warnings": projection.get("warnings", []),
+        "remaining_tax": projection["tds"]["remaining_tax"],
+        "excess_withheld": projection["tds"]["excess_withheld"],
+        "proof_basis": (tds_inputs.get("declaration_source") or {}).get("tds_basis"),
+    }
     payload["certificates"] = list_form16_certificates(admin_id, fy)
     return payload
 
@@ -357,7 +366,7 @@ def generate_form16_summary_pdf(admin_id: int, financial_year: str | None = None
         y -= size + 2
 
     line(summary["employer"]["name"], bold=True, size=14)
-    line(f"Form 16 Part A & B — FY {summary['financial_year']}")
+    line(f"{summary.get('certificate_form', 'Form 16')} reconciliation — {summary['financial_year']}")
     line(f"Generated: {summary['generated_at']}")
     y -= 8
 

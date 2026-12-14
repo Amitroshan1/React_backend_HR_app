@@ -16,6 +16,7 @@ export function TaxDeclarationReviewDetail({ apiBase = "/api/accounts", declId, 
     const [loading, setLoading] = useState(true);
     const [reviewComment, setReviewComment] = useState("");
     const [reviewing, setReviewing] = useState(false);
+    const [reviewedAmounts, setReviewedAmounts] = useState({});
 
     const loadDetail = useCallback(async () => {
         if (!declId) return;
@@ -27,6 +28,7 @@ export function TaxDeclarationReviewDetail({ apiBase = "/api/accounts", declId, 
             const { ok, data } = await parseApiResponse(res);
             if (!ok || !data.success) throw new Error(data.message || "Failed to load declaration");
             setDetail(data);
+            setReviewedAmounts({});
             setReviewComment("");
         } catch (err) {
             notifyError(err.message || "Unable to load declaration detail");
@@ -85,6 +87,7 @@ export function TaxDeclarationReviewDetail({ apiBase = "/api/accounts", declId, 
                 headers: jsonAuthHeaders(),
                 body: JSON.stringify({
                     action,
+                    reviewed_amounts: reviewedAmounts,
                     comment: remark || undefined,
                     rejection_reason: remark || undefined,
                 }),
@@ -359,6 +362,9 @@ export function TaxDeclarationReviewDetail({ apiBase = "/api/accounts", declId, 
                         employee={employee}
                         history={detail?.history}
                         footer={combinedFooter}
+                        reviewedAmounts={reviewedAmounts}
+                        onAdjust={caps.can_verify_final_proof || caps.can_resubmit_final_proof
+                            ? (id, value) => setReviewedAmounts(prev => ({ ...prev, [id]: value })) : null}
                     />
                 )}
 

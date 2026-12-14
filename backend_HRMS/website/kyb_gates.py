@@ -33,6 +33,7 @@ ACCOUNTS_KYB_PATH_MARKERS = (
     "/payroll/apply-arrears",
     "/payroll/list",
     "/payroll/history",
+    "/payroll/openings",
     "/payroll/loans",
     "/payroll/leave-encashment",
     "/payroll/fnf",

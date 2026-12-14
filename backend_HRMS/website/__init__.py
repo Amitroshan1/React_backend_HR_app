@@ -2511,6 +2511,10 @@ def create_app():
         try:
             from .models.payroll_batch import PayrollBatch, PayrollBatchMember
 
+            from .models.finance_event import FinanceEvent
+            from .models.payroll_opening import PayrollOpening
+            PayrollOpening.__table__.create(bind=db.engine, checkfirst=True)
+            FinanceEvent.__table__.create(bind=db.engine, checkfirst=True)
             PayrollBatch.__table__.create(bind=db.engine, checkfirst=True)
             PayrollBatchMember.__table__.create(bind=db.engine, checkfirst=True)
         except Exception as e:
@@ -2680,6 +2684,11 @@ def create_app():
                     with db.engine.begin() as conn:
                         conn.execute(stmt)
                     app.logger.info("Added column %s.%s", table, col)
+
+            history_table = TaxDeclarationApprovalHistory.__tablename__
+            if "approved_snapshot" not in {c["name"] for c in insp.get_columns(history_table)}:
+                with db.engine.begin() as conn:
+                    conn.execute(text("ALTER TABLE tax_approval_history ADD COLUMN approved_snapshot JSON NULL"))
 
             item_table = TaxDeclarationItem.__tablename__
             if item_table in insp.get_table_names():

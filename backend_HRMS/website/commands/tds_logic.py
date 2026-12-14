@@ -350,6 +350,8 @@ def run_tds_projection(
     ptax_annual: float = 0,
     as_of: date | None = None,
     rules_override: dict | None = None,
+    payroll_basis: dict | None = None,
+    rent_periods: dict | None = None,
 ) -> dict[str, Any]:
     as_of = as_of or date.today()
     fy = financial_year or financial_year_for_date(as_of)
@@ -363,6 +365,11 @@ def run_tds_projection(
         ytd_gross=ytd_gross,
         as_of=as_of,
     )
+    if payroll_basis is not None:
+        gross_proj.update(projected_annual_gross=payroll_basis["gross"], ytd_gross=payroll_basis["ytd"],
+                          months_remaining=len(payroll_basis["remaining"]))
+        ytd_tds = payroll_basis["deducted"]
+        ptax_annual = payroll_basis["pt"]
     projected_gross = gross_proj["projected_annual_gross"]
     prev_taxable = max(0.0, float(previous_employer_taxable or 0))
     basic_annual = monthly_basic * 12
@@ -370,6 +377,12 @@ def run_tds_projection(
     salary_for_nps = basic_annual + da_annual
     hra_annual = monthly_hra * 12
     epf_annual = monthly_epf * 12
+    if payroll_basis is not None:
+        basic_annual = payroll_basis["basic"]
+        hra_annual = payroll_basis["hra"]
+        epf_annual = payroll_basis["epf"]
+        salary_for_nps = basic_annual + payroll_basis["da"]
+        employer_nps_annual = payroll_basis.get("employer_nps", employer_nps_annual)
     age = age_years(date_of_birth, as_of)
 
     standard_deduction = float(rules.get("standard_deduction", 0))
@@ -387,25 +400,10 @@ def run_tds_projection(
 
     ccd2_pct = float(rules.get("section_80ccd2_pct_of_salary") or (14 if regime == "new" else 10))
     nps_cap = salary_for_nps * ccd2_pct / 100.0 if salary_for_nps > 0 else 0.0
-    declared_nps = 0.0
-    declared_other_new = 0.0
+    # Employer contributions come exclusively from the approved salary ledger.
+    section_80ccd2_allowed = min(nps_cap, max(0.0, float(employer_nps_annual or 0)))
     if regime == "new":
-        declared_nps = max(0.0, float(new_regime_deductions or 0))
-        # Declaration total may mix NPS + other; CTC auto-fill is the NPS floor.
-        auto_nps = max(0.0, float(employer_nps_annual or 0))
-        if declared_nps <= auto_nps:
-            section_80ccd2_allowed = min(nps_cap, auto_nps)
-            declared_other_new = 0.0
-        else:
-            section_80ccd2_allowed = min(nps_cap, auto_nps)
-            declared_other_new = max(0.0, declared_nps - auto_nps)
-        if auto_nps <= 0:
-            section_80ccd2_allowed = min(nps_cap, declared_nps)
-            declared_other_new = 0.0
-        new_regime_allowed = _round2(section_80ccd2_allowed + declared_other_new)
-    else:
-        auto_nps = max(0.0, float(employer_nps_annual or 0))
-        section_80ccd2_allowed = min(nps_cap, auto_nps)
+        new_regime_allowed = _round2(section_80ccd2_allowed)
 
     if regime == "old":
         hra_exemption = compute_hra_exemption(
@@ -415,6 +413,13 @@ def run_tds_projection(
             is_metro=is_metro,
             rules=rules,
         )
+        if rent_periods and payroll_basis and "hra_months" in payroll_basis:
+            hra_exemption = _round2(sum(
+                compute_hra_exemption(basic_annual=salary["basic"], hra_annual=salary["hra"],
+                                      rent_paid_annual=rent_periods[month]["amount"],
+                                      is_metro=rent_periods[month]["metro"], rules=rules)
+                for month, salary in payroll_basis["hra_months"].items() if month in rent_periods
+            ))
         cap_80c = float(rules.get("section_80c_cap", 150000))
         section_80c = min(cap_80c, epf_annual + max(0.0, section_80c_extra))
         self_cap = float(rules.get("section_80d_self_cap", 25000))
@@ -478,6 +483,8 @@ def run_tds_projection(
         annual_tax - float(previous_employer_tds or 0) - float(ytd_tds or 0),
     )
     remaining_months = months_remaining_in_fy(fy, as_of)
+    if payroll_basis is not None:
+        remaining_months = len(payroll_basis["remaining"])
     monthly_tds = _round0(remaining_tax / remaining_months) if remaining_months > 0 else 0.0
 
     schedule = []
@@ -485,7 +492,8 @@ def run_tds_projection(
     for m in FY_MONTH_ORDER:
         y = fy_start.year if m >= 4 else fy_start.year + 1
         month_date = date(y, m, 1)
-        if month_date < date(as_of.year, as_of.month, 1):
+        if (month_date < date(as_of.year, as_of.month, 1) or
+                (payroll_basis is not None and month_date.strftime("%Y-%m") not in payroll_basis["remaining"])):
             schedule.append({
                 "month": month_date.strftime("%Y-%m"),
                 "month_label": month_date.strftime("%b %Y"),
@@ -501,6 +509,13 @@ def run_tds_projection(
             })
 
     warnings = []
+    excess = max(0.0, float(previous_employer_tds or 0) + float(ytd_tds or 0) - annual_tax)
+    if excess > 0.5:
+        warnings.append(f"Withholding exceeds projected tax by INR {excess:,.2f}. Review before year-end.")
+    if not remaining_months and remaining_tax > 0.5:
+        warnings.append(f"INR {remaining_tax:,.2f} remains due with no salary months left. Finance review required.")
+    if payroll_basis and payroll_basis["missing"]:
+        warnings.append("Check missing salary history for " + ", ".join(payroll_basis["missing"]))
     if not (pan or "").strip():
         warnings.append("PAN is missing — TDS may be deducted at higher rate under IT rules.")
     if not tax_regime:
@@ -546,6 +561,7 @@ def run_tds_projection(
             "previous_employer_taxable": _round2(prev_taxable),
             "previous_employer_tds": _round2(float(previous_employer_tds or 0)),
             "ytd_tds": _round2(float(ytd_tds or 0)),
+            "excess_withheld": _round2(excess),
             "remaining_tax": _round2(remaining_tax),
             "remaining_months": remaining_months,
             "monthly_tds": monthly_tds,

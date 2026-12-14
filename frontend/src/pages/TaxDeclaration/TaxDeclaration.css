@@ -1585,3 +1585,11 @@
     grid-template-columns: 1fr;
   }
 }
+
+.tax-basis {background:#eff9f7;border:1px solid #c6e5e0;color:#09675e;border-radius:14px;padding:18px;margin-bottom:20px}
+.tax-basis > div {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,170px),1fr));gap:16px;margin-top:14px}
+.tax-basis span {color:#49637b;font-size:13px}
+.tax-basis b {display:block;color:#152b3f;font-size:17px;margin-top:4px;overflow-wrap:anywhere;font-variant-numeric:tabular-nums}
+.tax-basis small {display:block;color:#854b08;margin-top:12px}
+
+.tax-file-link {color:#09675e;background:none;border:none;text-decoration:underline;cursor:pointer;overflow-wrap:anywhere;font:inherit;padding:4px 0;text-align:left}

@@ -44,6 +44,8 @@ def sum_payroll_ytd(rows, *, through_year: int, through_month: int) -> dict:
         "gross_salary_for_month",
         "arrears_gross_final",
         "leave_encashment_final",
+        "statutory_bonus_final",
+        "reimbursement_final",
         "epf_final",
         "esic_final",
         "ptax_final",
@@ -80,13 +82,17 @@ def sum_payroll_ytd(rows, *, through_year: int, through_month: int) -> dict:
         totals["gross_salary_for_month"] += gross
         totals["arrears_gross_final"] += arrears
         totals["leave_encashment_final"] += encash
-        totals["total_gross"] += gross + arrears + encash
+        totals["statutory_bonus_final"] += _g("statutory_bonus_final")
+        totals["reimbursement_final"] += _g("reimbursement_final")
+        totals["total_gross"] += gross + arrears + encash + _g("statutory_bonus_final") + _g("reimbursement_final")
         totals["epf_final"] += _g("epf_final")
         totals["esic_final"] += _g("esic_final")
         totals["ptax_final"] += _g("ptax_final")
         totals["lwf_final"] += _g("lwf_final")
         totals["loan_recovery_final"] += _g("loan_recovery_final")
-        tds = _g("tds_final") if _g("tds_final") else _g("tds_computed")
+        final = row.get("tds_final") if isinstance(row, dict) else getattr(row, "tds_final", None)
+        tds = _g("tds_computed") if final is None else float(final)
+        totals["tds_computed"] += _g("tds_computed")
         totals["tds_final"] += tds
         totals["net_salary_final"] += _g("net_salary_final")
 

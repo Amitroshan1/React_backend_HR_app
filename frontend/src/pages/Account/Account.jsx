@@ -1,11 +1,14 @@
+import { OpeningBalances } from "../Finance/OpeningBalances";
+import { SettlementQueue } from "../Finance/SettlementQueue";
+import { PaymentConfirmation } from "../Finance/PaymentConfirmation";
 import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
-import { useSearchParams } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import { useRefreshOnNavigate } from '../../hooks/useRefreshOnNavigate';
-import { 
-  Users, FileText, TrendingUp, Download, 
-  Send, Calculator, ChevronDown, ChevronRight, 
+import {
+  Users, FileText, TrendingUp, Download,
+  Send, Calculator, ChevronDown, ChevronRight,
   ArrowLeft, Upload, FileCheck, Receipt, Landmark,
-  Shield, Wallet, Building2, Scale, X
+  Shield, Wallet, Building2, Settings, X
 } from 'lucide-react';
 import './Account.css';
 import PayableDays from './PayableDays';
@@ -25,7 +28,7 @@ import {
   formatFinancialYearInput,
   isValidFinancialYear,
 } from '../../utils/financialYear';
-import { notifyApiFailure, notifySuccess } from '../../utils/notify';
+import { notifyApiFailure, notifySuccess, notifyError } from '../../utils/notify';
 import { getAccessToken } from "../../utils/authSession";
 import { errorFromApiResponse, getApiErrorMessage, readJsonResponse } from '../../utils/apiError';
 import { isLikelyNetworkError, NO_INTERNET_MESSAGE } from '../../utils/networkStatus';
@@ -189,6 +192,8 @@ const ACCOUNT_VIEWS = new Set([
   'complianceExports',
   'payrollLifecycle',
   'expenseClaims',
+  'settlementDrafts',
+  'openingBalances',
   'taxDeclarations',
   'taxDeclarationDetail',
   'addForm16',
@@ -215,10 +220,6 @@ function resolveStoredAccountView() {
   const hasDeptCircle = Boolean(ctx?.selectedDept && ctx?.selectedCircle);
 
   if (!ACCOUNT_VIEWS.has(view)) {
-    return { view: 'main', taxDeclId: null };
-  }
-
-  if (view === 'expenseClaims') {
     return { view: 'main', taxDeclId: null };
   }
 
@@ -270,6 +271,8 @@ export const Account = ()  => {
   );
 
   const canEditAccountsProfile = isHr || isAccountsDept;
+  const canManagePolicy = hasFeature('account_ctc_breakup') && (canEditAccountsProfile ||
+    String(userData?.user?.emp_type || '').trim().toLowerCase() === 'admin');
 
   const initialAccountContext = getStoredAccountContext();
   const initialViewState = resolveStoredAccountView();
@@ -316,7 +319,7 @@ export const Account = ()  => {
   const [attendanceDownloadMode, setAttendanceDownloadMode] = useState('accounts'); // 'accounts' or 'client'
   const [empHeaderMenu, setEmpHeaderMenu] = useState(null); // 'bulk' | 'payroll' | null
   const empHeaderToolbarRef = useRef(null);
-  
+
   // Form States
   const [payslipMonth, setPayslipMonth] = useState('January');
   const [payslipYear, setPayslipYear] = useState('2024');
@@ -370,9 +373,13 @@ export const Account = ()  => {
   const [payrollHistoryLoading, setPayrollHistoryLoading] = useState(false);
   const [payrollHistoryError, setPayrollHistoryError] = useState('');
   const [expenseClaims, setExpenseClaims] = useState([]);
+  const [claimPage, setClaimPage] = useState(1);
+  const [moreClaims, setMoreClaims] = useState(false);
+  const claimRequest = useRef(0);
   const [expenseClaimsLoading, setExpenseClaimsLoading] = useState(false);
   const [expenseClaimsError, setExpenseClaimsError] = useState('');
-  const [expenseClaimFilters, setExpenseClaimFilters] = useState({
+  const setExpenseClaimFilters = value => { setClaimPage(1); updateClaimFilters(value); };
+  const [expenseClaimFilters, updateClaimFilters] = useState({
     circle: 'All',
     emp_type: 'All',
     month_year: '',
@@ -383,10 +390,6 @@ export const Account = ()  => {
     emp_types: [],
   });
   const [expandedClaimIds, setExpandedClaimIds] = useState({});
-  const [claimLineActionModal, setClaimLineActionModal] = useState(null);
-  const [claimRejectionReason, setClaimRejectionReason] = useState('');
-  const [claimLineActionLoading, setClaimLineActionLoading] = useState(null);
-  const [claimLineActionError, setClaimLineActionError] = useState('');
   const [claimExcelDownloading, setClaimExcelDownloading] = useState(null);
   const [bulkForm16Year, setBulkForm16Year] = useState(defaultFinancialYear);
   const [bulkForm16Files, setBulkForm16Files] = useState([]);
@@ -434,13 +437,13 @@ export const Account = ()  => {
   const [ctcReimbursementMonthly, setCtcReimbursementMonthly] = useState('');
   const [ctcPtaxState, setCtcPtaxState] = useState('MH');
   const [ctcPolicy, setCtcPolicy] = useState(null);
-  const [ctcPolicySaving, setCtcPolicySaving] = useState(false);
-  const [ctcPolicyDraft, setCtcPolicyDraft] = useState(null);
-  const [ctcPolicyOpen, setCtcPolicyOpen] = useState(true);
+  const [ctcMode, setCtcMode] = useState('auto');
+  const [ctcCalculating, setCtcCalculating] = useState(false);
+  const [ctcReady, setCtcReady] = useState(false);
+  const ctcLoadId = useRef(0);
+  const historyDialog = useRef(null);
   const [ctcPendingRequest, setCtcPendingRequest] = useState(null);
-  const [ctcAdoptBusy, setCtcAdoptBusy] = useState(false);
-  const [ctcRecalcCount, setCtcRecalcCount] = useState(0);
-  const [ctcRecalcPrevCap, setCtcRecalcPrevCap] = useState(null);
+
   const [ctcPdfDownloading, setCtcPdfDownloading] = useState(false);
   const [ctcMonth, setCtcMonth] = useState(() => {
     const d = new Date();
@@ -497,7 +500,7 @@ export const Account = ()  => {
   const [ctcLoading, setCtcLoading] = useState(false);
   const [ctcError, setCtcError] = useState('');
   const [ctcSuccess, setCtcSuccess] = useState('');
-  const [ctcHistoryExpanded, setCtcHistoryExpanded] = useState(true);
+
   const [ctcHistory, setCtcHistory] = useState([]);
   const [ctcHistoryLoading, setCtcHistoryLoading] = useState(false);
   const [ctcHistoryError, setCtcHistoryError] = useState('');
@@ -517,8 +520,7 @@ export const Account = ()  => {
     is_metro: false,
     previous_employer_tds: '',
   });
-  const ctcApplyingReverseRef = useRef(false);
-  const ctcWantsReverseRef = useRef(false);
+
 
   // Employee Accounts Profile (new model) - tied to selected employee in "Bank Details"
   const [accountsProfileForm, setAccountsProfileForm] = useState({
@@ -627,6 +629,18 @@ export const Account = ()  => {
     ];
 
     if (isAccountsDept) {
+      base.push({
+        title: 'Expense Claims', value: 'Review', subtitle: 'Verify manager-approved receipts',
+        icon: <Receipt size={20} />, clickable: true, onClick: () => setCurrentView('expenseClaims'),
+      });
+      if (hasFeature('account_payroll')) base.push({
+        title: 'Settlement drafts', value: 'Review', subtitle: 'Include exited employees',
+        icon: <FileCheck size={20} />, clickable: true, onClick: () => setCurrentView('settlementDrafts'),
+      });
+      if (hasFeature('account_payroll')) base.push({
+        title: 'Opening balances', value: 'Add', subtitle: 'Reconcile prior salary and TDS',
+        icon: <Receipt size={20} />, clickable: true, onClick: () => setCurrentView('openingBalances'),
+      });
       const pending = nocSummary.pending;
       const total = nocSummary.total;
       base.push({
@@ -889,6 +903,7 @@ export const Account = ()  => {
   const loadExpenseClaims = async () => {
     const token = getAccessToken();
     if (!token) return;
+    const current = ++claimRequest.current;
     setExpenseClaimsLoading(true);
     setExpenseClaimsError('');
     try {
@@ -905,6 +920,7 @@ export const Account = ()  => {
       if (expenseClaimFilters.q.trim()) {
         params.set('q', expenseClaimFilters.q.trim());
       }
+      params.set("page", String(claimPage));
       const response = await fetch(`${API_BASE_URL}/expense-claims?${params.toString()}`, {
         method: 'GET',
         headers: { Authorization: `Bearer ${token}` },
@@ -913,15 +929,30 @@ export const Account = ()  => {
       if (!response.ok || !result.success) {
         throw new Error(result.message || 'Failed to load expense claims');
       }
+      if (current !== claimRequest.current) return;
+      setMoreClaims(Boolean(result.has_more));
       setExpenseClaims(result.claims || []);
       setExpenseClaimFilterOptions(result.filter_options || { circles: [], emp_types: [] });
     } catch (error) {
+      if (current !== claimRequest.current) return;
       console.error('Expense claims error:', error);
       setExpenseClaims([]);
       setExpenseClaimsError(error.message || 'Unable to load expense claims');
     } finally {
-      setExpenseClaimsLoading(false);
+      if (current === claimRequest.current) setExpenseClaimsLoading(false);
     }
+  };
+
+  const verifyClaim = async id => {
+    try {
+      const res = await fetch(API_BASE_URL + '/expense-claims/' + id + '/verify', {
+        method: 'POST', headers: { Authorization: 'Bearer ' + getAccessToken() }
+      });
+      const result = await res.json();
+      if (!res.ok) throw new Error(result.message);
+      notifySuccess('Claim verified for Finance.');
+      await loadExpenseClaims();
+    } catch (err) { notifyError(err.message || 'Verification failed'); }
   };
 
   const toggleClaimExpanded = (claimId) => {
@@ -988,90 +1019,6 @@ export const Account = ()  => {
     } finally {
       setClaimExcelDownloading(null);
     }
-  };
-
-  const updateClaimLineItemInState = (claimId, lineItemId, patch, claimStatus) => {
-    setExpenseClaims((prev) =>
-      prev.map((claim) => {
-        if (claim.id !== claimId) return claim;
-        const line_items = (claim.line_items || []).map((li) =>
-          li.id === lineItemId ? { ...li, ...patch } : li
-        );
-        return {
-          ...claim,
-          line_items,
-          status: claimStatus || claim.status,
-        };
-      })
-    );
-  };
-
-  const actOnClaimLineItem = async (claimId, lineItemId, action, rejectionReason = '') => {
-    const token = getAccessToken();
-    if (!token) {
-      alert('Session expired. Please login again.');
-      return;
-    }
-    setClaimLineActionLoading(lineItemId);
-    setClaimLineActionError('');
-    try {
-      const response = await fetch(`${API_BASE_URL}/expense-claims/line-items/${lineItemId}/action`, {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${token}`,
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
-          action,
-          rejection_reason: rejectionReason || undefined,
-        }),
-      });
-      const result = await response.json();
-      if (!response.ok || !result.success) {
-        throw new Error(result.message || 'Unable to update claim item');
-      }
-      updateClaimLineItemInState(
-        claimId,
-        lineItemId,
-        {
-          status: result.line_item?.status,
-          rejection_reason: result.line_item?.rejection_reason || null,
-        },
-        result.claim_status
-      );
-      setClaimLineActionModal(null);
-      setClaimRejectionReason('');
-    } catch (error) {
-      setClaimLineActionError(error.message || 'Unable to update claim item');
-    } finally {
-      setClaimLineActionLoading(null);
-    }
-  };
-
-  const handleApproveClaimLineItem = (claimId, lineItemId) => {
-    if (!window.confirm('Approve this expense line item?')) return;
-    actOnClaimLineItem(claimId, lineItemId, 'approve');
-  };
-
-  const handleOpenRejectClaimModal = (claimId, lineItemId) => {
-    setClaimLineActionError('');
-    setClaimRejectionReason('');
-    setClaimLineActionModal({ claimId, lineItemId });
-  };
-
-  const handleConfirmRejectClaimLineItem = () => {
-    if (!claimLineActionModal) return;
-    const reason = claimRejectionReason.trim();
-    if (!reason) {
-      setClaimLineActionError('Please enter a reason for rejection.');
-      return;
-    }
-    actOnClaimLineItem(
-      claimLineActionModal.claimId,
-      claimLineActionModal.lineItemId,
-      'reject',
-      reason
-    );
   };
 
   const handleDownloadAttendanceExcel = () => {
@@ -1218,8 +1165,8 @@ export const Account = ()  => {
         pran: p.pran || '',
       });
       setRegimeOverrideForm({
-        tax_regime: normalizeTaxRegimeLabel(p.tax_regime_override || p.tax_regime),
-        reason: p.tax_regime_override_reason || '',
+        tax_regime: normalizeTaxRegimeLabel(p.active_tax_regime_override || p.tax_regime),
+        reason: p.active_tax_regime_override ? (p.tax_regime_override_reason || '') : '',
       });
       if (!profileJson.profile) {
         setAccountsProfileSuccess('No Accounts Profile yet. Fill details and click Save.');
@@ -1272,76 +1219,6 @@ export const Account = ()  => {
     }
   };
 
-  const loadCtcPolicy = async () => {
-    const token = getAccessToken();
-    if (!token) return;
-    try {
-      const response = await fetch(`${API_BASE_URL}/ctc-policy`, {
-        method: 'GET',
-        headers: { Authorization: `Bearer ${token}` },
-      });
-      const result = await response.json();
-      if (response.ok && result.success) {
-        setCtcPolicy(result.policy || null);
-        if (!ctcPolicyDraft) {
-          setCtcPolicyDraft(result.policy || null);
-        }
-      }
-    } catch (error) {
-      console.error('CTC policy load error:', error);
-    }
-    await refreshCtcRecalcCount();
-  };
-
-  const refreshCtcRecalcCount = async () => {
-    const token = getAccessToken();
-    if (!token) return;
-    try {
-      const response = await fetch(`${API_BASE_URL}/ctc-policy/recalc-candidates`, {
-        headers: { Authorization: `Bearer ${token}` },
-      });
-      const result = await response.json();
-      if (response.ok && result.success) {
-        setCtcRecalcCount((result.candidates || []).length);
-        setCtcRecalcPrevCap(result.previous_pf_wage_cap_monthly ?? null);
-      }
-    } catch (error) {
-      setCtcRecalcCount(0);
-      setCtcRecalcPrevCap(null);
-    }
-  };
-
-  const handleSaveCtcPolicy = async () => {
-    if (!ctcPolicyDraft) return;
-    const token = getAccessToken();
-    if (!token) {
-      alert('Please login again.');
-      return;
-    }
-    try {
-      setCtcPolicySaving(true);
-      const response = await fetch(`${API_BASE_URL}/ctc-policy`, {
-        method: 'PUT',
-        headers: {
-          Authorization: `Bearer ${token}`,
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify(ctcPolicyDraft),
-      });
-      const result = await response.json();
-      if (!response.ok || !result.success) {
-        throw new Error(result.message || 'Failed to save CTC policy');
-      }
-      setCtcPolicy(result.policy || null);
-      setCtcPolicyDraft(result.policy || null);
-      setCtcSuccess('Company CTC policy saved.');
-      await refreshCtcRecalcCount();
-    } catch (error) {
-      setCtcError(error.message || 'Unable to save CTC policy');
-    } finally {
-      setCtcPolicySaving(false);
-    }
-  };
 
   const handleAdvanceCtcRequest = async (action) => {
     if (!ctcPendingRequest?.id) return;
@@ -1383,47 +1260,28 @@ export const Account = ()  => {
     }
   };
 
-  const handleAdoptStatutoryPack = async (includeRecalc) => {
-    const packId = ctcPolicy?.statutory?.active_pack?.id || ctcPolicyDraft?.active_statutory_pack_id;
-    const latest = (ctcPolicy?.statutory?.packs || []).slice(-1)[0];
-    const id = packId || latest?.id;
-    if (!id) return;
-    const token = getAccessToken();
-    if (!token) return;
-    try {
-      setCtcAdoptBusy(true);
-      setCtcError('');
-      const response = await fetch(`${API_BASE_URL}/ctc-policy/adopt-pack`, {
-        method: 'POST',
-        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ pack_id: id, include_recalc: includeRecalc }),
-      });
-      const result = await response.json();
-      if (!response.ok || !result.success) throw new Error(result.message || 'Adopt failed');
-      if (result.policy) {
-        setCtcPolicy(result.policy);
-        setCtcPolicyDraft(result.policy);
-      }
-      setCtcSuccess(result.message || 'Pack submitted.');
-      await refreshCtcRecalcCount();
-    } catch (error) {
-      setCtcError(error.message || 'Unable to adopt statutory pack');
-    } finally {
-      setCtcAdoptBusy(false);
-    }
-  };
 
   const loadCtcBreakup = async (adminId) => {
     const token = getAccessToken();
     if (!token || !adminId) return;
+    const requestId = ++ctcLoadId.current;
+    setCtcPendingRequest(null);
+    setCtcCalcError('');
+    setCtcReady(false);
     try {
       setCtcLoading(true);
       setCtcError('');
-      const response = await fetch(`${API_BASE_URL}/ctc-breakup/${adminId}`, {
-        method: 'GET',
-        headers: { Authorization: `Bearer ${token}` }
-      });
-      const result = await response.json();
+
+      const headers = { Authorization: 'Bearer ' + token };
+      const [response, policyResponse] = await Promise.all([
+        fetch(API_BASE_URL + '/ctc-breakup/' + adminId, { headers }),
+        fetch(API_BASE_URL + '/ctc-policy', { headers, cache: 'no-store' }),
+      ]);
+      const [result, config] = await Promise.all([response.json(), policyResponse.json()]);
+      if (requestId !== ctcLoadId.current) return;
+      if (!policyResponse.ok || !config.success) throw new Error(config.message || 'Cannot load company rules.');
+      const defaults = config.policy;
+      setCtcPolicy(defaults);
       if (!response.ok || !result.success) {
         throw new Error(result.message || 'Failed to load CTC breakup');
       }
@@ -1432,15 +1290,18 @@ export const Account = ()  => {
         setCtcLoading(false);
         return;
       }
-      const c = result.ctc_breakup || {};
+      const c = result.ctc_breakup || {
+        include_pf_admin_in_ctc: defaults.include_pf_admin_in_ctc, include_edli_in_ctc: defaults.include_edli_in_ctc,
+        include_lwf_in_ctc: defaults.include_lwf_in_ctc, include_statutory_bonus_in_ctc: defaults.include_statutory_bonus_in_ctc,
+      };
+      setCtcMode(c.basic_salary > 0 ? 'custom' : 'auto');
+      setCtcReady(true);
       const basic = Number(c.basic_salary || 0);
       const hraAmt = Number(c.hra || 0);
       setCtcAnnual(
         c.annual_ctc != null && c.annual_ctc !== '' ? String(c.annual_ctc) : '',
       );
-      ctcWantsReverseRef.current = Boolean(
-        c.annual_ctc && Number(c.annual_ctc) > 0 && !(Number(c.basic_salary || 0) > 0),
-      );
+
       setCtcMediclaim(c.mediclaim_yearly != null ? String(c.mediclaim_yearly) : '');
       setCtcVariableAnnual(
         c.variable_ctc_annual != null && c.variable_ctc_annual !== ''
@@ -1466,7 +1327,7 @@ export const Account = ()  => {
       if (c.is_metro_hra === true) setCtcMetroMode('metro');
       else if (c.is_metro_hra === false) setCtcMetroMode('nonmetro');
       else setCtcMetroMode('auto');
-      setCtcPtaxState(c.ptax_state || ctcPolicy?.default_ptax_state || 'MH');
+      setCtcPtaxState(c.ptax_state || defaults.default_ptax_state || 'MH');
       setCtcForm({
         basic_salary: c.basic_salary ?? '',
         dearness_allowance: c.dearness_allowance ?? '',
@@ -1486,7 +1347,7 @@ export const Account = ()  => {
           setCtcHraPct('40');
         }
       } else {
-        setCtcHraPct('40');
+        setCtcHraPct(String(defaults.default_hra_pct ?? 40));
       }
       setCtcEpfMode(c.epf_mode === 'percent' ? 'percent' : 'min');
       setCtcEpfPct(c.epf_pct != null && c.epf_pct !== '' ? String(c.epf_pct) : '');
@@ -1529,6 +1390,8 @@ export const Account = ()  => {
         total_ctc_annual: resolveTotalCtcAnnual(c),
       });
     } catch (error) {
+      if (requestId !== ctcLoadId.current) return;
+      setCtcReady(false);
       console.error('CTC breakup load error:', error);
       setCtcError(error.message || 'Unable to load CTC breakup');
       setCtcForm({
@@ -1560,11 +1423,12 @@ export const Account = ()  => {
       setCtcEpfMode('min');
       setCtcEpfPct('');
     } finally {
-      setCtcLoading(false);
+      if (requestId === ctcLoadId.current) setCtcLoading(false);
     }
   };
 
   const loadCtcHistory = async (adminId) => {
+    const requestId = ctcLoadId.current;
     const token = getAccessToken();
     if (!token || !adminId) {
       setCtcHistory([]);
@@ -1582,13 +1446,14 @@ export const Account = ()  => {
       if (!response.ok || !result.success) {
         throw new Error(result.message || 'Failed to load CTC breakup history');
       }
-      setCtcHistory(result.history || []);
+      if (requestId === ctcLoadId.current) setCtcHistory(result.history || []);
     } catch (error) {
+      if (requestId !== ctcLoadId.current) return;
       console.error('CTC breakup history error:', error);
       setCtcHistory([]);
       setCtcHistoryError(error.message || 'Unable to load CTC breakup history');
     } finally {
-      setCtcHistoryLoading(false);
+      if (requestId === ctcLoadId.current) setCtcHistoryLoading(false);
     }
   };
 
@@ -1647,8 +1512,7 @@ export const Account = ()  => {
     setCtcRevisionNote('');
     setCtcArrearsPreview(null);
     setCurrentView('ctcBreakup');
-    loadCtcBreakup(emp.adminId);
-    loadCtcHistory(emp.adminId);
+
   };
 
   const applyCtcComputed = (computed, derived = {}, inputs = {}) => {
@@ -1740,23 +1604,25 @@ export const Account = ()  => {
   };
 
   useEffect(() => {
-    if (currentView !== 'ctcBreakup') return;
+    if (currentView !== 'ctcBreakup' || !ctcReady) return;
     if (!selectedEmployee?.adminId) return;
     const token = getAccessToken();
     if (!token) return;
 
     const annual = Number(ctcAnnual || 0);
     const basicWage = ctcBasicWage(ctcForm);
-    // Reverse-solve when Annual CTC is set and Basic+DA not yet entered (or user just changed annual).
-    const useReverse = annual > 0 && (ctcWantsReverseRef.current || basicWage <= 0);
+    // Only automatic mode treats fixed annual CTC as the input.
+    const useReverse = ctcMode === 'auto' && annual > 0;
 
-    if (!useReverse && (!basicWage || basicWage <= 0)) {
+    if (!useReverse && (ctcMode === 'auto' || !basicWage || basicWage <= 0)) {
+      setCtcCalculating(false);
       setCtcCalcError('');
       setCtcComputed((p) => ({ ...p, gross_salary: 0, net_salary: 0, deductions_total: 0 }));
       return;
     }
 
     let cancelled = false;
+    setCtcCalculating(true);
     const t = setTimeout(async () => {
       try {
         setCtcCalcError('');
@@ -1777,6 +1643,7 @@ export const Account = ()  => {
           ? {
               admin_id: selectedEmployee.adminId,
               annual_ctc: annual,
+              automatic: true,
               hra_pct: ctcHraPct || 40,
               dearness_allowance: ctcForm.dearness_allowance || 0,
               ...allowancePayload,
@@ -1829,21 +1696,20 @@ export const Account = ()  => {
         const derived = result?.data?.derived || {};
         const inputs = result?.data?.inputs || {};
         if (useReverse) {
-          ctcApplyingReverseRef.current = true;
-          ctcWantsReverseRef.current = false;
+
           applyCtcComputed(computed, derived, inputs);
           if (derived.hra_pct != null) {
             setCtcHraPct(String(derived.hra_pct));
           }
-          requestAnimationFrame(() => {
-            ctcApplyingReverseRef.current = false;
-          });
+
         } else {
           applyCtcComputed(computed, {}, inputs);
         }
       } catch (e) {
         if (cancelled) return;
         setCtcCalcError(e.message || 'CTC calculation failed');
+      } finally {
+        if (!cancelled) setCtcCalculating(false);
       }
     }, 250);
 
@@ -1854,6 +1720,7 @@ export const Account = ()  => {
   }, [
     currentView,
     selectedEmployee?.adminId,
+    ctcMode, ctcReady,
     ctcAnnual,
     ctcMediclaim,
     ctcVariableAnnual,
@@ -1867,9 +1734,9 @@ export const Account = ()  => {
     ctcMetroMode,
     ctcReimbursementMonthly,
     ctcPtaxState,
-    ctcForm.basic_salary,
+    ctcMode === 'auto' ? null : ctcForm.basic_salary,
     ctcForm.dearness_allowance,
-    ctcForm.special_allowance,
+    ctcMode === 'auto' ? null : ctcForm.special_allowance,
     ctcForm.conveyance_allowance,
     ctcForm.medical_allowance,
     ctcForm.lta_allowance,
@@ -1881,9 +1748,13 @@ export const Account = ()  => {
   ]);
 
   useEffect(() => {
-    if (currentView !== 'ctcBreakup') return;
-    loadCtcPolicy();
-  }, [currentView]);
+    if (currentView !== 'ctcBreakup' || !selectedEmployee?.adminId) return;
+    setCtcReady(false);
+    setCtcHistory([]);
+    setCtcPolicy(null);
+    loadCtcBreakup(selectedEmployee.adminId);
+    return () => { ctcLoadId.current += 1; };
+  }, [currentView, selectedEmployee?.adminId]);
 
   useEffect(() => {
     // If user is on the "viewPayslip" page, re-fetch both docs (UploadDoc) and accounts profile.
@@ -1969,10 +1840,7 @@ export const Account = ()  => {
     if (currentView === 'addPayslip' && selectedEmployee?.adminId) {
       loadPayslipHistory(selectedEmployee.adminId);
     }
-    if (currentView === 'ctcBreakup' && selectedEmployee?.adminId) {
-      loadCtcBreakup(selectedEmployee.adminId);
-      loadCtcHistory(selectedEmployee.adminId);
-    }
+
   }, [currentView, selectedEmployee?.adminId]);
 
   useRefreshOnNavigate(() => {
@@ -1982,10 +1850,9 @@ export const Account = ()  => {
   }, [currentView, selectedDept, selectedCircle, attendanceMonth]);
 
   const handleAddForm16Click = (emp) => {
-    const currentYear = new Date().getFullYear();
     setPreviousView(currentView);
     setSelectedEmployee(emp);
-    setForm16FinancialYear(`${currentYear}-${currentYear + 1}`);
+    setForm16FinancialYear(defaultFinancialYear());
     setForm16File(null);
     setForm16History([]);
     setForm16HistoryError('');
@@ -2184,9 +2051,8 @@ export const Account = ()  => {
   };
 
   const handleOpenBulkForm16 = () => {
-    const currentYear = new Date().getFullYear();
     setPreviousView(currentView);
-    setBulkForm16Year(`${currentYear}-${currentYear + 1}`);
+    setBulkForm16Year(defaultFinancialYear());
     setBulkForm16Files([]);
     setBulkForm16UploadResult(null);
     setCurrentView('bulkForm16');
@@ -2470,12 +2336,15 @@ export const Account = ()  => {
           admin_id: adminId,
           separation_date: fnfSeparationDate,
           last_working_day: fnfLastWorkingDay,
+          include_cl_encashment: fnfIncludeCl,
+          notice_recovery_days: Number(fnfNoticeDays || 0),
           settlement: fnfPreview.settlement,
         }),
       });
       const result = await res.json();
       if (!res.ok || !result.success) throw new Error(result.message || 'Failed to save FnF');
-      alert('FnF settlement saved.');
+      setFnfPreview(null);
+      notifySuccess('Settlement draft saved.');
       await loadFnfSettlements(adminId);
     } catch (e) {
       setComplianceError(e?.message || 'Failed to save FnF settlement');
@@ -2496,9 +2365,7 @@ export const Account = ()  => {
       });
       const result = await res.json();
       if (!res.ok || !result.success) throw new Error(result.message || 'Status update failed');
-      if (status === 'paid') {
-        alert('F&F marked as paid. Settlement PDF will be emailed to the employee via a secure link.');
-      }
+      notifySuccess('Settlement finalized for Finance.');
       const adminId = Number(lifecycleEmployeeId);
       if (adminId) await loadFnfSettlements(adminId);
     } catch (e) {
@@ -2609,11 +2476,6 @@ export const Account = ()  => {
         (result.payrolls || []).map((p) => [p.admin_id, p])
       );
 
-      const calcNet = (gross, epf, ptax, esic, lwf, tds, arrears = 0, encash = 0, loan = 0, bonus = 0, reimb = 0) => {
-        const g = Number(gross || 0) + Number(arrears || 0) + Number(encash || 0) + Number(bonus || 0) + Number(reimb || 0);
-        return g - Number(epf || 0) - Number(ptax || 0) - Number(esic || 0) - Number(lwf || 0) - Number(loan || 0) - Number(tds || 0);
-      };
-
       const mapped = (employeesList || []).map((emp) => {
         const p = payrollByAdminId.get(emp.adminId) || {};
         return {
@@ -2621,7 +2483,9 @@ export const Account = ()  => {
           empId: emp.id,
           name: emp.name,
           payroll_id: p.payroll_id,
-          status: p.status || 'draft',
+          status: result.opening_status?.[emp.adminId] ? 'opening' : p.status || 'draft',
+          openingStatus: result.opening_status?.[emp.adminId],
+          requiresRefresh: p.requires_attendance_refresh,
           one_day_salary: Number(p.one_day_salary || 0),
           gross_salary_for_month: Number(p.gross_salary_for_month || 0),
           actual_working_days: Math.max(0, Number(p.actual_working_days || 0)),
@@ -2634,18 +2498,10 @@ export const Account = ()  => {
           loan_recovery_final: Number(p.loan_recovery_final || 0),
           statutory_bonus_final: Number(p.statutory_bonus_final || 0),
           tds_final: Number(p.tds_final || 0),
-          net_salary_final: Number(p.net_salary_final || calcNet(
-            p.gross_salary_for_month,
-            p.epf_final,
-            p.ptax_final,
-            p.esic_final,
-            p.lwf_final,
-            p.tds_final,
-            p.arrears_gross_final,
-            p.leave_encashment_final,
-            p.loan_recovery_final,
-            p.statutory_bonus_final,
-          )),
+          reimbursement_final: Number(p.reimbursement_final || 0),
+          net_salary_final: p.net_salary_final == null ? null : Number(p.net_salary_final),
+          changed: {},
+          overrideReason: '',
         };
       });
 
@@ -2667,7 +2523,7 @@ export const Account = ()  => {
     if (!isUnsignedPayrollInput(raw)) return;
     const next = raw === '.' ? '0.' : raw;
     setPayrollRows((prev) =>
-      prev.map((r) => (r.adminId === adminId ? { ...r, [field]: next } : r))
+      prev.map((r) => (r.adminId === adminId ? { ...r, [field]: next, changed: { ...r.changed, [field]: true } } : r))
     );
   };
 
@@ -2696,7 +2552,7 @@ export const Account = ()  => {
           'Content-Type': 'application/json',
         },
         body: JSON.stringify({
-          admin_ids: payrollRows.map((r) => r.adminId),
+          admin_ids: payrollRows.filter(r => !r.openingStatus).map((r) => r.adminId),
           month: bulkPayrollMonth,
           year: bulkPayrollYear.trim(),
           status,
@@ -2731,7 +2587,7 @@ export const Account = ()  => {
           'Content-Type': 'application/json',
         },
         body: JSON.stringify({
-          admin_ids: payrollRows.map((r) => r.adminId),
+          admin_ids: payrollRows.filter(r => !r.openingStatus).map((r) => r.adminId),
           month: bulkPayrollMonth,
           year: bulkPayrollYear.trim(),
           payout_mode: payoutMode,
@@ -2766,6 +2622,12 @@ export const Account = ()  => {
     }
 
     const editableRows = payrollRows.filter((row) => payrollRowEditable(row));
+    const missingReason = editableRows.find(row => !row.overrideReason.trim() &&
+      ['epf_final', 'esic_final', 'ptax_final', 'lwf_final', 'tds_final'].some(k => row.changed[k]));
+    if (missingReason) {
+      setBulkPayrollError('Enter an override reason for ' + missingReason.name + ' before saving.');
+      return;
+    }
     if (editableRows.length === 0) {
       const msg = 'No draft rows to save. Locked/reviewed rows cannot be edited.';
       setBulkPayrollError(msg);
@@ -2784,16 +2646,8 @@ export const Account = ()  => {
             admin_id: row.adminId,
             month: bulkPayrollMonth,
             year: bulkPayrollYear.trim(),
-            epf_final: Number(row.epf_final || 0),
-            ptax_final: Number(row.ptax_final || 0),
-            esic_final: Number(row.esic_final || 0),
-            lwf_final: Number(row.lwf_final || 0),
-            arrears_gross_final: Number(row.arrears_gross_final || 0),
-            leave_encashment_final: Number(row.leave_encashment_final || 0),
-            loan_recovery_final: Number(row.loan_recovery_final || 0),
-            tds_final: Number(row.tds_final || 0),
-            actual_working_days: Number(row.actual_working_days || 0),
-            apply_loan_balance: true,
+            override_reason: row.overrideReason,
+            ...Object.fromEntries(Object.keys(row.changed).map(field => [field, Number(row[field] || 0)])),
           };
 
           const res = await fetch(`${API_BASE_URL}/payroll/deductions-update`, {
@@ -2883,7 +2737,7 @@ export const Account = ()  => {
       const res = await fetch(`${API_BASE_URL}/payroll-batches/${payrollBatch.id}/submit`, {
         method: 'POST',
         headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-        body: JSON.stringify({}),
+        body: JSON.stringify({ include_admin_ids: payrollRows.filter(payrollRowEditable).map(row => Number(row.adminId)) }),
       });
       const result = await res.json();
       if (!res.ok || !result.success) {
@@ -2939,22 +2793,19 @@ export const Account = ()  => {
     setPayrollApprovalDetail(result);
   };
 
-  const handleGenerateBatchPayslips = async (batchId) => {
-    if (!window.confirm('Confirm salary has been credited for this circle and department. Payslips will be generated only after this confirmation.')) {
-      return;
-    }
+  const handleGenerateBatchPayslips = async (batchId, fields, correction = false) => {
     const token = getAccessToken();
     if (!token) return;
     try {
       setIsPayrollBatchBusy(true);
-      const res = await fetch(`${API_BASE_URL}/payroll-batches/${batchId}/generate-payslips`, {
+      const res = await fetch(`${API_BASE_URL}/payroll-batches/${batchId}/${correction ? "return" : "generate-payslips"}`, {
         method: 'POST',
         headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ confirm_salary_credited: true }),
+        body: JSON.stringify(correction ? fields : { ...fields, confirm_salary_credited: true }),
       });
       const result = await res.json();
       if (!res.ok || !result.success) throw new Error(result.message || 'Payslip generation failed');
-      notifySuccess(`Payslips created: ${result.created || 0}. Already issued: ${result.skipped || 0}.`);
+      notifySuccess(correction ? 'Returned for correction. Finance approval will be required again.' : `Payslips created: ${result.created || 0}. Already issued: ${result.skipped || 0}.`);
       await handleViewPayrollApproval(batchId);
       await loadPayrollApprovals();
     } catch (e) {
@@ -3346,7 +3197,7 @@ export const Account = ()  => {
       setCtcError('Enter the effective date for this CTC revision.');
       return;
     }
-    if (ctcBasicWage(ctcForm) <= 0 || (Number(ctcAnnual) > 0 && ctcWantsReverseRef.current)) {
+    if (!ctcReady || ctcCalculating || ctcCalcError || !ctcComputed.gross_salary || ctcBasicWage(ctcForm) <= 0) {
       setCtcError(ctcCalcError || 'Complete the salary calculation before submitting to Finance.');
       return;
     }
@@ -3374,7 +3225,8 @@ export const Account = ()  => {
         ptax: ctcComputed.ptax_amount,
         ptax_month: ctcMonth,
         ptax_state: ctcPtaxState,
-        annual_ctc: ctcAnnual ? Number(ctcAnnual) : null,
+        automatic: ctcMode === 'auto',
+        annual_ctc: ctcMode === 'auto' ? Number(ctcAnnual) : ctcComputed.fixed_ctc_annual,
         annual_ctc_computed: ctcComputed.fixed_ctc_annual ?? ctcComputed.annual_ctc_total,
         variable_ctc_annual: parseMediclaimYearly(ctcVariableAnnual),
         include_pf_admin_in_ctc: ctcIncludePfAdmin,
@@ -3416,13 +3268,14 @@ export const Account = ()  => {
       if (!response.ok || !result.success) {
         throw new Error(result.message || 'Failed to save CTC breakup');
       }
+      setSalaryVersion(v => v + 1);
       setCtcPendingRequest(result.pending_request || null);
       setCtcSuccess(result.message || (result.applied ? 'CTC published.' : 'CTC submitted for Finance.'));
       if (result.arrears_preview) {
         setCtcArrearsPreview(result.arrears_preview);
       }
       await loadCtcBreakup(selectedEmployee.adminId);
-      await loadCtcHistory(selectedEmployee.adminId);
+
     } catch (error) {
       console.error('CTC breakup save error:', error);
       setCtcError(error.message || 'Unable to save CTC breakup');
@@ -3516,6 +3369,9 @@ export const Account = ()  => {
 
   const renderMainView = () => (
     <div className="fade-in">
+      {canManagePolicy && <div className="ctc-settings-entry">
+        <Link to="/account/payroll-settings"><Settings size={17} /> Payroll settings</Link>
+      </div>}
       <div className="hr-stats-grid">
         {statsError && <div className="q-error">{statsError}</div>}
         {stats.map((stat, i) => (
@@ -3625,7 +3481,7 @@ export const Account = ()  => {
       <button className="btn-back" onClick={() => setCurrentView('main')}>
         <ArrowLeft size={18} /> Back to Dashboard
       </button>
-      
+
       <div className="table-container-card">
         <div className="emp-dept-header">
           <div className="emp-dept-header__main">
@@ -3754,6 +3610,14 @@ export const Account = ()  => {
                           <span className="emp-toolbar-menu__hint">Approved and pending batches by month</span>
                         </span>
                       </button>
+                      <button type="button" role="menuitem" className="emp-toolbar-menu__item emp-toolbar-menu__item--payroll"
+                        onClick={() => { setEmpHeaderMenu(null); handleOpenPayrollLifecycle(); }}>
+                        <span className="emp-toolbar-menu__icon"><FileCheck size={16} /></span>
+                        <span className="emp-toolbar-menu__copy">
+                          <span className="emp-toolbar-menu__label">Full and final settlement</span>
+                          <span className="emp-toolbar-menu__hint">Prepare and finalize for Finance</span>
+                        </span>
+                      </button>
                     </div>
                   ) : null}
                 </div>
@@ -3761,7 +3625,7 @@ export const Account = ()  => {
             </div>
           </div>
         </div>
-        
+
         <div className="pay-period">
           <label>Attendance month
             <input type="month" value={attendanceMonth} min="1900-01" max={currentPeriod}
@@ -3825,7 +3689,7 @@ export const Account = ()  => {
                         onClick={() => handleAddForm16Click(emp)}
                       >
                         <FileCheck size={14} aria-hidden />
-                        Form 16
+                        Form 16 / 130
                       </button>
                       {hasFeature('account_ctc_breakup') ? (
                         <button
@@ -4039,7 +3903,7 @@ export const Account = ()  => {
       </button>
       <div className="accounts-upload-card">
         <div className="accounts-upload-card__head">
-          <h3 className="accounts-upload-card__title">Add Form 16</h3>
+          <h3 className="accounts-upload-card__title">Add {Number(form16FinancialYear.slice(0, 4)) >= 2026 ? 'Form 130' : 'Form 16'}</h3>
           <p className="accounts-upload-card__sub">
             {selectedEmployee?.name || 'Employee'}
             {selectedEmployee?.id ? ` · ${selectedEmployee.id}` : ''}
@@ -4061,7 +3925,7 @@ export const Account = ()  => {
             />
           </div>
           <div className="input-group">
-            <span className="accounts-upload-label">Form 16 file</span>
+            <span className="accounts-upload-label">Salary tax certificate</span>
             <div className="accounts-file-picker-row">
               <label className="accounts-file-picker">
                 <input
@@ -4102,7 +3966,7 @@ export const Account = ()  => {
                 checked={form16OfficialTraces}
                 onChange={(e) => setForm16OfficialTraces(e.target.checked)}
               />
-              <span>Official TRACES Form 16 (PDF certificate from TRACES portal)</span>
+              <span>Official TRACES salary certificate (PDF)</span>
             </label>
             <div className="input-group">
               <label htmlFor="form16-part-type">Certificate part</label>
@@ -4678,11 +4542,49 @@ export const Account = ()  => {
     );
   };
 
+  const [salaryEstimate, setSalaryEstimate] = useState(null);
+  const [salaryVersion, setSalaryVersion] = useState(0);
+  const estimateId = currentView === 'ctcBreakup' && ctcReady && !ctcCalculating && !ctcCalcError ? selectedEmployee?.adminId : null;
+  const estimateGross = Number(ctcComputed.gross_salary || 0);
+  useEffect(() => {
+    setSalaryEstimate(null);
+    if (!estimateId || estimateGross <= 0) return;
+    const controller = new AbortController();
+    const timer = setTimeout(async () => {
+      let data = null;
+      try {
+        const res = await fetch(API_BASE_URL + '/tds/projection', {
+          method: 'POST', signal: controller.signal,
+          headers: { Authorization: 'Bearer ' + getAccessToken(), 'Content-Type': 'application/json' },
+          body: JSON.stringify({ admin_id: estimateId, projection_mode: 'payroll_ready' }),
+        });
+        if (res.ok) data = (await res.json()).projection;
+      } catch {
+        // An unavailable estimate must never be presented as zero withholding.
+      }
+      if (!controller.signal.aborted) setSalaryEstimate({ id: estimateId, gross: estimateGross, data });
+    }, 400);
+    return () => { clearTimeout(timer); controller.abort(); };
+  }, [estimateId, estimateGross, salaryVersion, API_BASE_URL]);
+
   const renderCtcBreakup = () => {
+    const loaded = !!estimateId && salaryEstimate?.id === estimateId && salaryEstimate?.gross === estimateGross;
+    const estimate = loaded ? salaryEstimate.data : null;
+    const approved = estimate?.approved_salary;
+    const matches = approved?.gross === estimateGross && estimate?.tds?.remaining_months > 0 &&
+      approved.epf === ctcComputed.epf_amount && approved.hra === ctcComputed.hra_amount &&
+      Math.abs(approved.basic - Number(ctcForm.basic_salary)) < 0.01;
+    const wageReview = ctcBasicWage(ctcForm) * 2 < estimateGross +
+      (ctcComputed.employer_pf_yearly + ctcComputed.statutory_bonus_yearly) / 12;
+    const estimatedTax = matches ? estimate.tds.monthly_tds : null;
+    const taxWarning = estimate?.warnings?.find(w => /PAN|missing salary|rules for FY/i.test(w));
+
     const money = (value) => Number(value || 0).toLocaleString('en-IN', {
       minimumFractionDigits: 2,
       maximumFractionDigits: 2,
     });
+    if (!ctcReady) return <div className="ctc-studio"><button type="button" className="btn-back" onClick={() => setCurrentView(previousView || 'employees')}><ArrowLeft size={18}/> Back</button>
+      {ctcError ? <p className="q-error" role="alert">{ctcError}</p> : <p role="status">Loading salary structure…</p>}</div>;
     const pfCap = ctcPolicy?.statutory?.epf?.basic_threshold || 25000;
     const pfMin = ctcPolicy?.statutory?.epf?.min_amount_if_above_threshold || 3000;
     const pack = ctcPolicy?.statutory?.active_pack;
@@ -4716,6 +4618,10 @@ export const Account = ()  => {
               </div>
             </div>
             <div className="ctc-studio-hero__actions">
+              <button type="button" className="ctc-ghost-btn" disabled={!ctcReady}
+                onClick={() => { historyDialog.current.showModal(); loadCtcHistory(selectedEmployee.adminId); }}>
+                Revision history
+              </button>
               <button
                 type="button"
                 className="ctc-ghost-btn"
@@ -4736,17 +4642,18 @@ export const Account = ()  => {
               </button>
             </div>
           </div>
+          {estimateId && estimateGross > 0 && <>
           <div className="ctc-studio-kpis">
             <article className="ctc-kpi">
               <span>Monthly gross</span>
               <strong>₹{money(ctcComputed.gross_salary)}</strong>
             </article>
             <article className="ctc-kpi ctc-kpi--warn">
-              <span>Deductions</span>
+              <span>Deductions before TDS</span>
               <strong>₹{money(ctcComputed.deductions_total)}</strong>
             </article>
             <article className="ctc-kpi ctc-kpi--net">
-              <span>Net take-home</span>
+              <span>Pay before TDS</span>
               <strong>₹{money(ctcComputed.net_salary)}</strong>
             </article>
             <article className="ctc-kpi ctc-kpi--total">
@@ -4754,222 +4661,37 @@ export const Account = ()  => {
               <strong>₹{money(ctcComputed.total_ctc_annual)}</strong>
             </article>
           </div>
+          <div className="ctc-tax-estimate" aria-live="polite">
+            {wageReview && <small role="alert">Review statutory wages. Basic and DA are below half of estimated remuneration. Check allowance exclusions before approval.</small>}
+            {Number.isFinite(estimatedTax) ? <>
+              <span>Estimated TDS <strong>₹{money(estimatedTax)}</strong></span>
+              <span>Estimated take-home <strong>₹{money(Math.max(0, ctcComputed.net_salary - estimatedTax))}</strong></span>
+              <small>Approved salary · {estimate.regime_label} · {estimate.next_salary_month} · Before attendance adjustments</small>
+              {taxWarning && <small role="alert">{taxWarning}</small>}
+            </> : <small>{!loaded && estimateGross > 0 ? 'Checking approved salary…'
+              : 'After-tax estimate unavailable. Check the approved salary and TDS projection.'}</small>}
+          </div>
+          </>}
         </header>
 
-        {canEditAccountsProfile && ctcPolicyDraft && (
-          <section className="ctc-panel ctc-panel--policy">
-            <button
-              type="button"
-              className="ctc-panel__toggle"
-              onClick={() => setCtcPolicyOpen((open) => !open)}
-            >
-              <div>
-                <h2>Company policy</h2>
-                <p>Allowance caps and PF/ESI options. Statutory rates stay locked to government pack.</p>
-              </div>
-              {ctcPolicyOpen ? <ChevronDown size={18} /> : <ChevronRight size={18} />}
-            </button>
-            {ctcPolicyOpen && (
-              <div className="ctc-panel__body">
-                {pack && (
-                  <div className="ctc-govt-banner">
-                    <Shield size={18} />
-                    <div>
-                      <strong>{pack.label}</strong>
-                      <p>{pack.source || 'EPFO / Social Security Code'}</p>
-                    </div>
-                    <em>₹{Number(ctcPolicy.statutory.epf?.pf_wage_cap_monthly || 0).toLocaleString('en-IN')} / month</em>
-                  </div>
-                )}
-                <div className="ctc-policy-fields">
-                  <div className="input-group">
-                    <label>Default P.Tax state</label>
-                    <select
-                      className="custom-select"
-                      value={ctcPolicyDraft.default_ptax_state || 'MH'}
-                      onChange={(e) => setCtcPolicyDraft((p) => ({ ...p, default_ptax_state: e.target.value }))}
-                    >
-                      {(ctcPolicy?.ptax_states || []).map((s) => (
-                        <option key={s.code} value={s.code}>
-                          {s.name}{s.levies_pt === false ? ' (No PT)' : ''}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                  <div className="input-group">
-                    <label>Default HRA %</label>
-                    <CtcNumberInput
-                      className="custom-select"
-                      value={ctcPolicyDraft.default_hra_pct ?? 40}
-                      onChange={(e) => setCtcPolicyDraft((p) => ({ ...p, default_hra_pct: Number(e.target.value) }))}
-                    />
-                  </div>
-                  <div className="input-group">
-                    <label>Conveyance cap / month</label>
-                    <CtcNumberInput
-                      className="custom-select"
-                      value={ctcPolicyDraft.conveyance_cap_monthly ?? 1600}
-                      onChange={(e) => setCtcPolicyDraft((p) => ({ ...p, conveyance_cap_monthly: Number(e.target.value) }))}
-                    />
-                  </div>
-                  <div className="input-group">
-                    <label>Medical cap</label>
-                    <CtcNumberInput
-                      className="custom-select"
-                      value={ctcPolicyDraft.medical_cap_monthly ?? 1250}
-                      onChange={(e) => setCtcPolicyDraft((p) => ({ ...p, medical_cap_monthly: Number(e.target.value) }))}
-                    />
-                  </div>
-                </div>
-                <div className="ctc-toggle-grid">
-                  <label className="ctc-switch">
-                    <input
-                      type="checkbox"
-                      checked={!!ctcPolicyDraft.medical_cap_is_annual}
-                      onChange={(e) => setCtcPolicyDraft((p) => ({ ...p, medical_cap_is_annual: e.target.checked }))}
-                    />
-                    <span>
-                      <strong>Medical cap is annual</strong>
-                      <small>₹20,000+ is treated as yearly unless you leave this off and keep a true monthly cap.</small>
-                    </span>
-                  </label>
-                  <label className="ctc-switch">
-                    <input
-                      type="checkbox"
-                      checked={!!ctcPolicyDraft.pf_unrestricted}
-                      onChange={(e) => setCtcPolicyDraft((p) => ({ ...p, pf_unrestricted: e.target.checked }))}
-                    />
-                    <span>
-                      <strong>PF on full Basic + DA</strong>
-                      <small>Ignore the statutory wage ceiling. Employer and employee PF use actual PF wages.</small>
-                    </span>
-                  </label>
-                  <label className="ctc-switch">
-                    <input
-                      type="checkbox"
-                      checked={!!ctcPolicyDraft.esi_once_covered_default}
-                      onChange={(e) => setCtcPolicyDraft((p) => ({ ...p, esi_once_covered_default: e.target.checked }))}
-                    />
-                    <span>
-                      <strong>ESI once covered</strong>
-                      <small>Keep ESI after monthly gross crosses ₹21,000.</small>
-                    </span>
-                  </label>
-                  <label className="ctc-switch">
-                    <input
-                      type="checkbox"
-                      checked={ctcPolicyDraft.require_finance_approve_ctc !== false}
-                      onChange={(e) => setCtcPolicyDraft((p) => ({ ...p, require_finance_approve_ctc: e.target.checked }))}
-                    />
-                    <span>
-                      <strong>Finance must approve CTC</strong>
-                      <small>Draft stays off payroll until Finance publishes it.</small>
-                    </span>
-                  </label>
-                  <label className="ctc-switch">
-                    <input
-                      type="checkbox"
-                      checked={!!ctcPolicyDraft.require_hr_prepare}
-                      onChange={(e) => setCtcPolicyDraft((p) => ({ ...p, require_hr_prepare: e.target.checked }))}
-                    />
-                    <span>
-                      <strong>HR prepare first</strong>
-                      <small>Accounts submit waits for HR before Finance.</small>
-                    </span>
-                  </label>
-                  <label className="ctc-switch">
-                    <input
-                      type="checkbox"
-                      checked={ctcPolicyDraft.allow_self_approve_if_dual_role !== false}
-                      onChange={(e) => setCtcPolicyDraft((p) => ({ ...p, allow_self_approve_if_dual_role: e.target.checked }))}
-                    />
-                    <span>
-                      <strong>Self-approve if dual role</strong>
-                      <small>A user who is Accounts and Finance can publish in one step.</small>
-                    </span>
-                  </label>
-                </div>
-                <div className="input-group">
-                  <label>Admin extra step if increment % exceeds</label>
-                  <CtcNumberInput
-                    className="custom-select"
-                    min="0"
-                    value={ctcPolicyDraft.require_admin_if_increment_pct_over ?? 0}
-                    onChange={(e) => setCtcPolicyDraft((p) => ({ ...p, require_admin_if_increment_pct_over: Number(e.target.value) }))}
-                  />
-                  <div className="ctc-field-hint">0 turns this off. Example: 25 sends large hikes to Admin before Finance.</div>
-                </div>
-                <div className="ctc-panel__actions">
-                  <button
-                    type="button"
-                    className="ctc-ghost-btn"
-                    onClick={handleSaveCtcPolicy}
-                    disabled={ctcPolicySaving}
-                  >
-                    {ctcPolicySaving ? 'Saving policy…' : 'Save company policy'}
-                  </button>
-                  <button
-                    type="button"
-                    className="ctc-ghost-btn"
-                    onClick={() => handleAdoptStatutoryPack(false)}
-                    disabled={ctcAdoptBusy}
-                  >
-                    {ctcAdoptBusy ? 'Submitting…' : 'Adopt current govt pack'}
-                  </button>
-                  <button
-                    type="button"
-                    className="ctc-primary-btn"
-                    onClick={() => handleAdoptStatutoryPack(true)}
-                    disabled={ctcAdoptBusy}
-                  >
-                    Adopt pack + queue staff recalc
-                  </button>
-                </div>
-                <div className="ctc-field-hint">
-                  {ctcRecalcCount} staff have PF wage above the previous statutory ceiling
-                  {ctcRecalcPrevCap != null
-                    ? ` (₹${Number(ctcRecalcPrevCap).toLocaleString('en-IN')})`
-                    : ''}
-                  {' '}and will be queued if you adopt with recalc.
-                  Finance must approve the pack before live CTC is rewritten.
-                </div>
-              </div>
-            )}
-          </section>
-        )}
-
+        {ctcLoading && <p role="status">Loading salary structure…</p>}
         <div className="ctc-studio-main">
-          <div className="ctc-form-grid ctc-form-grid--parts">
+          {ctcReady && <div className="ctc-workspace">
             <div className="ctc-form-half ctc-form-half--a">
-              <h4 className="ctc-form-half-title"><Building2 size={15} /> Structure</h4>
-              <div className="ctc-field-row-2">
-                <div className="input-group">
-                  <label>Month (for P.Tax)</label>
-                  <input className="custom-select" type="month" value={ctcMonth} onChange={(e) => setCtcMonth(e.target.value)} />
-                </div>
-                <div className="input-group">
-                  <label>P.Tax State</label>
-                  <select
-                    className="custom-select"
-                    value={ctcPtaxState}
-                    onChange={(e) => {
-                      ctcWantsReverseRef.current = false;
-                      setCtcPtaxState(e.target.value);
-                    }}
-                  >
-                    {(ctcPolicy?.ptax_states || [{ code: 'MH', name: 'Maharashtra', levies_pt: true }]).map((s) => (
-                      <option key={s.code} value={s.code}>
-                        {s.name} ({s.code}){s.levies_pt === false ? ' — No PT' : ''}
-                      </option>
-                    ))}
-                  </select>
-                </div>
+              <h4 className="ctc-form-half-title"><Building2 size={15} /> Salary structure</h4>
+              <div className="ctc-mode" role="group" aria-label="Calculation method">
+                <button type="button" aria-pressed={ctcMode === 'auto'} onClick={() => {
+                  if (ctcMode === 'auto') return;
+                  setCtcAnnual(String(ctcComputed.fixed_ctc_annual || ''));
+                  setCtcMode('auto');
+                }}>Automatic</button>
+                <button type="button" aria-pressed={ctcMode === 'custom'} onClick={() => {
+                  setCtcMode('custom');
+                }}>Custom</button>
               </div>
-              <p className="ctc-inline-note">Professional tax uses state slabs; February may differ in some states.</p>
-              <div className="input-group">
-                <label>Employee ID (Emp_ID)</label>
-                <input className="custom-select ctc-readonly-field" value={selectedEmployee?.id || ''} readOnly />
-              </div>
+              <p className="ctc-inline-note">{ctcMode === 'auto'
+                ? 'Enter fixed annual pay. Basic pay plus DA starts at the midpoint of the company range. Special allowance balances the remaining amount.'
+                : 'Edit salary components below. Fixed annual pay updates automatically.'}</p>
               <div className="ctc-field-row-2">
                 <div className="input-group">
                   <label>Annual Fixed CTC (₹ p.a.)</label>
@@ -4978,10 +4700,9 @@ export const Account = ()  => {
                     step="1"
                     min="0"
                     placeholder="e.g. 500000"
-                    value={ctcAnnual}
+                    disabled={ctcMode === 'custom'} value={ctcMode === 'custom' ? ctcComputed.fixed_ctc_annual : ctcAnnual}
                     onWheel={blockCtcNumberWheel}
                     onChange={(e) => {
-                      ctcWantsReverseRef.current = true;
                       setCtcAnnual(e.target.value);
                     }}
                   />
@@ -4996,159 +4717,40 @@ export const Account = ()  => {
                     value={ctcVariableAnnual}
                     onWheel={blockCtcNumberWheel}
                     onChange={(e) => {
-                      ctcWantsReverseRef.current = false;
+
                       setCtcVariableAnnual(e.target.value);
                     }}
                   />
                 </div>
               </div>
-              <p className="ctc-inline-note">Fixed CTC derives Basic (40–50% band). Total CTC = Fixed + Variable.</p>
-              <div className="input-group">
-                <label>Mediclaim (₹ per annum)</label>
-                <CtcNumberInput
-                  className="custom-select"
-                  step="1"
-                  min="0"
-                  placeholder="e.g. 4000"
-                  value={ctcMediclaim}
-                  onWheel={blockCtcNumberWheel}
-                  onChange={(e) => {
-                    ctcWantsReverseRef.current = false;
-                    setCtcMediclaim(e.target.value);
-                  }}
-                />
-                <div className="ctc-field-hint">
-                  Added to fixed annual CTC. Does not change Basic, HRA, or allowance heads.
-                </div>
+          <div className="ctc-revision-fields">
+            <div className="input-group">
+              <label htmlFor="ctc-effective-from">Effective from</label>
+              <input
+                id="ctc-effective-from"
+                className="custom-select"
+                type="date"
+                value={ctcEffectiveFrom}
+                onChange={(e) => { setCtcEffectiveFrom(e.target.value); if (e.target.value) setCtcMonth(e.target.value.slice(0, 7)); }}
+              />
+              <div className="ctc-field-hint">
+                Salary revision date — used for arrears from this month onward.
               </div>
-              <div className="input-group ctc-employer-toggles">
-                <label>Employer statutory in CTC</label>
-                <label className="ctc-checkbox-row">
-                  <input
-                    type="checkbox"
-                    checked={ctcIncludePfAdmin}
-                    onChange={(e) => {
-                      ctcWantsReverseRef.current = false;
-                      setCtcIncludePfAdmin(e.target.checked);
-                    }}
-                  />
-                  Include PF Admin charges (0.5% of PF wages p.a.)
-                </label>
-                <label className="ctc-checkbox-row">
-                  <input
-                    type="checkbox"
-                    checked={ctcIncludeEdli}
-                    onChange={(e) => {
-                      ctcWantsReverseRef.current = false;
-                      setCtcIncludeEdli(e.target.checked);
-                    }}
-                  />
-                  Include EDLI (0.5% of PF wages p.a.)
-                </label>
-                <label className="ctc-checkbox-row">
-                  <input
-                    type="checkbox"
-                    checked={ctcIncludeBonus}
-                    onChange={(e) => {
-                      ctcWantsReverseRef.current = false;
-                      setCtcIncludeBonus(e.target.checked);
-                    }}
-                  />
-                  Include Statutory Bonus (8.33% on Basic + DA p.a.)
-                </label>
-                <label className="ctc-checkbox-row">
-                  <input
-                    type="checkbox"
-                    checked={ctcIncludeLwf}
-                    onChange={(e) => {
-                      ctcWantsReverseRef.current = false;
-                      setCtcIncludeLwf(e.target.checked);
-                    }}
-                  />
-                  Include LWF employer contribution in CTC
-                </label>
-                <label className="ctc-checkbox-row">
-                  <input
-                    type="checkbox"
-                    checked={ctcIncludeNps}
-                    onChange={(e) => {
-                      ctcWantsReverseRef.current = false;
-                      setCtcIncludeNps(e.target.checked);
-                    }}
-                  />
-                  Include employer NPS (80CCD(2)) in CTC
-                </label>
-              </div>
-              <div className="input-group">
-                <label>VPF (₹ / month)</label>
-                <CtcNumberInput
-                  className="custom-select"
-                  step="0.01"
-                  min="0"
-                  placeholder="Voluntary PF above statutory EPF"
-                  value={ctcVpfMonthly}
-                  onWheel={blockCtcNumberWheel}
-                  onChange={(e) => {
-                    ctcWantsReverseRef.current = false;
-                    setCtcVpfMonthly(e.target.value);
-                  }}
-                />
-                <div className="ctc-field-hint">
-                  Added to employee EPF deduction (statutory + VPF). Does not change employer PF costing.
-                </div>
-              </div>
-              {ctcIncludeNps && (
-                <div className="input-group">
-                  <label>Employer NPS % of Basic+DA</label>
-                  <CtcNumberInput
-                    className="custom-select"
-                    step="0.01"
-                    min="0"
-                    max="10"
-                    value={ctcNpsPct}
-                    onWheel={blockCtcNumberWheel}
-                    onChange={(e) => {
-                      ctcWantsReverseRef.current = false;
-                      setCtcNpsPct(e.target.value);
-                    }}
-                  />
-                </div>
-              )}
-              <div className="input-group">
-                <label>HRA metro (TDS)</label>
-                <select
-                  className="custom-select"
-                  value={ctcMetroMode}
-                  onChange={(e) => {
-                    ctcWantsReverseRef.current = false;
-                    setCtcMetroMode(e.target.value);
-                  }}
-                >
-                  <option value="auto">Auto from work location</option>
-                  <option value="metro">Metro (50% HRA exemption)</option>
-                  <option value="nonmetro">Non-metro (40%)</option>
-                </select>
-                {ctcComputed.is_metro_hra != null && (
-                  <div className="ctc-field-hint">
-                    Resolved for TDS: {ctcComputed.is_metro_hra ? 'Metro' : 'Non-metro'}
-                  </div>
-                )}
-              </div>
-              <div className="input-group">
-                <label>FBP Reimbursement (₹ / month)</label>
-                <CtcNumberInput
-                  className="custom-select"
-                  step="0.01"
-                  min="0"
-                  placeholder="Flexible benefit payout in payroll"
-                  value={ctcReimbursementMonthly}
-                  onWheel={blockCtcNumberWheel}
-                  onChange={(e) => {
-                    ctcWantsReverseRef.current = false;
-                    setCtcReimbursementMonthly(e.target.value);
-                  }}
-                />
-              </div>
+            </div>
+            <div className="input-group">
+              <label htmlFor="ctc-revision-note">Revision note (optional)</label>
+              <input
+                id="ctc-revision-note"
+                className="custom-select"
+                type="text"
+                placeholder="e.g. Annual increment"
+                value={ctcRevisionNote}
+                onChange={(e) => setCtcRevisionNote(e.target.value)}
+              />
+            </div>
+          </div>
+              {ctcCalcError && <div role="alert" className="q-error">{ctcCalcError}</div>}
+              {ctcMode === 'custom' && <div className="ctc-components">
               <div className="ctc-field-row-2">
                 <div className="input-group">
                   <label>Basic Salary</label>
@@ -5158,9 +4760,7 @@ export const Account = ()  => {
                     value={ctcForm.basic_salary}
                     onWheel={blockCtcNumberWheel}
                     onChange={(e) => {
-                      if (!ctcApplyingReverseRef.current) {
-                        ctcWantsReverseRef.current = false;
-                      }
+
                       setCtcForm((p) => ({ ...p, basic_salary: e.target.value }));
                     }}
                   />
@@ -5173,7 +4773,6 @@ export const Account = ()  => {
                     value={ctcForm.dearness_allowance}
                     onWheel={blockCtcNumberWheel}
                     onChange={(e) => {
-                      ctcWantsReverseRef.current = false;
                       setCtcForm((p) => ({ ...p, dearness_allowance: e.target.value }));
                     }}
                   />
@@ -5190,7 +4789,6 @@ export const Account = ()  => {
                   onWheel={blockCtcNumberWheel}
                   disabled={!Number(ctcAnnual || 0) && ctcBasicWage(ctcForm) <= 0}
                   onChange={(e) => {
-                    ctcWantsReverseRef.current = false;
                     setCtcHraPct(e.target.value);
                   }}
                 />
@@ -5205,9 +4803,6 @@ export const Account = ()  => {
                   )}
                 </div>
               </div>
-            </div>
-            <div className="ctc-form-half ctc-form-half--b">
-              <h4 className="ctc-form-half-title"><Wallet size={15} /> Allowances &amp; deductions</h4>
               <div className="ctc-field-row-2">
                 <div className="input-group">
                   <label>Special Allowance</label>
@@ -5217,7 +4812,6 @@ export const Account = ()  => {
                     value={ctcForm.special_allowance}
                     onWheel={blockCtcNumberWheel}
                     onChange={(e) => {
-                      ctcWantsReverseRef.current = false;
                       setCtcForm((p) => ({ ...p, special_allowance: e.target.value }));
                     }}
                   />
@@ -5230,7 +4824,6 @@ export const Account = ()  => {
                     value={ctcForm.conveyance_allowance}
                     onWheel={blockCtcNumberWheel}
                     onChange={(e) => {
-                      ctcWantsReverseRef.current = false;
                       setCtcForm((p) => ({ ...p, conveyance_allowance: e.target.value }));
                     }}
                   />
@@ -5245,7 +4838,6 @@ export const Account = ()  => {
                     value={ctcForm.medical_allowance}
                     onWheel={blockCtcNumberWheel}
                     onChange={(e) => {
-                      ctcWantsReverseRef.current = false;
                       setCtcForm((p) => ({ ...p, medical_allowance: e.target.value }));
                     }}
                   />
@@ -5258,13 +4850,37 @@ export const Account = ()  => {
                     value={ctcForm.lta_allowance}
                     onWheel={blockCtcNumberWheel}
                     onChange={(e) => {
-                      ctcWantsReverseRef.current = false;
                       setCtcForm((p) => ({ ...p, lta_allowance: e.target.value }));
                     }}
                   />
                 </div>
               </div>
-              <p className="ctc-inline-note">Allowance heads stay fixed during reverse CTC solve; only Basic is derived.</p>
+              </div>}
+              <details className="ctc-fold">
+                <summary>Professional tax and provident fund</summary>
+              <div className="ctc-field-row-2">
+                <div className="input-group">
+                  <label>Month (for P.Tax)</label>
+                  <input className="custom-select" type="month" value={ctcMonth} onChange={(e) => setCtcMonth(e.target.value)} />
+                </div>
+                <div className="input-group">
+                  <label>P.Tax State</label>
+                  <select
+                    className="custom-select"
+                    value={ctcPtaxState}
+                    onChange={(e) => {
+                      setCtcPtaxState(e.target.value);
+                    }}
+                  >
+                    {(ctcPolicy?.ptax_states || [{ code: 'MH', name: 'Maharashtra', levies_pt: true }]).map((s) => (
+                      <option key={s.code} value={s.code}>
+                        {s.name} ({s.code}){s.levies_pt === false ? ' — No PT' : ''}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+              <p className="ctc-inline-note">Professional tax uses state slabs; February may differ in some states.</p>
               <div className="input-group">
                 <label>EPF</label>
                 <div className="ctc-epf-stack">
@@ -5306,12 +4922,161 @@ export const Account = ()  => {
                 <label>ESIC (Employer)</label>
                 <input className="custom-select ctc-readonly-field" type="text" readOnly value={Number(ctcComputed.esic_employer_amount || 0).toFixed(2)} />
               </div>
+              </details>
+              <details className="ctc-fold">
+                <summary>Benefits, insurance and contributions</summary>
+              <div className="input-group">
+                <label>Mediclaim (₹ per annum)</label>
+                <CtcNumberInput
+                  className="custom-select"
+                  step="1"
+                  min="0"
+                  placeholder="e.g. 4000"
+                  value={ctcMediclaim}
+                  onWheel={blockCtcNumberWheel}
+                  onChange={(e) => {
+                    setCtcMediclaim(e.target.value);
+                  }}
+                />
+                <div className="ctc-field-hint">
+                  Added to fixed annual CTC. Does not change Basic, HRA, or allowance heads.
+                </div>
+              </div>
+              <div className="input-group ctc-employer-toggles">
+                <label>Employer statutory in CTC</label>
+                <label className="ctc-checkbox-row">
+                  <input
+                    type="checkbox"
+                    checked={ctcIncludePfAdmin}
+                    onChange={(e) => {
+                      setCtcIncludePfAdmin(e.target.checked);
+                    }}
+                  />
+                  Include PF Admin charges (0.5% of PF wages p.a.)
+                </label>
+                <label className="ctc-checkbox-row">
+                  <input
+                    type="checkbox"
+                    checked={ctcIncludeEdli}
+                    onChange={(e) => {
+                      setCtcIncludeEdli(e.target.checked);
+                    }}
+                  />
+                  Include EDLI (0.5% of PF wages p.a.)
+                </label>
+                <label className="ctc-checkbox-row">
+                  <input
+                    type="checkbox"
+                    checked={ctcIncludeBonus}
+                    onChange={(e) => {
+                      setCtcIncludeBonus(e.target.checked);
+                    }}
+                  />
+                  Include Statutory Bonus (8.33% on Basic + DA p.a.)
+                </label>
+                <label className="ctc-checkbox-row">
+                  <input
+                    type="checkbox"
+                    checked={ctcIncludeLwf}
+                    onChange={(e) => {
+                      setCtcIncludeLwf(e.target.checked);
+                    }}
+                  />
+                  Include LWF employer contribution in CTC
+                </label>
+                <label className="ctc-checkbox-row">
+                  <input
+                    type="checkbox"
+                    checked={ctcIncludeNps}
+                    onChange={(e) => {
+                      setCtcIncludeNps(e.target.checked);
+                    }}
+                  />
+                  Include employer NPS (80CCD(2)) in CTC
+                </label>
+              </div>
+              <div className="input-group">
+                <label>VPF (₹ / month)</label>
+                <CtcNumberInput
+                  className="custom-select"
+                  step="0.01"
+                  min="0"
+                  placeholder="Voluntary PF above statutory EPF"
+                  value={ctcVpfMonthly}
+                  onWheel={blockCtcNumberWheel}
+                  onChange={(e) => {
+                    setCtcVpfMonthly(e.target.value);
+                  }}
+                />
+                <div className="ctc-field-hint">
+                  Added to employee EPF deduction (statutory + VPF). Does not change employer PF costing.
+                </div>
+              </div>
+              {ctcIncludeNps && (
+                <div className="input-group">
+                  <label>Employer NPS % of Basic+DA</label>
+                  <CtcNumberInput
+                    className="custom-select"
+                    step="0.01"
+                    min="0"
+                    max="10"
+                    value={ctcNpsPct}
+                    onWheel={blockCtcNumberWheel}
+                    onChange={(e) => {
+                      setCtcNpsPct(e.target.value);
+                    }}
+                  />
+                </div>
+              )}
+              <div className="input-group">
+                <label>HRA metro (TDS)</label>
+                <select
+                  className="custom-select"
+                  value={ctcMetroMode}
+                  onChange={(e) => {
+                    setCtcMetroMode(e.target.value);
+                  }}
+                >
+                  <option value="auto">Auto from work location</option>
+                  <option value="metro">Metro (50% HRA exemption)</option>
+                  <option value="nonmetro">Non-metro (40%)</option>
+                </select>
+                {ctcComputed.is_metro_hra != null && (
+                  <div className="ctc-field-hint">
+                    Resolved for TDS: {ctcComputed.is_metro_hra ? 'Metro' : 'Non-metro'}
+                  </div>
+                )}
+              </div>
+              <div className="input-group">
+                <label>FBP Reimbursement (₹ / month)</label>
+                <CtcNumberInput
+                  className="custom-select"
+                  step="0.01"
+                  min="0"
+                  placeholder="Flexible benefit payout in payroll"
+                  value={ctcReimbursementMonthly}
+                  onWheel={blockCtcNumberWheel}
+                  onChange={(e) => {
+                    setCtcReimbursementMonthly(e.target.value);
+                  }}
+                />
+              </div>
+              </details>
             </div>
-          </div>
-            <div className="ctc-summary-section">
-              {ctcCalcError && <div className="q-error">{ctcCalcError}</div>}
-              <div className="ctc-annual-panel">
-                <h4 className="ctc-annual-panel__title"><Scale size={15} /> Annual employer cost</h4>
+            <aside className="ctc-live" aria-label="Monthly salary summary">
+              <h3><Wallet size={18}/> Monthly summary</h3>
+              {ctcCalculating ? <p role="status">Calculating…</p> : ctcCalcError || !estimateGross ?
+                <p>Complete the salary inputs to see the breakup.</p> :
+                [['Basic', ctcForm.basic_salary], ['Dearness allowance', ctcForm.dearness_allowance],
+                  ['HRA', ctcComputed.hra_amount],
+                  ['Allowances', estimateGross - ctcBasicWage(ctcForm) - ctcComputed.hra_amount],
+                  ['Gross salary', estimateGross], ['Employee PF', ctcComputed.epf_amount],
+                  ['Professional tax', ctcComputed.ptax_amount], ['Employee ESI', ctcComputed.esic_employee_amount],
+                  ['Welfare fund', ctcComputed.deductions_total - ctcComputed.epf_amount - ctcComputed.ptax_amount - ctcComputed.esic_employee_amount],
+                  ['Pay before TDS', ctcComputed.net_salary]]
+                .filter(([,amount]) => Number(amount) >= 0.005).map(([label, amount]) =>
+                  <div className="ctc-live-line" key={label}><span>{label}</span><strong>₹{money(amount)}</strong></div>)}
+              <details className="ctc-fold"><summary>Annual employer cost</summary>
                 <div className="ctc-annual-stats">
                   {[
                     { label: 'Gratuity', value: ctcComputed.gratuity_yearly },
@@ -5340,35 +5105,14 @@ export const Account = ()  => {
                     </div>
                   ))}
                 </div>
-              </div>
-            </div>
-          {ctcLoading && <p className="ctc-loading-text">Loading CTC breakup...</p>}
-          <div className="ctc-revision-fields">
-            <div className="input-group">
-              <label htmlFor="ctc-effective-from">Effective from</label>
-              <input
-                id="ctc-effective-from"
-                className="custom-select"
-                type="date"
-                value={ctcEffectiveFrom}
-                onChange={(e) => setCtcEffectiveFrom(e.target.value)}
-              />
-              <div className="ctc-field-hint">
-                Salary revision date — used for arrears from this month onward.
-              </div>
-            </div>
-            <div className="input-group">
-              <label htmlFor="ctc-revision-note">Revision note (optional)</label>
-              <input
-                id="ctc-revision-note"
-                className="custom-select"
-                type="text"
-                placeholder="e.g. Annual increment"
-                value={ctcRevisionNote}
-                onChange={(e) => setCtcRevisionNote(e.target.value)}
-              />
-            </div>
-          </div>
+              </details>
+              <details className="ctc-fold"><summary>Applied company rules</summary>
+                <p>Default HRA {ctcPolicy.default_hra_pct}% · Tax state {ctcPtaxState}</p>
+                <p>{pack?.label}</p>
+                <p>{ctcPolicy.require_finance_approve_ctc ? 'Finance approval enabled' : 'Direct publishing enabled'}</p>
+              </details>
+            </aside>
+          </div>}
           {ctcArrearsPreview && (
             <div className="table-container-card" style={{ marginTop: 12, padding: 12 }}>
               <h4 className="section-title" style={{ marginBottom: 8 }}>
@@ -5423,14 +5167,14 @@ export const Account = ()  => {
             {ctcError && <div className="q-error">{ctcError}</div>}
             {ctcSuccess && <div className="q-success">{ctcSuccess}</div>}
           </div>
-          {canEditAccountsProfile && (
+          {canManagePolicy && ctcReady && (
           <div className="ctc-save-row">
             <div>
               <h3>{ctcPendingRequest ? 'Waiting on approval' : 'Submit this structure'}</h3>
               <p>
                 {ctcPendingRequest
                   ? `Live payroll still uses the last approved CTC. Current request: ${ctcPendingRequest.status.replaceAll('_', ' ')}.`
-                  : 'Finance publishes CTC. Draft does not change payroll, PDF, or TDS until approved.'}
+                  : ctcPolicy.require_finance_approve_ctc ? 'Company approval rules apply. PDF and TDS use approved salary.' : 'Saving publishes this salary immediately.'}
               </p>
             </div>
             <div className="ctc-studio-hero__actions">
@@ -5452,39 +5196,19 @@ export const Account = ()  => {
                 type="button"
                 className="ctc-primary-btn"
                 onClick={handleSaveCtcBreakup}
-                disabled={ctcSaving || ctcLoading || !selectedEmployee?.adminId}
+                disabled={!ctcReady || ctcSaving || ctcLoading || ctcCalculating || !!ctcCalcError || !estimateGross || !selectedEmployee?.adminId}
               >
-                {ctcSaving ? 'Submitting…' : ctcPendingRequest ? 'Resubmit to Finance' : 'Submit for Finance'}
+                {ctcSaving ? 'Submitting…' : ctcPendingRequest ? 'Resubmit changes' : ctcPolicy.require_finance_approve_ctc ? 'Submit for approval' : 'Publish salary'}
               </button>
             </div>
           </div>
           )}
           </div>
 
-        <div className="ctc-history-card">
-          <button
-            type="button"
-            className="ctc-history-card__toggle"
-            onClick={() => setCtcHistoryExpanded((open) => !open)}
-            aria-expanded={ctcHistoryExpanded}
-          >
-            <div className="ctc-history-card__toggle-text">
-              <h4 className="ctc-history-card__title">CTC Revision History</h4>
-              <p className="ctc-history-card__subtitle">
-                Tracks each salary revision for arrears, payroll, and compliance.
-              </p>
-            </div>
-            <div className="ctc-history-card__toggle-meta">
-              {!ctcHistoryLoading && (
-                <span className="ctc-history-card__count">
-                  {ctcHistory.length} revision{ctcHistory.length === 1 ? '' : 's'}
-                </span>
-              )}
-              {ctcHistoryExpanded ? <ChevronDown size={18} /> : <ChevronRight size={18} />}
-            </div>
-          </button>
-
-          {ctcHistoryExpanded && (
+        <dialog ref={historyDialog} className="ctc-drawer" aria-label="CTC revision history">
+          <div className="ctc-drawer-top"><h3>Revision history</h3>
+            <button type="button" aria-label="Close history" onClick={() => historyDialog.current.close()}><X size={20}/></button>
+          </div>
             <div className="ctc-history-card__body">
               {ctcHistoryLoading && (
                 <p className="ctc-history-empty">Loading revision history…</p>
@@ -5514,7 +5238,7 @@ export const Account = ()  => {
                       { label: 'EPF', value: row.epf },
                       { label: 'P.Tax', value: row.ptax },
                       { label: 'ESIC', value: row.esic },
-                      { label: 'Net', value: row.net_salary, highlight: true },
+                      { label: 'Before TDS', value: row.net_salary, highlight: true },
                       { label: 'Total CTC (annual)', value: hasSalary ? resolveTotalCtcAnnual(row) : null, highlight: true },
                     ];
                     return (
@@ -5556,8 +5280,7 @@ export const Account = ()  => {
                 </div>
               )}
             </div>
-          )}
-        </div>
+        </dialog>
       </div>
     );
   };
@@ -6038,25 +5761,16 @@ export const Account = ()  => {
                 </tr>
               )}
               {payrollRows.map((row) => {
+                if (row.openingStatus) return (
+                  <tr key={row.adminId}>
+                    <td>{row.name}</td><td>{row.empId}</td>
+                    <td colSpan={11}>Opening balance {row.openingStatus} · Excluded from this payroll</td>
+                  </tr>
+                );
                 const editable = payrollRowEditable(row);
-                const payableDays = Math.max(0, Number(row.actual_working_days || 0));
-                const gross = Math.max(
-                  0,
-                  Number(row.one_day_salary || 0) * payableDays,
-                );
-                const arrears = Number(row.arrears_gross_final || 0);
-                const bonus = Number(row.statutory_bonus_final || 0);
-                const net = Math.max(
-                  0,
-                  Number(gross || 0)
-                    + arrears
-                    + bonus
-                    - Number(row.epf_final || 0)
-                    - Number(row.ptax_final || 0)
-                    - Number(row.esic_final || 0)
-                    - Number(row.lwf_final || 0)
-                    - Number(row.tds_final || 0),
-                );
+                const dirty = Object.keys(row.changed).length > 0;
+                const gross = row.gross_salary_for_month;
+                const bonus = row.statutory_bonus_final;
                 const statusKey = (row.status || 'draft').toLowerCase();
                 const statusLabel = statusKey.toUpperCase();
                 return (
@@ -6065,8 +5779,19 @@ export const Account = ()  => {
                     <td className="bulk-payroll-col-sticky bulk-payroll-col-empid" data-label="EmpID">{row.empId}</td>
                     <td data-label="Status">
                       <span className={`bulk-payroll-status bulk-payroll-status--${statusKey}`}>{statusLabel}</span>
+                      {row.requiresRefresh && <div className="q-error">Refresh attendance before submitting.</div>}
                     </td>
-                    <td className="bulk-payroll-col-num" data-label="Gross Salary">{Number(gross || 0).toFixed(2)}</td>
+                    <td className="bulk-payroll-col-num" data-label="Gross Salary">
+                      {row.changed.actual_working_days ? 'Recalculate on save' : gross.toFixed(2)}
+                      {(row.leave_encashment_final > 0 || row.reimbursement_final > 0 || row.loan_recovery_final > 0) && (
+                        <details className="pay-adjustments">
+                          <summary>Adjustments</summary>
+                          <div>Leave +₹{row.leave_encashment_final.toFixed(2)}</div>
+                          <div>Expenses +₹{row.reimbursement_final.toFixed(2)}</div>
+                          <div>Loan −₹{row.loan_recovery_final.toFixed(2)}</div>
+                        </details>
+                      )}
+                    </td>
                     <td className="bulk-payroll-col-num" data-label="EPF">
                       <input
                         className="bulk-payroll-input"
@@ -6152,7 +5877,18 @@ export const Account = ()  => {
                         onBlur={(e) => commitPayrollAmountField(row.adminId, 'actual_working_days', e.target.value)}
                       />
                     </td>
-                    <td className="bulk-payroll-col-num bulk-payroll-net" data-label="Net Salary">{net.toFixed(2)}</td>
+                    <td className="bulk-payroll-col-num bulk-payroll-net" data-label="Net Salary">
+                      {dirty ? 'Recalculate on save' : row.net_salary_final?.toFixed(2) ?? 'Unavailable'}
+                      {['epf_final', 'esic_final', 'ptax_final', 'lwf_final', 'tds_final'].some(k => row.changed[k]) && (
+                        <input className="pay-reason" placeholder="Override reason" maxLength={240}
+                          value={row.overrideReason} aria-label={'Override reason for ' + row.name}
+                          onChange={event => {
+                            const value = event.target.value;
+                            setPayrollRows(rows => rows.map(r => r.adminId === row.adminId
+                              ? { ...r, overrideReason: value } : r));
+                          }} />
+                      )}
+                    </td>
                   </tr>
                 );
               })}
@@ -6300,13 +6036,7 @@ export const Account = ()  => {
     }, delay);
     return () => window.clearTimeout(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [currentView, expenseClaimFilters.circle, expenseClaimFilters.emp_type, expenseClaimFilters.month_year, expenseClaimFilters.q]);
-
-  useRefreshOnNavigate(() => {
-    if (currentView === 'expenseClaims') {
-      loadExpenseClaims();
-    }
-  }, [currentView]);
+  }, [currentView, claimPage, expenseClaimFilters.circle, expenseClaimFilters.emp_type, expenseClaimFilters.month_year, expenseClaimFilters.q]);
 
   const renderExpenseClaims = () => (
     <div className="fade-in">
@@ -6317,6 +6047,11 @@ export const Account = ()  => {
       <div className="table-container-card" style={{ marginTop: 16 }}>
         <div className="card-header-row">
           <h3 className="section-title">Expense Claims</h3>
+          {(claimPage > 1 || moreClaims) && <div>
+            <button type="button" className="btn-secondary" disabled={expenseClaimsLoading || claimPage === 1} onClick={() => setClaimPage(claimPage-1)}>Previous</button>
+            {' '}Page {claimPage}{' '}
+            <button type="button" className="btn-secondary" disabled={expenseClaimsLoading || !moreClaims} onClick={() => setClaimPage(claimPage+1)}>Next</button>
+          </div>}
         </div>
 
         <div className="expense-claims-filters">
@@ -6399,7 +6134,7 @@ export const Account = ()  => {
                     <tr>
                       <td className="font-bold" data-label="Employee">
                         <div className="expense-claim-head">
-                          <button type="button" className="btn-icon" onClick={() => toggleClaimExpanded(claim.id)}>
+                          <button type="button" className="btn-icon" aria-label="Review claim" aria-expanded={expanded} onClick={() => toggleClaimExpanded(claim.id)}>
                             {expanded ? <ChevronDown size={18} /> : <ChevronRight size={18} />}
                           </button>
                           <span>{claim.employee_name || '-'}</span>
@@ -6414,6 +6149,10 @@ export const Account = ()  => {
                       </td>
                       <td data-label="Status">
                         <span className={claimStatusBadgeClass(claim.status)}>{claim.status}</span>
+                        {claim.payout_status === 'paid' ? ' · Paid' : claim.accounts_verified ? ' · Verified' :
+                         !claim.own_claim && expanded && claim.all_lines_visible && claim.line_items.length > 0 &&
+                          claim.line_items.every(line => line.status === 'Approved') &&
+                          <button type="button" className="btn-secondary" onClick={event => { event.stopPropagation(); verifyClaim(claim.id); }}>Verify for Finance</button>}
                       </td>
                       <td data-label="Total">
                         {(claim.line_items?.[0]?.currency || 'INR')} {Number(claim.total_amount || 0).toFixed(2)}
@@ -6474,28 +6213,7 @@ export const Account = ()  => {
                                     )}
                                   </td>
                                   <td data-label="Action">
-                                    {(item.status || 'Pending') === 'Pending' ? (
-                                      <div className="claim-line-actions">
-                                        <button
-                                          type="button"
-                                          className="mini-btn approve"
-                                          disabled={claimLineActionLoading === item.id}
-                                          onClick={() => handleApproveClaimLineItem(claim.id, item.id)}
-                                        >
-                                          Approve
-                                        </button>
-                                        <button
-                                          type="button"
-                                          className="mini-btn reject"
-                                          disabled={claimLineActionLoading === item.id}
-                                          onClick={() => handleOpenRejectClaimModal(claim.id, item.id)}
-                                        >
-                                          Reject
-                                        </button>
-                                      </div>
-                                    ) : (
-                                      '-'
-                                    )}
+                                    {item.status === 'Pending' ? 'Awaiting manager' : '—'}
                                   </td>
                                 </tr>
                               ))}
@@ -6512,53 +6230,6 @@ export const Account = ()  => {
         </div>
       </div>
 
-      {claimLineActionModal && (
-        <div className="claim-reject-modal-overlay" role="presentation" onClick={() => setClaimLineActionModal(null)}>
-          <div
-            className="claim-reject-modal"
-            role="dialog"
-            aria-labelledby="claim-reject-title"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <h4 id="claim-reject-title">Reject expense item</h4>
-            <p style={{ margin: '0 0 12px', color: '#64748b', fontSize: 14 }}>
-              Provide a reason for rejection. This will be emailed to the employee and their manager.
-            </p>
-            <div className="input-group">
-              <label>Rejection reason</label>
-              <textarea
-                className="custom-select claim-reject-textarea"
-                rows={4}
-                value={claimRejectionReason}
-                onChange={(e) => setClaimRejectionReason(e.target.value)}
-                placeholder="Enter reason for rejection..."
-              />
-            </div>
-            {claimLineActionError && <div className="q-error">{claimLineActionError}</div>}
-            <div className="claim-reject-modal-actions">
-              <button
-                type="button"
-                className="btn-secondary"
-                onClick={() => {
-                  setClaimLineActionModal(null);
-                  setClaimRejectionReason('');
-                  setClaimLineActionError('');
-                }}
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                className="btn-primary"
-                disabled={claimLineActionLoading === claimLineActionModal.lineItemId}
-                onClick={handleConfirmRejectClaimLineItem}
-              >
-                Confirm reject
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
     </div>
   );
 
@@ -6733,6 +6404,8 @@ export const Account = ()  => {
               Save settlement
             </button>
           </div>
+          {fnfPreview?.settlement?.salary_state === "paid" && <p>Exit month already paid. Pending salary is zero.</p>}
+          {fnfPreview?.settlement?.salary_state === "pending" && <p>Resolve the pending payroll before finalizing.</p>}
           {fnfPreview?.settlement && (
             <div style={{ marginTop: 12 }}>
               <p><strong>Net payable:</strong> ₹{Number(fnfPreview.settlement.net_payable || 0).toFixed(2)}</p>
@@ -6779,16 +6452,6 @@ export const Account = ()  => {
                               onClick={() => handleUpdateFnfStatus(row.id, 'finalized')}
                             >
                               Finalize
-                            </button>
-                          )}
-                          {(row.status === 'draft' || row.status === 'finalized') && (
-                            <button
-                              type="button"
-                              className="btn-primary"
-                              disabled={fnfStatusUpdatingId === row.id}
-                              onClick={() => handleUpdateFnfStatus(row.id, 'paid')}
-                            >
-                              Mark paid
                             </button>
                           )}
                         </td>
@@ -7183,16 +6846,15 @@ export const Account = ()  => {
             {payrollApprovalDetail.batch.status === 'rejected' && payrollApprovalDetail.batch.decision_comment ? (
               <p className="q-error">{payrollApprovalDetail.batch.decision_comment}</p>
             ) : null}
-            {payrollApprovalDetail.batch.status === 'approved' ? (
-              <button
-                type="button"
-                className="btn-primary"
-                disabled={isPayrollBatchBusy}
-                onClick={() => handleGenerateBatchPayslips(payrollApprovalDetail.batch.id)}
-              >
-                {isPayrollBatchBusy ? 'Generating…' : 'Generate payslips'}
-              </button>
-            ) : null}
+            {payrollApprovalDetail.batch.status === 'approved' && (
+              <div key={payrollApprovalDetail.batch.id} style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
+                <PaymentConfirmation label="Confirm full credit and issue payslips" earliest={new Date(Date.UTC(Number(payrollApprovalDetail.batch.year), Number(payrollApprovalDetail.batch.month_num), 0)).toISOString().slice(0,10)} busy={isPayrollBatchBusy}
+                  description="Only confirm once all included employees have received their salaries."
+                  onConfirm={fields => handleGenerateBatchPayslips(payrollApprovalDetail.batch.id, fields)} />
+                <PaymentConfirmation label="Return unpaid batch for correction" reasonOnly busy={isPayrollBatchBusy}
+                  onConfirm={fields => handleGenerateBatchPayslips(payrollApprovalDetail.batch.id, fields, true)} />
+              </div>
+            )}
             <div className="table-responsive" style={{ marginTop: 12 }}>
               <table className="results-table">
                 <thead className="thead-teal">
@@ -7236,6 +6898,9 @@ export const Account = ()  => {
     || (currentView === 'payrollHistory')
     || (currentView === 'payrollApprovals')
     || (currentView === 'complianceExports')
+    || (currentView === 'openingBalances')
+    || (currentView === 'settlementDrafts')
+    || (currentView === 'expenseClaims')
     || (currentView === 'payrollLifecycle')
     || (currentView === 'taxDeclarations')
     || (currentView === 'taxDeclarationDetail')
@@ -7286,6 +6951,15 @@ export const Account = ()  => {
       {currentView === 'bulkForm16' && renderBulkForm16()}
       {currentView === 'bulkPayroll' && renderBulkPayroll()}
       {currentView === 'complianceExports' && renderComplianceExports()}
+      {currentView === 'openingBalances' && <div className="finx">
+        <button type="button" className="finx-back" onClick={() => setCurrentView('main')}><ArrowLeft size={16}/> Back to Dashboard</button>
+        <OpeningBalances />
+      </div>}
+      {currentView === 'settlementDrafts' && <div className="finx">
+        <button className="finx-back" type="button" onClick={() => setCurrentView('main')}><ArrowLeft size={16} /> Back to Dashboard</button>
+        <SettlementQueue accounts />
+      </div>}
+      {currentView === 'expenseClaims' && renderExpenseClaims()}
       {currentView === 'payrollLifecycle' && renderPayrollLifecycle()}
       {currentView === 'payrollHistory' && renderPayrollHistory()}
       {currentView === 'payrollApprovals' && renderPayrollApprovals()}
@@ -7500,7 +7174,7 @@ export const Account = ()  => {
                     <div className="accounts-profile-regime-override">
                       <h5 className="accounts-profile-section__title">HR tax regime override</h5>
                       <p className="accounts-profile-meta">
-                        Use when employee cannot change regime after declaration submit.
+                        Applies to the current tax year when there is no approved declaration. An approved regime takes priority.
                       </p>
                       <div className="accounts-profile-grid">
                         <div className="input-group">

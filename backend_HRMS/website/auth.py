@@ -1270,9 +1270,9 @@ def _employee_homepage_impl():
 
     my_payroll_history = []
     if has_feature("payslip_payroll_history"):
+        from .payroll_batch_service import employee_paid_payroll_query
         payroll_rows = (
-            MonthlyPayroll.query
-            .filter_by(admin_id=admin.id)
+            employee_paid_payroll_query(admin.id)
             .order_by(
                 MonthlyPayroll.year.desc(),
                 MonthlyPayroll.month_num.desc(),
@@ -1281,12 +1281,10 @@ def _employee_homepage_impl():
             .limit(12)
             .all()
         )
-        from .payroll_batch_service import employee_may_see_payroll_row
         for row in payroll_rows:
-            if not employee_may_see_payroll_row(row):
-                continue
             my_payroll_history.append({
                 "id": row.id,
+                "salary_paid": True,
                 "month": row.month,
                 "month_num": row.month_num,
                 "year": row.year,

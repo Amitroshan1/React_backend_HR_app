@@ -1,3 +1,4 @@
+import DeclarationFile from "./DeclarationFile";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { ArrowLeft, ChevronDown, ChevronUp, FileText, Upload } from "lucide-react";
@@ -69,7 +70,7 @@ function itemsFromDeclaration(declItems = [], schema = null, documents = []) {
 
     declItems.forEach((it) => {
         const k = itemKey(it.section_code, it.item_code);
-        if (it.item_code === "IS_METRO") {
+        if (["IS_METRO", "PARENTS_SENIOR"].includes(it.item_code)) {
             map[k] = {
                 section_code: it.section_code,
                 item_code: it.item_code,
@@ -134,7 +135,7 @@ function mergeItemsMapWithPersisted(itemsMap, persistedItems = []) {
     const merged = { ...itemsMap };
     persistedItems.forEach((it) => {
         const k = itemKey(it.section_code, it.item_code);
-        if (it.item_code === "IS_METRO") {
+        if (["IS_METRO", "PARENTS_SENIOR"].includes(it.item_code)) {
             if (!merged[k]) {
                 merged[k] = {
                     section_code: it.section_code,
@@ -148,7 +149,7 @@ function mergeItemsMapWithPersisted(itemsMap, persistedItems = []) {
         const declared = resolveDeclaredAmount(it);
         if (declared == null) return;
         const existing = merged[k];
-        if (!existing || existing.amount === "" || existing.amount == null) {
+        if (!existing) {
             merged[k] = {
                 section_code: it.section_code,
                 item_code: it.item_code,
@@ -166,6 +167,7 @@ function buildItemsArray(itemsMap, schema, persistedItems = []) {
     (schema?.sections || []).forEach((sec) => {
         (sec.items || []).forEach((def) => {
             const k = itemKey(sec.id, def.code);
+            if (def.readonly && ["OTHER", "OTHER_ELIGIBLE"].includes(def.code)) return;
             const row = mergedMap[k];
             if (!row) return;
             if (def.type === "boolean") {
@@ -220,6 +222,7 @@ export const TaxDeclaration = () => {
     const [fyOptions, setFyOptions] = useState(() => financialYearOptions());
     const [taxRegime, setTaxRegime] = useState("new");
     const [itemsMap, setItemsMap] = useState({});
+    const [rentCount, setRentCount] = useState(1);
     const [regimeAccepted, setRegimeAccepted] = useState(false);
     const [newRegimeAck, setNewRegimeAck] = useState(false);
     const [finalAccepted, setFinalAccepted] = useState(false);
@@ -287,7 +290,7 @@ export const TaxDeclaration = () => {
         if (fps === "rejected") {
             return "Year-end proof was rejected. Open Final proof (top right) to update amounts and re-upload documents.";
         }
-        return "After FY end, open Final proof (top right) to enter actual amounts and upload updated receipts.";
+        return "Open Final proof to confirm actual amounts and attach final evidence before payroll closes.";
     }, [finalProofStatus]);
 
     const loadFinancialYears = useCallback(async () => {
@@ -400,6 +403,7 @@ export const TaxDeclaration = () => {
                     readonly: true,
                 };
             }
+            setRentCount(Math.max(1, ...declItems.filter(i => i.section_code?.startsWith("HRA_")).map(i => Number(i.section_code.slice(4)) || 1)));
             setItemsMap(map);
             setPersistedDeclItems(declItems);
             setDocuments((prev) => {
@@ -655,7 +659,7 @@ export const TaxDeclaration = () => {
                         step="1"
                         className="tax-decl-control"
                         disabled={readonly}
-                        value={row.amount ?? ""}
+                        value={def.code === "EMPLOYER_NPS" ? ctc.nps_annual ?? 0 : row.amount ?? ""}
                         onChange={(e) => {
                             const val = clampAmountInput(e.target.value, itemCap);
                             setItem(sec.id, def.code, "amount", { amount: val });
@@ -686,9 +690,7 @@ export const TaxDeclaration = () => {
                             {itemDocs.length > 0 ? (
                                 itemDocs.map((doc) => (
                                     <div key={doc.id} className="tax-decl-item-doc">
-                                        <a href={doc.url} target="_blank" rel="noopener noreferrer">
-                                            {doc.original_name || "View"}
-                                        </a>
+                                        <DeclarationFile key={doc.id} doc={doc} />
                                         {isYearEndProof && (
                                             <small className="tax-decl-proof-updated-note">
                                                 Updated — year-end proof
@@ -719,7 +721,7 @@ export const TaxDeclaration = () => {
     const renderSectionFields = (sec) => {
         const amountItems = (sec.items || []).filter((d) => d.type === "amount");
         const otherItems = (sec.items || []).filter((d) => d.type !== "amount");
-        const useItemTable = regime === "old" && sec.visible_when?.regime === "old" && amountItems.length > 0;
+        const useItemTable = amountItems.length > 0 && (sec.visible_when?.regime === "old" || sec.id === "PREV_EMPLOYER");
         const capSummary = sectionCapSummaries[sec.id];
 
         return (
@@ -773,7 +775,7 @@ export const TaxDeclaration = () => {
                 <label key={k} className="tax-decl-field">
                     <span className="tax-decl-label">{def.label}</span>
                     <input
-                        type="text"
+                        type={["RENT_FROM", "RENT_TO"].includes(def.code) ? "month" : "text"}
                         className="tax-decl-control"
                         disabled={readonly}
                         value={row.text_value || ""}
@@ -790,7 +792,7 @@ export const TaxDeclaration = () => {
                     min="0"
                     className="tax-decl-control"
                     disabled={readonly}
-                    value={row.amount ?? ""}
+                    value={def.code === "EMPLOYER_NPS" ? ctc.nps_annual ?? 0 : row.amount ?? ""}
                     onChange={(e) => setItem(sec.id, def.code, "amount", { amount: e.target.value })}
                 />
             </label>
@@ -900,6 +902,13 @@ export const TaxDeclaration = () => {
                         </section>
 
                         <section className="tax-decl-section">
+                            {ctc.has_ctc && <aside className="tax-basis" aria-label="Payroll inputs">
+                                <strong>{ctc.payroll_basis}</strong>
+                                <div>{[["Estimated annual earnings", ctc.gross_annual], ["EPF deducted", ctc.epf_paid],
+                                    ["Projected annual EPF", ctc.epf_annual], ["Employer NPS", ctc.nps_annual]].map(([label, amount]) =>
+                                    <span key={label}>{label}<b>{amount == null ? "Unavailable" : Number(amount).toLocaleString("en-IN", {style: "currency", currency: "INR"})}</b></span>)}</div>
+                                {ctc.missing_months?.length > 0 && <small>Check missing payroll months with Accounts. {ctc.missing_months.join(", ")}</small>}
+                            </aside>}
                             <h2 className="tax-decl-section-title">
                                 {schema?.regime_section?.title || "Section A: Tax Regime Selection"}
                             </h2>
@@ -962,7 +971,7 @@ export const TaxDeclaration = () => {
                         )}
 
                         {(schema?.sections || [])
-                            .filter((sec) => sectionVisible(sec, regime))
+                            .filter((sec) => sectionVisible(sec, regime) && (!sec.rent_period || sec.rent_period <= rentCount))
                             .map((sec) => (
                                 <section key={sec.id} className="tax-decl-section tax-decl-section--collapsible">
                                     <button
@@ -983,6 +992,11 @@ export const TaxDeclaration = () => {
                                         {openSections[sec.id] ? <ChevronUp size={18} /> : <ChevronDown size={18} />}
                                     </button>
                                     {openSections[sec.id] !== false && renderSectionFields(sec)}
+                                    {!isLocked && rentCount < 12 && (sec.rent_period || (sec.id === "HRA" ? 1 : 0)) === rentCount &&
+                                        <button type="button" className="tax-decl-btn tax-decl-btn--secondary"
+                                            onClick={() => { setRentCount(rentCount + 1); setOpenSections(prev => ({...prev, ["HRA_" + (rentCount + 1)]: true})); }}>
+                                            Add rent period
+                                        </button>}
                                 </section>
                             ))}
 
@@ -1018,9 +1032,7 @@ export const TaxDeclaration = () => {
                             <ul className="tax-decl-doc-list">
                                 {generalDocs.map((doc) => (
                                     <li key={doc.id}>
-                                        <a href={doc.url} target="_blank" rel="noopener noreferrer">
-                                            {doc.original_name || doc.doc_type}
-                                        </a>
+                                        <DeclarationFile key={doc.id} doc={doc} />
                                         {doc.pending ? (
                                             <small className="tax-decl-muted"> Unsaved — use Save draft</small>
                                         ) : null}

@@ -25,7 +25,7 @@ def approval_settings(tenant_id=None) -> dict:
         "require_finance_approve_ctc": bool(s.get("require_finance_approve_ctc", True)),
         "require_hr_prepare": bool(s.get("require_hr_prepare", False)),
         "require_admin_if_increment_pct_over": threshold,
-        "allow_self_approve_if_dual_role": bool(s.get("allow_self_approve_if_dual_role", True)),
+        "allow_self_approve_if_dual_role": bool(s.get("allow_self_approve_if_dual_role", False)),
         "active_statutory_pack_id": s.get("active_statutory_pack_id") or None,
     }
 
@@ -112,13 +112,13 @@ def pending_adopt():
 
 def _initial_status(admin, *, increment: float | None, kind: str) -> str:
     cfg = approval_settings()
-    if not cfg["require_finance_approve_ctc"] or can_self_approve(admin):
-        return "approved"
-    if kind == "employee_ctc" and cfg["require_hr_prepare"] and not actor_is_hr(admin) and not actor_is_admin(admin):
+    if kind == "employee_ctc" and cfg.get("require_hr_prepare") and not actor_is_hr(admin) and not actor_is_admin(admin):
         return "pending_hr"
-    threshold = cfg["require_admin_if_increment_pct_over"]
+    threshold = cfg.get("require_admin_if_increment_pct_over")
     if kind == "employee_ctc" and threshold and increment is not None and increment >= threshold and not actor_is_admin(admin):
         return "pending_admin"
+    if not cfg["require_finance_approve_ctc"] or can_self_approve(admin):
+        return "approved"
     return "pending_finance"
 
 
@@ -147,6 +147,8 @@ def upsert_pending(*, kind, admin_id, payload, note, effective_from, submitted_b
 
 
 def submit_employee_ctc(*, actor, admin_id, payload, note, effective_from):
+    if actor.id == admin_id:
+        raise ValueError("Another preparer must submit your own salary revision.")
     live = CTCBreakup.query.filter_by(admin_id=admin_id).first()
     old_ctc = None
     if live:
@@ -183,7 +185,7 @@ def submit_statutory_adopt(*, actor, pack_id, include_recalc, note=None):
         raise ValueError("Unknown statutory pack")
     recalc_ids = []
     if include_recalc:
-        recalc_ids = [c["admin_id"] for c in recalc_candidates()]
+        recalc_ids = [row.admin_id for row, _ in _eligible_recalculations(recalc_queue_caps())]
     payload = {
         "pack_id": pack_id,
         "pack_label": packs[pack_id].get("label"),
@@ -224,29 +226,34 @@ def recalc_queue_caps(as_of=None) -> dict:
     }
 
 
-def recalc_candidates() -> list[dict]:
-    """Employees whose PF wage sits above the previous pack ceiling (PF will change on adopt)."""
+def _eligible_recalculations(caps):
     from .commands.ctc_breakup_logic import pf_wage_monthly
 
-    caps = recalc_queue_caps()
-    review_floor = float(caps["review_floor"] or 0)
-    cap = float(caps["current_pf_wage_cap_monthly"] or 0)
-    ids = list(tenant_admin_ids() or [])
-    if not ids:
-        return []
-    rows = CTCBreakup.query.filter(CTCBreakup.admin_id.in_(ids)).all()
-    out = []
+    floor = float(caps["review_floor"] or 0)
+    rows = CTCBreakup.query.filter(CTCBreakup.admin_id.in_(tenant_admin_ids())).yield_per(100)
     for row in rows:
         wage = pf_wage_monthly(row.basic_salary, row.dearness_allowance)
-        if wage <= review_floor:
-            continue
+        if wage > floor:
+            yield row, wage
+
+
+def recalc_candidate_count() -> int:
+    """Use decrypted wages without loading profiles or returning salary details."""
+    return sum(1 for _ in _eligible_recalculations(recalc_queue_caps()))
+
+
+def recalc_candidates() -> list[dict]:
+    caps = recalc_queue_caps()
+    cap = float(caps["current_pf_wage_cap_monthly"] or 0)
+    out = []
+    for row, wage in _eligible_recalculations(caps):
         out.append({
             "admin_id": row.admin_id,
             "employee_name": getattr(row.admin, "first_name", None) if row.admin else None,
             "emp_id": getattr(row.admin, "emp_id", None) if row.admin else None,
             "pf_wage": round(wage, 2),
             "annual_ctc": row.annual_ctc_computed or row.annual_ctc,
-            "needs_cap": wage > review_floor,
+            "needs_cap": True,
             "over_new_cap": wage > cap,
             "previous_pf_wage_cap_monthly": caps["previous_pf_wage_cap_monthly"],
             "current_pf_wage_cap_monthly": cap,
@@ -278,7 +285,13 @@ def decide(row: CTCChangeRequest, *, actor, action: str, reason: str | None, ste
         row.decided_by_admin_id = actor.id
         row.decided_at = utc_now()
         return row, False
+    if row.admin_id == actor.id:
+        raise ValueError("You cannot decide your own salary revision.")
+    if row.status != "pending_" + step:
+        raise ValueError("Request is not waiting for this review stage.")
     if action == "reject":
+        if not (reason or "").strip():
+            raise ValueError("Enter a rejection reason.")
         if step == "finance" and not actor_is_finance(actor):
             raise ValueError("Finance approval required")
         if step == "hr" and not actor_is_hr(actor):

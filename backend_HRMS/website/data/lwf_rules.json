@@ -18,7 +18,7 @@
   "KL": { "name": "Kerala", "levies_lwf": true, "employee_yearly": 25, "employer_yearly": 50, "frequency": "half_yearly", "deduction_months": [6, 12] },
   "LA": { "name": "Ladakh", "levies_lwf": false },
   "LD": { "name": "Lakshadweep", "levies_lwf": false },
-  "MH": { "name": "Maharashtra", "levies_lwf": true, "employee_yearly": 12, "employer_yearly": 36, "frequency": "half_yearly", "deduction_months": [6, 12] },
+  "MH": { "name": "Maharashtra", "levies_lwf": true, "employee_yearly": 50, "employer_yearly": 150, "frequency": "half_yearly", "deduction_months": [6, 12] },
   "ML": { "name": "Meghalaya", "levies_lwf": false },
   "MN": { "name": "Manipur", "levies_lwf": false },
   "MP": { "name": "Madhya Pradesh", "levies_lwf": false },

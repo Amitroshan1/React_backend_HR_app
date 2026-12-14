@@ -1,5 +1,7 @@
 # 09 — Accounts, payroll & CTC
 
+[Payroll reconciliation and rollout](../PAYROLL_ROLLOUT.md)
+
 **Audience:** developers changing CTC structure, monthly payroll generation, payable days, payroll status locks, FnF/loans, compliance exports, or Accounts panel UX.  
 **Blueprint:** `website/Accounts.py` → **`/api/accounts`**  
 **Supporting services:** `payroll_governance_service`, `payroll_lifecycle_service`, `payroll_tds_service`, `ctc_*`, `utility.calculate_monthly_payroll_from_ctc_and_attendance`  
@@ -117,9 +119,9 @@ load_attendance_month_context
 | Idea | Rule |
 |------|------|
 | One-day rate | `ctc.gross_salary / calendar_days` |
-| Month gross | `one_day_salary × payable_days` |
+| Month gross | Sum the approved daily rate times each day’s payable fraction. A split-rate month requires date-specific corrections. |
 | Current month | Span capped to **today IST** |
-| Proration | `payroll_earnings_factor(payable_days, calendar_days)` for EPF/ESIC/reimbursement-style heads |
+| Proration | `commands/payroll_earnings.py` caps earned PF wages by statutory period and prorates contributions and reimbursements using daily terms. |
 | Sandwich | When enabled, deduct paid weekly offs only after a complete Friday–Monday absence, including across month boundaries. Qualifying work, approved WFH, public holidays and approved optional holidays break the block. Paid leave breaks it by default. HR leave balances are separate. |
 
 Changing weekend / half-day rules in module **07** changes payroll money — coordinate both.
@@ -132,7 +134,7 @@ Changing weekend / half-day rules in module **07** changes payroll money — coo
 | `POST /payroll/list` | Lazy-creates missing rows the same calculator; **does not** overwrite finals on existing rows (except repair / missing TDS paths) |
 | `PUT /payroll/deductions-update` | Edit finals / AWD only while **`draft`** |
 
-After generate: `payroll_tds.apply_tds_to_payroll_row` + audit `regenerate`.
+Generation calls `payroll_tds.apply_tds_to_payroll_row` and records a regeneration audit. `payroll_tax_basis.py` combines paid history, current earned salary and future approved terms. A draft never establishes paid history. The ledger treats ordinary leave encashment, arrears and bonuses as taxable and assumes reimbursement of documented expenses. Missing historical months require review. Manual statutory changes require an audit reason. The CTC estimate is based on approved terms and excludes attendance adjustments.
 
 ### 4.3 Status machine
 
@@ -170,7 +172,7 @@ Exact numbers live in `ctc_breakup_logic` / `_CTC_RULES` / `lwf_rules.json` — 
 
 | Head | Typical rule |
 |------|----------------|
-| EPF employee | On Basic+DA; &lt; ₹15k → 12%; else `epf_mode` `min` (₹1800) or `percent`; + VPF |
+| EPF employee | Effective wage ceiling and contribution mode plus VPF. Existing capped membership spans two ceiling periods in September 2026. |
 | Employer PF / Admin / EDLI | Wage capped 15k; Admin/EDLI optional via include flags |
 | ESIC | If gross &lt; ₹21 001 → EE 0.75% / ER 3.25%; else 0 |
 | PT | State slabs (default **MH** via `default_ptax_state`) |
@@ -189,7 +191,7 @@ Exact numbers live in `ctc_breakup_logic` / `_CTC_RULES` / `lwf_rules.json` — 
 | Concern | Rule |
 |---------|------|
 | Loan EMI | `loan_emi_for_month` = min(emi, balance); loaded on generate |
-| Balance drop | Only when deductions update sends `apply_loan_balance` → `apply_loan_recovery_after_payroll` |
+| Balance drop | Salary-credit confirmation or legacy transition to paid. Reconcile loans on drafts saved by older builds before rollout. |
 | Leave encashment | Preview from PL (+ optional CL) × one-day salary |
 | FnF | `compute_fnf_settlement` — pending salary, encashment, gratuity (≥5 yrs), notice/loan/other |
 | FnF statuses | `draft` \| `finalized` \| `paid` \| `settled` \| `completed` |
@@ -318,7 +320,9 @@ CTC change + effective_from
 ```text
 leave-encashment-preview / fnf-preview
   → POST fnf-settlements (draft)
-  → PATCH status → PDF
+  → Accounts finalizes the draft
+  → Finance records payment with transaction reference and date
+  → employee documents and PDF
 ```
 
 ---
@@ -329,10 +333,12 @@ leave-encashment-preview / fnf-preview
 |----|-------|----------|
 | Accounts hub | `/account` → `Account.jsx` | `/payroll-summary`, type-circle summary, NOC, tax count |
 | Employees by type/circle | view `employees` | `/employees-by-type-circle`, profile, documents |
-| CTC breakup | `ctcBreakup` | `/ctc-policy`, calculate/reverse, PUT, revisions, arrears, PDF |
+| Payroll settings | `/account/payroll-settings` | Company defaults and approvals via `/ctc-policy`. Government updates loads `/ctc-policy/recalc-candidates?summary=1` before confirmation and adoption. |
+| CTC breakup | `ctcBreakup` | Automatic starts Basic + DA at the midpoint of the company range (45% by default) and balances special allowance. Custom preserves component inputs. History loads on demand. |
+| My salary | `Payslip/Payslip.jsx` | Overview, Payslips and Salary history. The homepage query filters for released and credited batches or paid/locked legacy payroll before limiting to 12 rows. |
 | Bulk payroll | `bulkPayroll` | `/payroll/list`, deductions-update, status, statutory-bonus, history |
 | Payroll history | `payrollHistory` | `/payroll/history`, download |
-| Lifecycle / loans / FnF | handlers still call APIs (menu may restore to employees) | loans, fnf-*, encashment, pending revisions |
+| Lifecycle / loans / FnF | employee roster → Payroll → Full and final settlement | loans, fnf-*, encashment, pending revisions |
 | Compliance | `complianceExports` handlers | `/compliance/*` |
 | Payslip / Form16 upload | `addPayslip`, bulk*, `addForm16` | upload + history |
 | Expense claims | `expenseClaims` | `/expense-claims*` → **11** |

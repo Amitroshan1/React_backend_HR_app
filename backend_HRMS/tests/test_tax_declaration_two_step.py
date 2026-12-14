@@ -262,8 +262,8 @@ def test_accounts_amend_unlocks_final_proof_approved_and_recalculates_tds(app):
         assert row.status == "draft"
         assert (row.status or "").lower() not in payroll_declaration_statuses()
         source = resolved_tds_inputs_for_payroll(20, "2025-26")["declaration_source"]
-        assert source["found"] is False
-        assert "approved" in (source.get("label") or "").lower()
+        assert source["found"] and source["payroll_ready"]
+        assert source["amendment_status"] == "draft"
 
 
 def test_amend_blocked_while_final_proof_is_pending(app):
@@ -289,3 +289,72 @@ def test_amend_blocked_while_final_proof_is_pending(app):
         )
     assert blocked.status_code == 400
     assert "final proof" in ((blocked.get_json() or {}).get("message") or "").lower()
+
+
+def test_partial_proof_and_distinct_reviewers(app, monkeypatch):
+    from website import tax_declaration_service as svc
+    from website.models.employee_tax_declaration import TaxDeclarationItem, TaxDeclarationDocument
+    from website.payroll_tds_service import resolved_tds_inputs_for_payroll
+    monkeypatch.setattr(svc, "_notify_declaration_tds_impact", lambda *_: None)
+    monkeypatch.setattr(svc, "_require_employee_sensitive", lambda _: None)
+    client = app.test_client()
+    employee = _headers(app, 20, "emp@one.com", "IT")
+    accounts = _headers(app, 21, "acc@one.com", "Accounts")
+    finance = _headers(app, 22, "fin@one.com", "Finance")
+    with app.app_context():
+        row = EmployeeTaxDeclaration(admin_id=20, financial_year="2026-27", status="approved", tax_regime="old")
+        item = TaxDeclarationItem(section_code="80C", item_code="PPF", amount=50000)
+        row.items.append(item)
+        row.documents.append(TaxDeclarationDocument(section_code="80C", item_code="PPF", doc_type="ppf", file_path="initial.pdf"))
+        db.session.add(row)
+        db.session.commit()
+        did, iid = row.id, item.id
+    proof = "/api/accounts/tax-declaration/self/final-proof"
+    review = f"/api/accounts/tax-declarations/{did}/final-proof-review"
+    body = dict(financial_year="2026-2027", submit=True, items=[dict(section_code="80C", item_code="PPF", final_amount=40000)])
+    assert client.post(proof, headers=employee, json=body).status_code == 400
+    with app.app_context():
+        db.session.add(TaxDeclarationDocument(declaration_id=did, section_code="80C", item_code="PPF",
+                                             doc_type="final_proof", file_path="actual.pdf"))
+        db.session.commit()
+    response = client.post(proof, headers=employee, json=body)
+    assert response.status_code == 200, response.get_json()
+    data = dict(action="verify", reviewed_amounts={str(iid): 60000}, comment="Partly eligible")
+    assert client.post(review, headers=accounts, json=data).status_code == 400
+    data["reviewed_amounts"][str(iid)] = 30000
+    result = client.post(review, headers=accounts, json=data)
+    assert result.status_code == 200, result.get_json()
+    with app.app_context():
+        assert resolved_tds_inputs_for_payroll(20, "2026-27")["section_80c_extra"] == 50000
+    with patch.object(svc, "_is_finance_actor", return_value=True):
+        assert client.post(review, headers=accounts, json=dict(action="approve")).status_code == 400
+    assert client.post(review, headers=finance, json=dict(action="approve")).status_code == 200
+    with app.app_context():
+        assert resolved_tds_inputs_for_payroll(20, "2026-27")["section_80c_extra"] == 30000
+    with patch("website.email.send_tax_declaration_amendment_unlocked_email"):
+        response = client.post(f"/api/accounts/tax-declarations/{did}/amend", headers=accounts, json=dict(comment="Correction"))
+        assert response.status_code == 200, response.get_json()
+    with app.app_context():
+        assert resolved_tds_inputs_for_payroll(20, "2026-27")["section_80c_extra"] == 30000
+
+
+def test_period_rent_and_nps_limits():
+    from website.tax_declaration_service import _rent_periods
+    from website.commands.tds_logic import run_tds_projection
+    lines = {("HRA", "RENT_MONTHLY"): {"amount": 40000}, ("HRA", "CITY"): {"text_value": "Pune"},
+             ("HRA", "RENT_TO"): {"text_value": "2026-09"}, ("HRA_2", "RENT_MONTHLY"): {"amount": 20000},
+             ("HRA_2", "CITY"): {"text_value": "Nagpur"}, ("HRA_2", "RENT_FROM"): {"text_value": "2026-10"}}
+    rents = _rent_periods(lines, "2026-2027")
+    assert len(rents) == 12 and rents["2026-04"]["metro"] and not rents["2026-12"]["metro"]
+    lines["HRA_2", "RENT_FROM"]["text_value"] = "2026-09"
+    with pytest.raises(ValueError, match="overlap"):
+        _rent_periods(lines, "2026-27")
+    basis = dict(gross=1500000, basic=600000, hra=360000, da=0, epf=0, ytd=0, pt=0,
+                 deducted=0, missing=[], remaining=["2027-03"], employer_nps=48000,
+                 hra_months={key: dict(basic=50000, hra=30000) for key in rents})
+    args = dict(monthly_gross=125000, monthly_basic=50000, monthly_hra=30000, monthly_epf=0,
+                financial_year="2026-27", as_of=date(2026, 12, 1), payroll_basis=basis)
+    old = run_tds_projection(**args, tax_regime="old", rent_periods=rents)
+    assert old["deductions"]["hra_exemption"] == 240000
+    new = run_tds_projection(**args, tax_regime="new", new_regime_deductions=300000)
+    assert new["deductions"]["new_regime_deductions"] == 48000

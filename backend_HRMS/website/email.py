@@ -930,7 +930,7 @@ def send_tax_declaration_tds_updated_email(
     try:
         status_label = {
             "submitted": "submitted (provisional)",
-            "approved": "approved (final)",
+            "approved": "approved provisionally",
         }.get((status or "").lower(), status or "updated")
         savings_line = ""
         if tax_saved_annual is not None and float(tax_saved_annual) > 0:
@@ -948,7 +948,7 @@ def send_tax_declaration_tds_updated_email(
         body = f"""
         <p>Dear {admin.first_name},</p>
         <p>Your tax declaration for <strong>{financial_year}</strong> has been <strong>{status_label}</strong>.</p>
-        <p>Payroll TDS for this financial year has been recalculated using your declaration.</p>
+        <p>Eligible draft payroll has been recalculated. Paid salary records remain unchanged.</p>
         {tds_line}
         {savings_line}
         <p>View details in <strong>Tax Projection</strong> on the HRMS portal.</p>

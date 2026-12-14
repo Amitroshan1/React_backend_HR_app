@@ -52,7 +52,7 @@ export function FinanceCtcPolicy() {
             <ul>
               <li>Finance (or dual-role self-approve) publishes a CTC request</li>
               <li>Finance publishes an adopted statutory pack (and queued recals, if any)</li>
-              <li>Employee tax declaration is <strong>submitted</strong> or <strong>approved</strong></li>
+              <li>Employee tax declaration is <strong>approved</strong></li>
             </ul>
           </div>
           <div>
@@ -134,7 +134,7 @@ export function FinanceCtcPolicy() {
         </ol>
         <p>
           <strong>Self-approve:</strong> if the same person is Accounts (or HR/Admin) and Finance, and
-          “Self-approve if dual role” is on, submit publishes in one step. Turn the flag off if you want a second pair of eyes.
+          “Self-approve if dual role” is on, the preparer can publish only after required HR and Admin steps. Employees cannot approve their own salary.
         </p>
         <p>
           Finance home <strong>CTC approvals</strong> lists drafts. Only <code>pending_finance</code> can be published there.
@@ -195,7 +195,7 @@ export function FinanceCtcPolicy() {
       <section id="pack" className="fpol-card">
         <h2>5. Adopting a government pack</h2>
         <ol className="fpol-steps">
-          <li>Accounts opens CTC policy and reviews the active pack (PF ceiling shown on the CTC studio chip).</li>
+          <li>Accounts reviews the active rules under Payroll settings / Government updates.</li>
           <li><strong>Adopt current govt pack</strong> only switches the company pack after Finance approve. Existing staff rows stay as-is.</li>
           <li>
             <strong>Adopt pack + queue staff recalc</strong> also lists employees whose PF wage is above the previous pack ceiling (₹15,000 before 17 Sep 2026).
@@ -210,13 +210,13 @@ export function FinanceCtcPolicy() {
         <ol className="fpol-steps">
           <li>Employee files for the FY (default <strong>New Tax Regime</strong> from FY 2026–27).</li>
           <li><strong>Draft</strong> — saved only. Does not move payroll TDS. Employee tax page also ignores it (same as payroll).</li>
-          <li><strong>Submitted</strong> — provisional. Payroll TDS uses it unless Accounts set “approved declarations only”.</li>
+          <li><strong>Submitted</strong> — waiting for Accounts verification and independent Finance approval. Payroll retains any previous approval.</li>
           <li>Finance / Accounts review proofs. <strong>Approved</strong> is final for that phase.</li>
           <li>Year-end proofs can move the file to a final phase; then final amounts replace estimates.</li>
         </ol>
         <p>
           New regime: almost no Chapter VI-A (no 80C / 80D / HRA). Allowed: standard deduction ₹75,000,
-          employer NPS 80CCD(2) up to 14% of basic+DA, and any other eligible new-regime line they declare.
+          employer NPS 80CCD(2) up to 14% of basic+DA, subject to applicable limits.
           Old regime: 80C ₹1.5L (includes EPF), 80D, HRA exemption, 80CCD(1B) ₹50k, Sec 24, 80E, 80G at 50% or 100%, P.Tax.
         </p>
       </section>
@@ -239,7 +239,7 @@ export function FinanceCtcPolicy() {
               <td>Accounts → TDS projection</td>
               <td>Payroll-ready (default)</td>
               <td>Last approved</td>
-              <td>Submitted or approved</td>
+              <td>Approved only</td>
               <td>Yes — this is the payroll number</td>
             </tr>
             <tr>
@@ -253,14 +253,14 @@ export function FinanceCtcPolicy() {
               <td>Employee → Tax projection</td>
               <td>Always payroll-ready</td>
               <td>Last approved (pending CTC is a chip only)</td>
-              <td>Submitted or approved</td>
+              <td>Approved only</td>
               <td>Yes</td>
             </tr>
             <tr>
               <td>Monthly payroll</td>
               <td>—</td>
               <td>Last approved</td>
-              <td>Submitted or approved</td>
+              <td>Approved only</td>
               <td>This is the deduction</td>
             </tr>
           </tbody>
@@ -335,7 +335,7 @@ export function FinanceCtcPolicy() {
             <strong>Adopt pack is not “recalc everyone”.</strong> Recalc only queues staff with PF wage above the previous pack ceiling, and only after Finance approve.
           </li>
           <li>
-            <strong>Draft tax file ≠ lower TDS.</strong> The employee can see a draft on the declaration form. Projection and payroll wait for submit/approve.
+            <strong>Draft tax file ≠ lower TDS.</strong> The employee can see a draft on the declaration form. Payroll waits for Finance approval.
           </li>
           <li>
             <strong>New regime is default.</strong> Old-regime 80C/HRA on the form do not reduce tax if they stayed on new.

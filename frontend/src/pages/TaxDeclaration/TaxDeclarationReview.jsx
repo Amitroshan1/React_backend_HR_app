@@ -24,9 +24,12 @@ export function TaxDeclarationReview({ apiBase = "/api/accounts", onBack, onOpen
     const [declarations, setDeclarations] = useState([]);
     const [loading, setLoading] = useState(true);
     const [fyOptions, setFyOptions] = useState(() => financialYearOptions());
-    const [backfillLoading, setBackfillLoading] = useState(false);
+    const [conflicts, setConflicts] = useState(0);
+    const [page, setPage] = useState(1);
+    const [hasMore, setHasMore] = useState(false);
     const [openDeclId, setOpenDeclId] = useState(null);
     const [submissionDeadline, setSubmissionDeadline] = useState(null);
+    const [stage, setStage] = useState("declaration");
     const [deadlineDate, setDeadlineDate] = useState("");
     const [deadlineLoading, setDeadlineLoading] = useState(false);
     const [deadlineSaving, setDeadlineSaving] = useState(false);
@@ -53,7 +56,7 @@ export function TaxDeclarationReview({ apiBase = "/api/accounts", onBack, onOpen
         setLoading(true);
         try {
             const params = new URLSearchParams({
-                status: statusFilter,
+                page, status: statusFilter,
                 financial_year: financialYear,
             });
             const res = await fetch(`${apiBase}/tax-declarations?${params}`, {
@@ -61,6 +64,8 @@ export function TaxDeclarationReview({ apiBase = "/api/accounts", onBack, onOpen
             });
             const { ok, data } = await parseApiResponse(res);
             if (!ok || !data.success) throw new Error(data.message || "Failed to load declarations");
+            setConflicts(data.conflict_count || 0);
+            setHasMore(Boolean(data.has_more));
             setDeclarations(data.declarations || []);
             const yearsFromRows = (data.declarations || [])
                 .map((row) => row.financial_year)
@@ -74,14 +79,14 @@ export function TaxDeclarationReview({ apiBase = "/api/accounts", onBack, onOpen
         } finally {
             setLoading(false);
         }
-    }, [apiBase, financialYear, statusFilter]);
+    }, [apiBase, financialYear, statusFilter, page]);
 
-    useRefreshOnNavigate(loadList, [financialYear, statusFilter]);
+    useRefreshOnNavigate(loadList, [financialYear, statusFilter, page]);
 
     const loadDeadline = useCallback(async () => {
         setDeadlineLoading(true);
         try {
-            const params = new URLSearchParams({ financial_year: financialYear });
+            const params = new URLSearchParams({ financial_year: financialYear, stage });
             const res = await fetch(`${apiBase}/tax-declaration/deadline?${params}`, {
                 headers: authHeaders(),
             });
@@ -98,9 +103,9 @@ export function TaxDeclarationReview({ apiBase = "/api/accounts", onBack, onOpen
         } finally {
             setDeadlineLoading(false);
         }
-    }, [apiBase, financialYear]);
+    }, [apiBase, financialYear, stage]);
 
-    useRefreshOnNavigate(loadDeadline, [financialYear]);
+    useRefreshOnNavigate(loadDeadline, [financialYear, stage]);
 
     const saveDeadline = async () => {
         if (!deadlineDate) {
@@ -113,7 +118,7 @@ export function TaxDeclarationReview({ apiBase = "/api/accounts", onBack, onOpen
                 method: "PUT",
                 headers: { "Content-Type": "application/json", ...authHeaders() },
                 body: JSON.stringify({
-                    financial_year: financialYear,
+                    financial_year: financialYear, stage,
                     deadline_date: deadlineDate,
                 }),
             });
@@ -140,7 +145,7 @@ export function TaxDeclarationReview({ apiBase = "/api/accounts", onBack, onOpen
                 method: "PUT",
                 headers: { "Content-Type": "application/json", ...authHeaders() },
                 body: JSON.stringify({
-                    financial_year: financialYear,
+                    financial_year: financialYear, stage,
                     clear: true,
                 }),
             });
@@ -173,33 +178,12 @@ export function TaxDeclarationReview({ apiBase = "/api/accounts", onBack, onOpen
         setOpenDeclId(id);
     };
 
-    const handleBackfillRegime = async () => {
-        setBackfillLoading(true);
-        try {
-            const res = await fetch(`${apiBase}/tax-declaration/backfill-regime`, {
-                method: "POST",
-                headers: authHeaders(),
-            });
-            const { ok, data } = await parseApiResponse(res);
-            if (!ok || !data.success) {
-                throw new Error(data.message || "Backfill failed");
-            }
-            alert(
-                `Tax regime backfill complete.\nProfiles updated: ${data.profiles_updated || 0}\nEmployees considered: ${data.employees_considered || 0}`
-            );
-        } catch (err) {
-            notifyError(err.message || "Unable to backfill tax regime");
-        } finally {
-            setBackfillLoading(false);
-        }
-    };
-
     if (openDeclId) {
         return (
             <TaxDeclarationReviewDetail
                 apiBase={apiBase}
                 declId={openDeclId}
-                onBack={() => setOpenDeclId(null)}
+                onBack={() => { setOpenDeclId(null); loadList(); }}
             />
         );
     }
@@ -224,13 +208,14 @@ export function TaxDeclarationReview({ apiBase = "/api/accounts", onBack, onOpen
                     </div>
                 </div>
 
+                {conflicts > 0 && <p role="alert">Payroll is blocked for {conflicts} employee(s) with duplicate declarations this year. Review both records before reconciliation.</p>}
                 <div className="tax-decl-review-filters">
                     <label className="tax-decl-field">
                         <span className="tax-decl-label">Financial Year</span>
                         <select
                             className="tax-decl-control"
                             value={financialYear}
-                            onChange={(e) => setFinancialYear(e.target.value)}
+                            onChange={(e) => { setFinancialYear(e.target.value); setPage(1); }}
                         >
                             {fyOptions.map((fy) => (
                                 <option key={fy} value={fy}>{fy}</option>
@@ -242,43 +227,44 @@ export function TaxDeclarationReview({ apiBase = "/api/accounts", onBack, onOpen
                         <select
                             className="tax-decl-control"
                             value={statusFilter}
-                            onChange={(e) => setStatusFilter(e.target.value)}
+                            onChange={(e) => { setStatusFilter(e.target.value); setPage(1); }}
                         >
                             <option value="accounts_open">Accounts queue</option>
                             <option value="finance_open">Finance queue</option>
                             <option value="all">All</option>
+                            <option value="missing">CTC on file, no declaration</option>
+                            <option value="conflicts">Duplicate declarations</option>
                             <option value="submitted">Waiting on Accounts</option>
                             <option value="verified">Waiting on Finance</option>
                             <option value="returned_to_accounts">Returned to Accounts</option>
                             <option value="approved">Approved</option>
                             <option value="final_proof_approved">Final proof approved (Amend)</option>
-                            <option value="rejected">Rejected</option>
+                            <option value="returned_to_employee">Returned to employee</option>
+                            <option value="reconciliation">Provisional approvals awaiting final review</option>
                             <option value="draft">Draft</option>
                         </select>
                     </label>
-                    <button
-                        type="button"
-                        className="tax-decl-btn tax-decl-btn--secondary"
-                        onClick={handleBackfillRegime}
-                        disabled={backfillLoading}
-                        title="Sync Employee Accounts tax regime from approved declarations"
-                    >
-                        {backfillLoading ? "Syncing…" : "Sync regime from approved"}
-                    </button>
+                    {(page > 1 || hasMore) && <>
+                        <button className="tax-decl-btn tax-decl-btn--secondary" disabled={loading || page === 1} onClick={() => setPage(page - 1)}>Previous</button>
+                        <span>Page {page}</span>
+                        <button className="tax-decl-btn tax-decl-btn--secondary" disabled={loading || !hasMore} onClick={() => setPage(page + 1)}>Next</button>
+                    </>}
                 </div>
 
                 <section className="tax-decl-review-deadline">
-                    <h3>Declaration submission deadline</h3>
-                    <p>
-                        The default date comes from the company TDS settings below (25 February unless
-                        changed). Employees see a scrolling notice on the tax declaration page. Extend
-                        the date below to allow submissions later.
-                    </p>
+                    <h3>Submission deadlines</h3>
+                    <select className="tax-decl-control" aria-label="Deadline type" value={stage} disabled={deadlineSaving || deadlineLoading}
+                        onChange={e => { setStage(e.target.value); setSubmissionDeadline(null); setDeadlineDate(""); }}>
+                        <option value="declaration">Initial declaration</option>
+                        <option value="proof">Final proof</option>
+                    </select>
+                    <p>{stage === "proof" ? "Set the evidence cutoff for this financial year. Reset to allow submissions without a cutoff."
+                        : "The initial submission deadline comes from company TDS settings."}</p>
                     {deadlineLoading && <p className="tax-decl-muted">Loading deadline…</p>}
                     {!deadlineLoading && submissionDeadline && (
                         <p className="tax-decl-muted">
                             Current: <strong>{submissionDeadline.deadline_display}</strong>
-                            {submissionDeadline.is_extended ? " (extended)" : " (default)"}
+                            {stage === "declaration" && (submissionDeadline.is_extended ? " (custom)" : " (default)")}
                             {" · "}
                             {submissionDeadline.is_open ? "Submissions open" : "Submissions closed"}
                         </p>
@@ -352,7 +338,7 @@ export function TaxDeclarationReview({ apiBase = "/api/accounts", onBack, onOpen
                                     const emp = row.employee || {};
                                     const actionLabel = reviewActionLabel(row);
                                     return (
-                                        <tr key={row.id}>
+                                        <tr key={row.id ?? row.admin_id}>
                                             <td data-label="Employee">{emp.employee_name || "—"}</td>
                                             <td data-label="Emp ID">{emp.employee_id || "—"}</td>
                                             <td data-label="Department">{emp.department || "—"}</td>
@@ -360,6 +346,7 @@ export function TaxDeclarationReview({ apiBase = "/api/accounts", onBack, onOpen
                                             <td data-label="Regime">{(row.tax_regime || "—").replace(/_/g, " ")}</td>
                                             <td data-label="Status">
                                                 <span className={statusBadgeClass(row.status)}>{row.status}</span>
+                                                <div className="tax-decl-muted">{row.payroll_basis}</div>
                                             </td>
                                             <td data-label="Final proof">
                                                 {row.final_proof_status || "—"}
@@ -370,13 +357,13 @@ export function TaxDeclarationReview({ apiBase = "/api/accounts", onBack, onOpen
                                                     : "—"}
                                             </td>
                                             <td data-label="Action">
-                                                <button
+                                                {row.status === "missing" ? "Awaiting employee" : <button
                                                     type="button"
                                                     className="tax-decl-btn tax-decl-btn--secondary tax-decl-btn--sm"
                                                     onClick={() => handleOpenDetail(row.id ?? row.declaration_id)}
                                                 >
                                                     {actionLabel}
-                                                </button>
+                                                </button>}
                                             </td>
                                         </tr>
                                     );

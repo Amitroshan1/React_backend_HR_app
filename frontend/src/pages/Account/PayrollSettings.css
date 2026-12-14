@@ -1,0 +1,23 @@
+.pay-settings{max-width:1000px;margin:24px auto;padding:0 18px;color:#17263b}
+.pay-settings a,.pay-settings h2{display:flex;align-items:center;gap:8px}
+.pay-settings a{color:#09675e;font-weight:600;text-decoration:none}
+.pay-settings h1{font-size:26px;margin:24px 0 6px}
+.pay-settings h2{font-size:18px}
+.pay-settings p,.pay-settings small{display:block;color:#52667e;line-height:1.55;margin:6px 0 16px;font-weight:400}
+.pay-settings form{border-radius:16px;background:white;border:1px solid #dbe4ec;padding:clamp(16px,3vw,28px);box-shadow:0 6px 25px #18375209}
+.pay-settings nav,.ps-actions{display:flex;flex-wrap:wrap;gap:8px}
+.pay-settings nav{border-bottom:1px solid #dce6ef;padding-bottom:14px}
+.pay-settings button{border:1px solid #cddce7;background:white;padding:10px 14px;font-weight:600;border-radius:9px;color:#304960;cursor:pointer}
+.pay-settings nav button{border-color:transparent}
+.pay-settings button[aria-pressed=true],.pay-settings .ps-main{background:#09675e;color:white}
+.pay-settings button:disabled{opacity:.5;cursor:default}
+.pay-settings fieldset{min-width:0;border:none;padding:22px 0;margin:0}
+.ps-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(310px,100%),1fr));gap:20px}
+.pay-settings label{font-size:14px;font-weight:600;display:block}
+.pay-settings select,.pay-settings input[type=number]{display:block;box-sizing:border-box;width:100%;padding:11px;border-radius:9px;border:1px solid #cbd8e5;background:#fff;color:inherit;font:inherit;font-weight:400;margin-top:7px}
+.pay-settings .ps-check{display:flex;align-items:start;gap:12px;padding:14px 0}
+.pay-settings input[type=checkbox]{accent-color:#09675e;width:18px;height:18px;margin:0}
+.ps-check small{margin:2px 0}
+.ps-actions{justify-content:flex-end}
+.ps-confirm,.pay-settings p[role=status]{background:#effaf7;color:#09675e;border-radius:12px;padding:14px}
+.pay-settings p[role=alert]{color:#a33718}

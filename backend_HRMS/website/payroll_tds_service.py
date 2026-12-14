@@ -3,6 +3,9 @@ from __future__ import annotations
 
 import calendar
 from datetime import date
+from types import SimpleNamespace
+from .ctc_revision_service import resolve_ctc_snapshot_for_month
+from .payroll_tax_basis import annual_basis, settled_rows, taxable_pay, withholding
 
 from .datetime_utils import isoformat_api
 from . import tax_declaration_service as tax_decl
@@ -21,7 +24,7 @@ def as_of_date_for_payroll_month(year: int, month_num: int) -> date:
     today = date.today()
     last_day = calendar.monthrange(int(year), int(month_num))[1]
     month_end = date(int(year), int(month_num), last_day)
-    return min(today, month_end)
+    return max(date(int(year), int(month_num), 1), min(today, month_end))
 
 
 def normalize_projection_mode(raw, *, allow_what_if: bool) -> str:
@@ -91,6 +94,7 @@ def statutory_projection_extras(tds_inputs: dict | None, amounts: dict, *, admin
         "section_80d_parents": float(inputs.get("section_80d_parents") or 0),
         "parents_senior": bool(inputs.get("parents_senior")),
         "section_80g_pct": float(inputs.get("section_80g_pct") or 50),
+        "rent_periods": inputs.get("rent_periods"),
         "date_of_birth": dob,
     }
 
@@ -171,53 +175,15 @@ def payroll_ytd_before_month(
     exclude_payroll_id: int | None = None,
 ) -> tuple[float, float]:
     """Sum gross and TDS from payroll rows in FY strictly before the given month."""
-    fy_start, fy_end = fy_start_end(financial_year)
-    target = date(int(year), int(month_num), 1)
-    ytd_gross = 0.0
-    ytd_tds = 0.0
-
-    for row in MonthlyPayroll.query.filter_by(admin_id=admin_id).all():
-        if exclude_payroll_id and row.id == exclude_payroll_id:
-            continue
-        try:
-            y = int(row.year)
-            m = int(row.month_num)
-        except (TypeError, ValueError):
-            continue
-        row_date = date(y, m, 1)
-        if not (fy_start <= row_date <= fy_end):
-            continue
-        if row_date >= target:
-            continue
-        ytd_gross += float(row.gross_salary_for_month or 0)
-        ytd_tds += float(row.tds_final if row.tds_final is not None else row.tds_computed or 0)
-
-    return ytd_gross, ytd_tds
+    rows = [r for r in settled_rows(admin_id, financial_year)
+            if (int(r.year), int(r.month_num)) < (int(year), int(month_num))
+            and r.id != exclude_payroll_id]
+    return sum(map(taxable_pay, rows)), sum(map(withholding, rows))
 
 
-def payroll_ytd_in_financial_year(
-    admin_id: int,
-    financial_year: str,
-    *,
-    exclude_payroll_id: int | None = None,
-) -> tuple[float, float]:
-    """Sum gross and TDS for all payroll rows in the financial year (for projection API)."""
-    fy_start, fy_end = fy_start_end(financial_year)
-    ytd_gross = 0.0
-    ytd_tds = 0.0
-    for row in MonthlyPayroll.query.filter_by(admin_id=admin_id).all():
-        if exclude_payroll_id and row.id == exclude_payroll_id:
-            continue
-        try:
-            y = int(row.year)
-            m = int(row.month_num)
-        except (TypeError, ValueError):
-            continue
-        d = date(y, m, 1)
-        if fy_start <= d <= fy_end:
-            ytd_gross += float(row.gross_salary_for_month or 0)
-            ytd_tds += float(row.tds_final if row.tds_final is not None else row.tds_computed or 0)
-    return ytd_gross, ytd_tds
+def payroll_ytd_in_financial_year(admin_id, financial_year, *, exclude_payroll_id=None):
+    rows = [r for r in settled_rows(admin_id, financial_year) if r.id != exclude_payroll_id]
+    return sum(map(taxable_pay, rows)), sum(map(withholding, rows))
 
 
 def resolved_tds_inputs_for_payroll(
@@ -260,7 +226,16 @@ def resolved_tds_inputs_for_payroll(
 
     payroll_statuses = tds_cfg.payroll_declaration_statuses()
     row = tax_decl.tax_declaration_for_admin(admin_id, financial_year)
-    if row and (row.status or "").lower() in payroll_statuses:
+    prior = tax_decl.prior_approval(row)
+    if prior:
+        inputs.update(prior["inputs"])
+        inputs["tax_regime"] = prior["tax_regime"]
+        declaration_source.update(
+            found=True, status="approved", declaration_id=row.id,
+            label="Previous approval retained during amendment", payroll_ready=True,
+            tds_basis=prior["basis"], amendment_status=row.status,
+        )
+    elif row and (row.status or "").lower() in payroll_statuses:
         ctc = CTCBreakup.query.filter_by(admin_id=admin_id).first()
         monthly_epf = float(ctc.epf or 0) if ctc else 0.0
         regime_for_rules = tax_decl.normalize_regime(row.tax_regime or inputs.get("tax_regime"))
@@ -291,7 +266,13 @@ def resolved_tds_inputs_for_payroll(
     from .commands.tds_logic import normalize_regime
     from .commands.ctc_advanced_logic import resolve_is_metro_hra
 
+    inputs["tax_regime_source"] = "declaration" if declaration_source["found"] else "profile"
     if not declaration_source.get("found"):
+        from .tax_regime_service import override_for_year
+        override = override_for_year(profile, financial_year)
+        if override:
+            inputs["tax_regime"] = override
+            inputs["tax_regime_source"] = "hr_override"
         ctc_row = CTCBreakup.query.filter_by(admin_id=admin_id).first()
         explicit_metro = None
         if ctc_row and getattr(ctc_row, "is_metro_hra", None) is not None:
@@ -314,9 +295,11 @@ def compute_monthly_tds_for_payroll(
     month_num: int,
     *,
     exclude_payroll_id: int | None = None,
+    current=None,
 ) -> dict:
     """Return monthly TDS amount and metadata for a payroll month."""
-    ctc = CTCBreakup.query.filter_by(admin_id=admin_id).first()
+    snapshot = resolve_ctc_snapshot_for_month(admin_id, year, month_num)
+    ctc = SimpleNamespace(**snapshot) if snapshot else None
     if not ctc or not float(ctc.gross_salary or 0):
         return {
             "monthly_tds": 0.0,
@@ -332,10 +315,6 @@ def compute_monthly_tds_for_payroll(
     fy = financial_year_for_calendar_month(year, month_num)
     as_of = as_of_date_for_payroll_month(year, month_num)
     tds_inputs = resolved_tds_inputs_for_payroll(admin_id, fy, profile)
-    ytd_gross, ytd_tds = payroll_ytd_before_month(
-        admin_id, fy, year, month_num, exclude_payroll_id=exclude_payroll_id
-    )
-
     doj = None
     if profile.get("date_of_joining"):
         try:
@@ -345,10 +324,12 @@ def compute_monthly_tds_for_payroll(
     if not doj and admin:
         doj = getattr(admin, "doj", None)
 
-    monthly_ptax = float(ctc.ptax or 0)
-    ptax_annual = monthly_ptax * 12
+    basis = annual_basis(admin_id, fy, as_of, current=current, joining=doj)
+    ytd_gross, ytd_tds = basis["ytd"], basis["deducted"]
+    ptax_annual = basis["pt"]
 
     projection = run_tds_projection(
+        payroll_basis=basis,
         monthly_gross=float(ctc.gross_salary or 0),
         monthly_basic=float(ctc.basic_salary or 0),
         monthly_hra=float(ctc.hra or 0),
@@ -410,6 +391,11 @@ def compute_monthly_tds_for_payroll(
             "from_declaration": bool(tds_inputs.get("declaration_source", {}).get("found")),
             "tds_basis": tds_inputs.get("declaration_source", {}).get("tds_basis"),
         },
+        "missing_months": basis.get("missing", []),
+        "taxable_income": projection.get("taxable_income"),
+        "deductions": projection.get("deductions", {}).get("total_exemptions"),
+        "ytd_tds": projection.get("tds", {}).get("ytd_tds"),
+        "excess_withheld": projection.get("tds", {}).get("excess_withheld"),
         "annual_tax": projection.get("tax", {}).get("annual_tax"),
         "remaining_tax": projection.get("tds", {}).get("remaining_tax"),
         "tds_basis": build_tds_basis(
@@ -421,20 +407,57 @@ def compute_monthly_tds_for_payroll(
     }
 
 
+def validate_payment(row):
+    """Never release an unbalanced draft or silently pay under another year's rules."""
+    from .commands.tds_logic import load_tax_rules
+    fy = financial_year_for_calendar_month(int(row.year), int(row.month_num))
+    if any(load_tax_rules(fy, regime).get("_fallback") for regime in ("old", "new")):
+        raise ValueError(f"Install verified tax rules for {fy} before releasing payroll.")
+    from .payroll_lifecycle_service import assert_no_settled_salary
+    assert_no_settled_salary(row)
+    from .models.payroll_opening import PayrollOpening
+    if PayrollOpening.query.filter_by(admin_id=row.admin_id, period=date(int(row.year), row.month_num, 1)).filter(
+            PayrollOpening.status != "rejected").first():
+        raise ValueError("This month is already covered by an opening balance or awaiting review.")
+    # Recheck the calculated baseline even if Accounts entered an explicit override.
+    from .ctc_revision_service import salary_calendar
+    terms = salary_calendar(row.admin_id, int(row.year), int(row.month_num))
+    contract = sum(float(v.get("gross_salary") or 0) for v in terms.values()) / len(terms)
+    if row.ctc_gross_salary is None:
+        raise ValueError("Salary changed within the month. Verify daily attendance and regenerate payroll.")
+    if abs(float(row.ctc_gross_salary or 0) - contract) > 0.011:
+        raise ValueError("Salary changed. Regenerate payroll before approval.")
+    result = compute_monthly_tds_for_payroll(row.admin_id, int(row.year), int(row.month_num), current=row)
+    if result.get("missing_months"):
+        raise ValueError(f"Employee {row.admin_id}: reconcile missing payroll or approve opening balances for "
+                         + ", ".join(result["missing_months"]))
+    expected = min(round(float(result["monthly_tds"]), 2), available_for_tds(row))
+    if result.get("skipped") or abs(expected - float(row.tds_computed or 0)) > 0.009:
+        raise ValueError("The payroll tax calculation has changed. Recalculate before approval.")
+    due = other_deductions(row) + withholding(row)
+    if due > row.total_gross_amount() + 0.005:
+        raise ValueError(f"Employee {row.admin_id}: deductions exceed earnings.")
+    if row.net_salary_final is None or abs(float(row.net_salary_final) - (row.total_gross_amount() - due)) > 0.005:
+        raise ValueError(f"Employee {row.admin_id}: recalculate payroll before approval.")
+    if withholding(row) > 0 or float(row.tds_computed or 0) > 0:
+        profile = EmployeeAccounts.query.filter_by(admin_id=row.admin_id).first()
+        if not profile or not (profile.to_dict().get("pan") or "").strip():
+            raise ValueError(f"Employee {row.admin_id}: missing PAN. Resolve withholding before submission.")
+
+
+def other_deductions(row):
+    return sum(float(value or 0) for value in (row.epf_final, row.esic_final, row.ptax_final,
+                                               row.lwf_final, row.loan_recovery_final))
+
+
+def available_for_tds(row):
+    return max(0, round(row.total_gross_amount() - other_deductions(row), 2))
+
+
 def recompute_payroll_deduction_totals(row: MonthlyPayroll) -> None:
-    total_gross = (
-        float(row.gross_salary_for_month or 0)
-        + float(row.arrears_gross_final or 0)
-        + float(row.leave_encashment_final or 0)
-        + float(row.reimbursement_final or 0)
-        + float(row.statutory_bonus_final or 0)
-    )
+    total_gross = row.total_gross_amount()
     row.deductions_total_final = round(
-        float(row.epf_final or 0)
-        + float(row.esic_final or 0)
-        + float(row.ptax_final or 0)
-        + float(row.lwf_final or 0)
-        + float(row.loan_recovery_final or 0)
+        other_deductions(row)
         + float(row.tds_final if row.tds_final is not None else row.tds_computed or 0),
         2,
     )
@@ -461,8 +484,9 @@ def apply_tds_to_payroll_row(row: MonthlyPayroll, *, overwrite_final: bool = Tru
         year,
         month_num,
         exclude_payroll_id=row.id,
+        current=row,
     )
-    tds_amount = round(float(result.get("monthly_tds") or 0), 2)
+    tds_amount = min(round(float(result.get("monthly_tds") or 0), 2), available_for_tds(row))
     row.tds_computed = tds_amount
     if overwrite_final:
         row.tds_final = tds_amount
@@ -495,8 +519,9 @@ def refresh_payroll_tds_final(
         year,
         month_num,
         exclude_payroll_id=row.id,
+        current=row,
     )
-    computed = round(float(result.get("monthly_tds") or 0), 2)
+    computed = min(round(float(result.get("monthly_tds") or 0), 2), available_for_tds(row))
     row.tds_computed = computed
 
     if working_days_changed or requested_tds_final is None:
@@ -515,15 +540,22 @@ def recalculate_payroll_tds_for_financial_year(admin_id: int, financial_year: st
     fy = tax_decl.normalize_financial_year(financial_year)
     fy_start, fy_end = fy_start_end(fy)
     updated = 0
-    rows = MonthlyPayroll.query.filter_by(admin_id=admin_id).all()
+    rows = (MonthlyPayroll.query.filter_by(admin_id=admin_id, status="draft")
+            .filter(MonthlyPayroll.year.in_([str(fy_start.year), str(fy_end.year)]))
+            .with_for_update().all())
     for row in rows:
-        try:
-            d = date(int(row.year), int(row.month_num), 1)
-        except (TypeError, ValueError):
-            continue
+        d = date(int(row.year), int(row.month_num), 1)
         if not (fy_start <= d <= fy_end):
             continue
-        apply_tds_to_payroll_row(row, overwrite_final=True)
+        from .payroll_batch_service import assert_row_not_batch_frozen
+        if row.status != "draft":
+            continue
+        try:
+            assert_row_not_batch_frozen(row)
+        except ValueError:
+            continue
+        manual = row.tds_final is not None and row.tds_final != row.tds_computed
+        apply_tds_to_payroll_row(row, overwrite_final=not manual)
         updated += 1
     return updated
 
@@ -533,7 +565,7 @@ def payroll_tds_by_month(admin_id: int, financial_year: str) -> dict[str, float]
     fy = tax_decl.normalize_financial_year(financial_year)
     fy_start, fy_end = fy_start_end(fy)
     out: dict[str, float] = {}
-    for row in MonthlyPayroll.query.filter_by(admin_id=admin_id).all():
+    for row in settled_rows(admin_id, fy):
         try:
             y = int(row.year)
             m = int(row.month_num)
