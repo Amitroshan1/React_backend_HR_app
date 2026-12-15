@@ -150,7 +150,7 @@ def is_on_leave(admin_id, today):
     return False
 
 
-WORK_OVERRIDE_MIN_CHARS = 20
+WORK_OVERRIDE_MIN_CHARS = 1
 
 
 def _approved_full_day_leaves_on(admin_id, day):
@@ -188,8 +188,7 @@ def punch_work_override_context(admin_id, day, tenant_id=None):
             "holiday_name": None,
             "title": "Working on approved leave",
             "message": (
-                f"You have approved {label} today. Enter why you need to punch in "
-                f"(at least {WORK_OVERRIDE_MIN_CHARS} characters). "
+                f"You have approved {label} today. Enter why you need to punch in. "
                 "Your leave is not cancelled."
             ),
         }
@@ -221,7 +220,7 @@ def punch_work_override_context(admin_id, day, tenant_id=None):
             "title": "Working on a public holiday",
             "message": (
                 f"{day.strftime('%d/%m/%Y')} is a public holiday ({name}). "
-                f"Enter why you are working (at least {WORK_OVERRIDE_MIN_CHARS} characters). "
+                "Enter why you are working. "
                 "This does not convert the holiday into a normal paid working day."
             ),
         }

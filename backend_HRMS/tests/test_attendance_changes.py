@@ -42,7 +42,7 @@ def headers(admin_id, tenant_id=1):
 def submit(client, source_id, day, *, kind="wfh", leave_type="Casual Leave"):
     response = client.post("/changes/mine", headers=headers(2), json={
         "kind": kind, "source_id": source_id, "day": day.isoformat(),
-        "leave_type": leave_type, "reason": "I need to change the plan due to an emergency.",
+        "leave_type": leave_type, "reason": "Emergency",
     })
     assert response.status_code == 201, response.json
     return response.json["request"]

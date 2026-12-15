@@ -169,9 +169,9 @@ def test_org_admin_change_applies_immediately(app, sent):
 
 def test_leave_on_behalf_waits_and_is_created_on_approval(app, monkeypatch, sent):
     client = app.test_client()
-    start = SOON + timedelta(days=7)
+    start = min(TODAY + timedelta(days=7), date(TODAY.year, 12, 31))
     body = {
-        "admin_id": 2, "leave_type": "Casual Leave", "reason": "Medical appointment in town",
+        "admin_id": 2, "leave_type": "Casual Leave", "reason": "Medical visit",
         "start_date": start.isoformat(), "end_date": start.isoformat(),
     }
     res = client.post(f"{BASE}/leave-updation/requests", json=body, headers=_headers(app, 1))
@@ -193,6 +193,7 @@ def test_leave_on_behalf_waits_and_is_created_on_approval(app, monkeypatch, sent
         created = LeaveApplication.query.filter(LeaveApplication.id != 20).one()
         assert created.start_date == start and created.applied_on_behalf is True
         assert created.applied_by_admin_id == 1
+        assert created.reason == "Medical visit"
     assert len(sent["leave"]) == 1
 
 

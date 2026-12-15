@@ -84,8 +84,8 @@ def submit_exit_interview(
     if overall_rating < 1 or overall_rating > 5:
         raise ValueError("overall_rating must be between 1 and 5")
     text = (feedback or "").strip()
-    if len(text) < 20:
-        raise ValueError("feedback must be at least 20 characters")
+    if not text:
+        raise ValueError("feedback is required")
 
     row = ExitInterview.query.filter_by(admin_id=admin_id).first()
     if not row:

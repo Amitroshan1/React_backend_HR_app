@@ -89,8 +89,8 @@ Frontend maps UI “Casual + Half Day” → backend `Half Day Leave`.
 - Employee apply: **no past** start/end (`Asia/Kolkata` “today”).  
 - Cannot overlap another **Pending/Approved** leave (except Optional Leave special case).  
 - Cannot overlap **Pending/Approved** WFH (and vice versa).  
-- Leave reason: **≥ 20** and ≤ 255 characters.  
-- WFH reason: required, ≤ 255 (no 20-char minimum on backend).
+- Leave reason is required and can contain up to 255 characters.
+- WFH reason is required and can contain up to 255 characters.
 
 ### 4.3 Sandwich policy
 
@@ -201,7 +201,7 @@ Upcoming/relevant optional holidays for Optional Leave picker.
   "leave_type": "Privilege Leave",
   "start_date": "2026-09-26",
   "end_date": "2026-09-27",
-  "reason": "at least twenty characters…"
+  "reason": "Family event…"
 }
 ```
 

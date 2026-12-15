@@ -138,8 +138,11 @@ def test_delete_only_empty_inventory_items():
         assert ITAssetReview.query.filter_by(inventory_item_id=89001).count() == 1
 
 
-def test_remove_empty_catalog_after_last_unit_retirement():
-    app = make_app()
+@pytest.mark.parametrize("history", ["none", "returned_loan", "out_of_order_codes", "other_company"])
+def test_remove_empty_catalog_after_last_unit_retirement(history):
+    from website.models.daily_checkout import DailyCheckoutAssignment, DailyCheckoutRequest
+
+    app = make_app(itam_flags_on=True, extra_config={"itam_transitions_v1": True})
     with app.app_context():
         db.create_all()
         seed(n=1)
@@ -147,20 +150,42 @@ def test_remove_empty_catalog_after_last_unit_retirement():
         db.session.flush()
         db.session.add(ITAssetUnit(id=89004, inventory_item_id=89003, unit_code="LAP-89004",
                                    asset_name="Lenovo", category="Hardware", status="available"))
+        if history == "returned_loan":
+            loan = DailyCheckoutRequest(request_code="OLD-LOAN", requester_admin_id=1,
+                                        requested_hw_type="Laptop", expected_return_at=datetime(2025, 1, 1),
+                                        status="returned")
+            db.session.add(DailyCheckoutAssignment(request=loan, asset_unit_id=89004))
+        if history == "out_of_order_codes":
+            for number in (2, 1):
+                db.session.add(ITDeletedAssetLog(tenant_id=1, delete_code=f"DEL-{number:04d}", asset_name="Old"))
+                db.session.add(ITRemovedAsset(tenant_id=1, removed_code=f"RIT-{number:04d}", name="Old"))
+        if history == "other_company":
+            db.session.add(ITRemovedAsset(tenant_id=1, removed_code="RIT-0010", name="Old"))
+            db.session.add(ITRemovedAsset(tenant_id=2, removed_code="RIT-0011", name="Other"))
         db.session.commit()
+        db.session.execute(db.text("PRAGMA foreign_keys=ON"))
     client = app.test_client()
     headers = it_headers(app)
     path = "/api/it/inventory/items/89003"
+    blank = client.delete("/api/it/units/89004", headers=headers, json={"remark": "   "})
+    assert blank.status_code == 400
     response = client.delete("/api/it/units/89004", headers=headers, json={
-        "remark": "Retiring the last dummy laptop", "reason_code": "PERMANENT_DELETE", "condition_grade": "Fail",
+        "remark": "Duplicate entry", "reason_code": "PERMANENT_DELETE", "condition_grade": "Fail",
     })
     assert response.status_code == 200, response.get_json()
-    assert client.get(path, headers=headers).get_json()["units"] == []
+    detail = client.get(path, headers=headers).get_json()
+    assert detail["units"] == []
+    assert detail["item"]["totalQuantity"] == 0
+    assert client.delete("/api/it/units/89004", headers=headers).status_code == 404
     assert client.delete(path, headers=headers).status_code == 200
     assert client.get(path, headers=headers).status_code == 404
     with app.app_context():
-        assert ITDeletedAssetLog.query.filter_by(inventory_item_id=89003).count() == 1
+        assert ITDeletedAssetLog.query.filter_by(inventory_item_id=89003).one().reason == "Duplicate entry"
         assert ITRemovedAsset.query.filter_by(inventory_item_id=89003).count() == 1
+        if history == "returned_loan":
+            assert DailyCheckoutAssignment.query.filter_by(asset_unit_id=89004).one().asset_unit.status == "retired"
+        if history == "other_company":
+            assert ITRemovedAsset.query.filter_by(tenant_id=2, removed_code="RIT-0011").one().name == "Other"
 
 
 def _client(paging_on):
@@ -1292,7 +1317,7 @@ def test_quantity_moves_show_under_each_activity_action():
     move("completeRepair", remark="Marker pack repair is finished")
     move(
         "retireRepair",
-        remark="Marker pack cannot be repaired and is retired",
+        remark="Broken marker",
         reason_code="PERMANENT_DELETE",
         condition_grade="Fail",
     )
@@ -1306,6 +1331,8 @@ def test_quantity_moves_show_under_each_activity_action():
         body = res.get_json()
         rows = body.get("transitions") or []
         assert body["pagination"]["total"] == len(rows)
+        if action == "RETIRE":
+            assert [row["remark"] for row in rows] == ["Broken marker"]
         return [row["actionCode"] for row in rows]
 
     assert codes_for("SEND_REPAIR") == ["SEND_REPAIR", "SEND_REPAIR"]

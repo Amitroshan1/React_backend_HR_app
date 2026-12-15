@@ -1153,6 +1153,10 @@ def _return_requests_newest_first(query):
 
 def _next_code(prefix, model, field_name):
     """Next code inside the caller's company (INV-0001 starts again for each company)."""
+    if model in (ITDeletedAssetLog, ITRemovedAsset):
+        # Some schemas enforce global uniqueness. Concurrent removals and
+        # imported history also make the last row an unreliable counter.
+        return f"{prefix}-{uuid.uuid4().hex}"
     code_col = getattr(model, field_name)
     latest = (
         db.session.query(model.id, code_col)
@@ -1388,7 +1392,8 @@ def _recalc_inventory_counts(inventory_id):
         units = [
             u
             for (u,) in db.session.query(ITAssetUnit.status).filter(
-                ITAssetUnit.inventory_item_id == inventory_id
+                ITAssetUnit.inventory_item_id == inventory_id,
+                ITAssetUnit.status != "retired",
             )
         ]
         item.total_quantity = len(units)
@@ -1834,7 +1839,10 @@ def delete_empty_inventory_item(item_id):
         return _err("Only empty unit-based inventory items can be deleted.", 409)
 
     # Never cascade through live inventory. Historical rows keep their parent.
-    for model in (ITAssetUnit, ITSoftwareLicense, ITInventoryQuantityAssignment,
+    units = db.session.query(ITAssetUnit.id).filter_by(inventory_item_id=item.id)
+    if units.filter(ITAssetUnit.status != "retired").with_for_update().first():
+        return _err("This item still has units. Refresh inventory.", 409)
+    for model in (ITSoftwareLicense, ITInventoryQuantityAssignment,
                   ITOfficeStockDeployment):
         linked = (db.session.query(model.id).filter(model.inventory_item_id == item.id)
                   .with_for_update().first())
@@ -1845,7 +1853,7 @@ def delete_empty_inventory_item(item_id):
             .filter(ITAssetReturnRequest.status.in_(("pending", "approved"))).with_for_update().first()):
         return _err("Complete or reject the open return request before removing this item.", 409)
 
-    has_history = any(
+    has_history = units.with_for_update().first() is not None or any(
         db.session.query(model.id).filter(model.inventory_item_id == item.id).with_for_update().first()
         for model in (ITRemovedAsset, ITDeletedAssetLog, ITAssetTransition, ITAssetReview,
                       ITParcelExportItem, ITAssetReturnRequest)
@@ -1938,8 +1946,7 @@ def _qty_activity_fields(action_code, remark, *, quantity, item_name, reason_cod
     reason = str(reason_code or "").strip() or None
     grade = str(condition_grade or "").strip() or None
     if action_code == "RETIRE":
-        if len(text) < 20:
-            text = fallback if len(fallback) >= 20 else f"{fallback}. Quantity {quantity}."
+        text = text or fallback
         reason = reason or "PERMANENT_DELETE"
         grade = grade or "Fail"
     elif action_code == "COMPLETE_REPAIR":
@@ -2546,13 +2553,14 @@ def update_unit(unit_id):
 @jwt_required()
 def delete_unit(unit_id):
     from .itam.transition_service import extract_remark_fields
+    from .models.daily_checkout import DailyCheckoutAssignment
 
     unit = _lock_inventory_unit(unit_id)
     if not unit:
         return _err("Unit not found", 404)
     if _loan_in_progress(unit):
         return _err("Receive the device through Loan assets first.", 409)
-    if unit.status == "assigned":
+    if (unit.status or "").lower() == "assigned":
         return _err("Unassign this unit before permanent removal", 400)
 
     data = request.get_json(silent=True) or {}
@@ -2628,7 +2636,13 @@ def delete_unit(unit_id):
         unit_code=unit.unit_code,
     )
 
-    db.session.delete(unit)
+    # A loan assignment has a required unit FK, even after receipt. Preserve
+    # that history without leaving the device in stock or in the loan pool.
+    if DailyCheckoutAssignment.query.filter_by(asset_unit_id=unit.id).first():
+        unit.status = "retired"
+        unit.is_daily_pool = False
+    else:
+        db.session.delete(unit)
     _recalc_inventory_counts(inv_id)
     db.session.commit()
     return _ok({"log": _serialize_deleted_log(dead_log)}, "Unit deleted")
@@ -4624,8 +4638,6 @@ def create_parcel_export():
         item.total_quantity -= qty
 
     export_remark = f"Parcel export {row.export_code} to {destination}"
-    if len(export_remark.strip()) < 20:
-        export_remark = f"{export_remark} — shipment recorded for parcel log"
     for export_item, linked_inventory_id in created_items:
         err = _record_transition_or_err(
             action_code="EXPORT",

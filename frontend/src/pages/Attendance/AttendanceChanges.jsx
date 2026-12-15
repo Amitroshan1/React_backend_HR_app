@@ -65,7 +65,7 @@ export function ChangeRequestForm({ source, onClose, onSubmitted }) {
         </select>
       </label>
       <label>Reason
-        <textarea value={reason} required minLength={20} maxLength={255}
+        <textarea value={reason} required maxLength={255}
           onChange={(event) => setReason(event.target.value)} />
       </label>
       {error && <p className="attendance-change-alert attendance-change-alert--error" role="alert">{error}</p>}
@@ -132,8 +132,8 @@ export function ChangeRequestDialog({ source, onClose, onSubmitted }) {
           </label>
         )}
         <label>Reason
-          <textarea required minLength={20} maxLength={255} value={reason}
-            placeholder="Explain the change in at least 20 characters."
+          <textarea required maxLength={255} value={reason}
+            placeholder="Explain the change."
             onChange={(event) => setReason(event.target.value)} />
         </label>
         {error && <p className="attendance-change-alert attendance-change-alert--error" role="alert">{error}</p>}
@@ -322,9 +322,9 @@ export function PunchCorrectionForm({ onSubmitted, onClose, workspace = false })
         <PunchTimes sessions={sessions} setSessions={setSessions} day={day} />
       </div>}
       <label className="acr-reason">Reason
-        <textarea placeholder="Explain what happened" required minLength={20} maxLength={255} value={reason}
+        <textarea placeholder="Explain what happened" required maxLength={255} value={reason}
           onChange={(event) => setReason(event.target.value)} />
-        <span className="acr-reason-help">At least 20 characters <span aria-hidden="true">{reason.length}/255</span></span>
+        <span className="acr-reason-help">Required <span aria-hidden="true">{reason.length}/255</span></span>
       </label>
       {error && <p className="attendance-change-alert attendance-change-alert--error" role="alert">{error}</p>}
       <div className="attendance-change-actions">

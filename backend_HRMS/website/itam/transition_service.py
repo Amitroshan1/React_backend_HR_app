@@ -217,7 +217,8 @@ def record_transition(
         raise TransitionValidationError(f"Unknown action_code: {action_code}")
 
     text = (remark or "").strip()
-    if not text:
+    # A generated label must not satisfy a required removal or export remark.
+    if not text and not (enforce and code in {"RETIRE", "EXPORT", "LOST"}):
         text = ACTION_LABELS.get(code, code)
 
     if enforce:

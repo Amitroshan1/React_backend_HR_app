@@ -874,11 +874,6 @@ def apply_leave_api():
             "message": "Please enter a reason"
         }), 400
 
-    if len(reason) < 20:
-        return jsonify({
-            "success": False,
-            "message": "Reason must be at least 20 characters long"
-        }), 400
     if len(reason) > LEAVE_REASON_MAX_LEN:
         return jsonify({
             "success": False,

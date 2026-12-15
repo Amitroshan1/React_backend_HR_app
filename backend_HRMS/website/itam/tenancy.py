@@ -87,6 +87,9 @@ def it_query(model, tenant_id: Optional[int] = None):
     if model is ITInventoryItem:
         # Historical relationships still resolve the original catalog record.
         query = query.filter(ITInventoryItem.archived_at.is_(None))
+    elif model is ITAssetUnit:
+        # A completed loan can still reference a retired device.
+        query = query.filter(ITAssetUnit.status != "retired")
     from ..it_laptops import laptop_scope, laptop_workspace
 
     if laptop_workspace() and request.method == "GET":

@@ -8,8 +8,8 @@ class _Leave:
         self.leave_type = leave_type
 
 
-def test_override_min_chars_is_at_least_20():
-    assert WORK_OVERRIDE_MIN_CHARS >= 20
+def test_override_requires_nonempty_reason():
+    assert WORK_OVERRIDE_MIN_CHARS == 1
 
 
 def test_leave_override_message(monkeypatch):

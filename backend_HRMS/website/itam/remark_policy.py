@@ -83,20 +83,20 @@ REMARK_POLICIES: dict[str, RemarkPolicy] = {
     ),
     TransitionAction.EXPORT.value: _p(
         TransitionAction.EXPORT,
-        min_length=20,
+        min_length=1,
         reason_code_required=True,
         notes="Export out of stock",
     ),
     TransitionAction.RETIRE.value: _p(
         TransitionAction.RETIRE,
-        min_length=20,
+        min_length=1,
         reason_code_required=True,
         condition_grade_required=True,
         notes="Retire / dead / wipe",
     ),
     TransitionAction.LOST.value: _p(
         TransitionAction.LOST,
-        min_length=20,
+        min_length=1,
         reason_code_required=True,
         notes="Marked lost",
     ),

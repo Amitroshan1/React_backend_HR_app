@@ -151,7 +151,6 @@ function DeleteModal({ asset, onConfirm, onCancel }) {
     const nextErrors = {};
     if (!deletedBy.trim()) nextErrors.deletedBy = "Required";
     if (!reason.trim())    nextErrors.reason    = "Required";
-    else if (reason.trim().length < 20) nextErrors.reason = "Min 20 characters";
     if (Object.keys(nextErrors).length) { setErrors(nextErrors); return; }
     onConfirm(deletedBy.trim(), reason.trim());
   };

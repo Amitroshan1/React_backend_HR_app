@@ -117,6 +117,15 @@ def test_validate_remark_too_short():
     assert "at least" in (err or "").lower()
 
 
+def test_short_remarks_still_require_text_and_action_details():
+    for action in ("RETIRE", "EXPORT", "LOST"):
+        fields = {"reason_code": "OTHER", "condition_grade": "Fail"}
+        assert validate_remark(action, "X", **fields) == (True, None)
+        assert not validate_remark(action, "   ", **fields)[0]
+        assert not validate_remark(action, "X", reason_code=None, condition_grade="Fail")[0]
+    assert not validate_remark("RETIRE", "X", reason_code="EOL")[0]
+
+
 def test_validate_remark_retire_needs_reason_and_grade():
     ok, err = validate_remark(
         TransitionAction.RETIRE.value,

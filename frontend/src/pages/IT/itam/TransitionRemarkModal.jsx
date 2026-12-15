@@ -137,7 +137,7 @@ function TransitionRemarkModal({
 
         <label className="itam-remark-field">
           <span>
-            Remarks <em>(min {policy.minLength} characters)</em>
+            Remarks {policy.minLength > 1 ? <em>(min {policy.minLength} characters)</em> : <em>(required)</em>}
           </span>
           <textarea
             rows={4}
@@ -146,9 +146,11 @@ function TransitionRemarkModal({
             placeholder="Describe why this action is being taken…"
             autoFocus
           />
-          <span className="itam-remark-count">
-            {remark.trim().length}/{policy.minLength}
-          </span>
+          {policy.minLength > 1 && (
+            <span className="itam-remark-count">
+              {remark.trim().length}/{policy.minLength}
+            </span>
+          )}
         </label>
 
         {error ? <p className="itam-remark-error">{error}</p> : null}

@@ -1277,7 +1277,7 @@ export const Dashboard = () => {
             payload.repeat_punch_reason = repeatTrim;
         }
         const overrideTrim = workOverrideReason.trim();
-        const overrideMin = Number(dynamicData.punch.work_override_min_chars) || 20;
+        const overrideMin = Number(dynamicData.punch.work_override_min_chars) || 1;
         if (overrideTrim.length >= overrideMin) {
             payload.work_override_reason = overrideTrim;
         }
@@ -1588,7 +1588,7 @@ export const Dashboard = () => {
         if (isPunching || punchGps.isBusy || punchHasOpenSession()) return;
         resetPunchTimings();
         markPunchTiming("afterUiValidation");
-        const overrideMin = Number(dynamicData.punch.work_override_min_chars) || 20;
+        const overrideMin = Number(dynamicData.punch.work_override_min_chars) || 1;
         if (
             dynamicData.punch.requires_work_override_reason
             && workOverrideReason.trim().length < overrideMin
@@ -1705,9 +1705,9 @@ export const Dashboard = () => {
     };
 
     const submitWorkOverridePunch = async () => {
-        const minChars = Number(dynamicData.punch.work_override_min_chars) || 20;
+        const minChars = Number(dynamicData.punch.work_override_min_chars) || 1;
         if (workOverrideReason.trim().length < minChars) {
-            alert(`Please enter a reason (at least ${minChars} characters).`);
+            alert("Please enter a reason.");
             return;
         }
         setWorkOverrideModalOpen(false);

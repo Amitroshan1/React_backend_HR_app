@@ -121,7 +121,7 @@ Approved optional leave on a matching optional holiday earns one credit and brea
 |------|--------|
 | Past dates only | `start_date < today` (IST) |
 | Backdate window | `max_regularization_backdate_days` (default **30**) |
-| Reason | ≥ 20 chars |
+| Reason | Required |
 | Overlap | No second **Pending** overlapping request |
 | Types | Same leave types as apply (PL/CL/half/comp) |
 

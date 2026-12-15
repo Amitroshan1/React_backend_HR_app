@@ -99,9 +99,9 @@ export const REMARK_POLICIES = Object.freeze({
   REQUEST_RETURN: { minLength: 10, reasonCodeRequired: false, conditionGradeRequired: false },
   APPROVE_RETURN: { minLength: 10, reasonCodeRequired: false, conditionGradeRequired: false },
   REJECT_RETURN: { minLength: 10, reasonCodeRequired: false, conditionGradeRequired: false },
-  EXPORT: { minLength: 20, reasonCodeRequired: true, conditionGradeRequired: false },
-  RETIRE: { minLength: 20, reasonCodeRequired: true, conditionGradeRequired: true },
-  LOST: { minLength: 20, reasonCodeRequired: true, conditionGradeRequired: false },
+  EXPORT: { minLength: 1, reasonCodeRequired: true, conditionGradeRequired: false },
+  RETIRE: { minLength: 1, reasonCodeRequired: true, conditionGradeRequired: true },
+  LOST: { minLength: 1, reasonCodeRequired: true, conditionGradeRequired: false },
   NOTE: { minLength: 5, reasonCodeRequired: false, conditionGradeRequired: false },
   ACK_CUSTODY: { minLength: 5, reasonCodeRequired: false, conditionGradeRequired: false },
 });

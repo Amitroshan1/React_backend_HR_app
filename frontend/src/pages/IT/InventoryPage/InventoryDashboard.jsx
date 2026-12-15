@@ -646,7 +646,6 @@ function RemoveAssetModal({ asset, onConfirm, onCancel }) {
     const nextErrors = {};
     if (!removedBy.trim()) nextErrors.removedBy = "Required";
     if (!reason.trim())    nextErrors.reason    = "Required";
-    else if (reason.trim().length < 20) nextErrors.reason = "Min 20 characters";
     if (Object.keys(nextErrors).length) { setErrors(nextErrors); return; }
     const trimmed = reason.trim();
     onConfirm(removedBy.trim(), trimmed, {
@@ -713,7 +712,7 @@ function QuantityActionModal({ actionTarget, onConfirm, onCancel }) {
       : "Repair";
 
   const isRemove = actionKey === "removed";
-  const remarkMin = actionKey === "notWorking" ? 15 : actionKey === "removed" ? 20 : 10;
+  const remarkMin = actionKey === "notWorking" ? 15 : isRemove ? 1 : 10;
   const maxQty = Math.max(
     0,
     Number(row?.available ?? row?.availableQuantity ?? qtyManagedAvailable(row) ?? 0),
@@ -819,9 +818,9 @@ function QuantityActionModal({ actionTarget, onConfirm, onCancel }) {
               }
               rows={3}
             />
-            <span className="inv-modal-hint-sub">
-              {reason.trim().length}/{remarkMin} min
-            </span>
+            {!isRemove && (
+              <span className="inv-modal-hint-sub">{reason.trim().length}/{remarkMin} min</span>
+            )}
             {fieldErrors.reason && (
               <span className="inv-modal-err">{fieldErrors.reason}</span>
             )}

@@ -776,7 +776,7 @@ function DetailQuantityModal({ itemName, actionKey, maxQty, busy, onConfirm, onC
       ? "Remove"
       : "Repair";
   const isRemove = actionKey === "removed";
-  const remarkMin = actionKey === "notWorking" ? 15 : isRemove ? 20 : 10;
+  const remarkMin = actionKey === "notWorking" ? 15 : isRemove ? 1 : 10;
   const [quantity, setQuantity] = useState(maxQty > 0 ? "1" : "0");
   const [removedBy, setRemovedBy] = useState("");
   const [reason, setReason] = useState("");
@@ -867,7 +867,9 @@ function DetailQuantityModal({ itemName, actionKey, maxQty, busy, onConfirm, onC
               placeholder={isRemove ? "Why are these items being removed?" : `Why mark as ${actionLabel}?`}
               rows={3}
             />
-            <span className="inv-modal-hint-sub">{reason.trim().length}/{remarkMin} min</span>
+            {!isRemove && (
+              <span className="inv-modal-hint-sub">{reason.trim().length}/{remarkMin} min</span>
+            )}
             {fieldErrors.reason ? <span className="inv-modal-err">{fieldErrors.reason}</span> : null}
           </div>
           <div className="inv-modal-actions">

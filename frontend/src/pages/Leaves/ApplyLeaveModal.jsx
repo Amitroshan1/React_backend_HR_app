@@ -815,7 +815,7 @@ export const ApplyLeaveModal = ({ isOpen, onClose, onSubmit, usage }) => {
                 alert("Optional Leave can only be applied for one day.");
                 return;
             }
-            if (!reason || reason.trim().length < 20) {
+            if (!reason.trim()) {
                 alert("Reason is required for Optional Leave.");
                 return;
             }

@@ -708,7 +708,7 @@ def mine():
         _fail("The selected dates are outside an eligible request.", 404)
     if kind == "leave" and source.status != "Approved" and data.get("leave_type") == KEEP:
         _fail("Use the original request to keep pending leave.")
-    item = _stage(actor, kind, source, day, _proposed(kind, data.get("leave_type")), _text(data, "reason", 20), end)
+    item = _stage(actor, kind, source, day, _proposed(kind, data.get("leave_type")), _text(data, "reason"), end)
     db.session.commit()
     return jsonify(success=True, request=_serialize(item, actor, actor)), 201
 
@@ -817,7 +817,7 @@ def request_punch_correction():
     actor = lock_attendance_employee(_actor().id)
     data = _body()
     day = _day(data)
-    reason = _text(data, "reason", 20)
+    reason = _text(data, "reason")
     punch = _punch(actor.id, day, lock=True)
     sessions = _correction_sessions(punch, lock=True)
     proposed = _correction_proposal(data, day, actor.id, punch, sessions)
@@ -871,7 +871,7 @@ def amend_mine(change_id):
     item.day = day
     item.active_key = _active(actor.id, day)
     item.leave_type = proposed
-    item.reason = _text(data, "reason", 20)
+    item.reason = _text(data, "reason")
     item.revision += 1
     item.history = [*item.history, {
         "actor": actor.id, "name": _name(actor), "action": "amend",

@@ -23,6 +23,20 @@ from website.models.tenant import Tenant  # noqa: E402
 from website.tenant_context import register_tenant_guards  # noqa: E402
 
 
+def test_exit_interview_keeps_short_feedback_and_rejects_blanks(app):
+    from website.exit_interview_service import submit_exit_interview
+    from website.models.exit_interview import ExitInterview
+
+    with app.app_context():
+        fields = dict(admin_id=3, overall_rating=4, would_recommend=True)
+        with pytest.raises(ValueError, match="feedback is required"):
+            submit_exit_interview(**fields, feedback="  ")
+        submit_exit_interview(**fields, feedback=" Great team ")
+        db.session.commit()
+        db.session.remove()
+        assert ExitInterview.query.filter_by(admin_id=3).one().feedback == "Great team"
+
+
 @pytest.fixture()
 def app():
     from website.Human_resource import hr
