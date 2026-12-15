@@ -14,3 +14,15 @@
 .loan-receive button[type=submit]{background:#0f766e;color:white}
 .loan-pool button:disabled,.loan-receive button:disabled{opacity:.5;cursor:default}
 .loan-detail{display:block;font-size:12px;max-width:260px;white-space:normal;overflow-wrap:anywhere;margin:5px 0}
+.loan-policy,.lc-card{display:grid;gap:12px;background:white;border:1px solid #dbe5f0;border-radius:12px;padding:16px;color:#193450}
+.loan-policy{grid-template-columns:repeat(auto-fit,minmax(min(300px,100%),1fr))}
+.loan-policy label{font-weight:600;align-self:center}
+.lc{font-size:14px;text-align:left;overflow-wrap:anywhere;white-space:normal}
+.lc button,.loan-policy button{color:#0c685f;background:#f1fbf9;border:1px solid #9fdcd3;border-radius:9px;padding:8px 12px;cursor:pointer;margin:4px 4px 4px 0;font-weight:600}
+.lc button[type=submit],.loan-policy button{background:#0f766e;color:white}
+.lc button:disabled{opacity:.55;cursor:wait}
+.lc input:not([type=checkbox]),.loan-policy input[type=number],.lc textarea{display:block;border:1px solid #ccd9e6;border-radius:8px;padding:10px;width:100%;margin:6px 0;background:white;color:inherit;box-sizing:border-box}
+.lc-card{margin:10px 0;gap:6px;min-width:0}
+.da-actions .lc-card{width:min(280px,75vw)}
+.lc-card p{margin:0;color:#425970;line-height:1.5}
+.lc [role=alert]{color:#a62134}

@@ -112,7 +112,9 @@ def serialize_noc_row(row):
     if row.file_path:
         fn = os.path.basename(row.file_path)
     eff_status = _effective_noc_row_status(row, res)
+    from .daily_checkout.cases import clearance
     return {
+        "outstanding_loans": clearance(row.admin_id) if dk in ("IT","INVENTORY") else [],
         "id": row.id,
         "resignation_id": row.resignation_id,
         "department_key": dk,
@@ -283,6 +285,11 @@ def upload_noc_document(scope, approver, req_id, file_storage):
         }
     if _effective_noc_row_status(row, res) != "Pending":
         return {"success": False, "message": "Upload not allowed for this status", "http": 409}
+    if row.department_key.upper() in ("IT","INVENTORY"):
+        from .daily_checkout.cases import clearance, block_message
+        loans = clearance(row.admin_id,lock=True)
+        if loans:
+            return {"success":False, "message":block_message(loans), "http":409}
     if not file_storage or not file_storage.filename:
         return {"success": False, "message": "No file provided", "http": 400}
 

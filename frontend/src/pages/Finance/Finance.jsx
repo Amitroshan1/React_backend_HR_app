@@ -1,3 +1,4 @@
+import {LoanReviews} from "../IT/LoanCases";
 import { OpeningBalances } from "./OpeningBalances";
 import { SettlementQueue } from "./SettlementQueue";
 import { useCallback, useEffect, useState } from "react";
@@ -47,7 +48,7 @@ function inr(value) {
 }
 
 export function Finance() {
-  const [view, setView] = useState("home");
+  const [view, setView] = useState(() => new URLSearchParams(window.location.search).has("loanReview") ? "loanReviews" : "home");
   const [summary, setSummary] = useState(null);
   const [error, setError] = useState("");
   const [taxId, setTaxId] = useState(null);
@@ -100,6 +101,7 @@ export function Finance() {
         />
       ) : null}
       {view === "expenses" || view === "claims" ? <FinanceClaims /> : null}
+      {view === "loanReviews" && <LoanReviews />}
       {view === "openings" && <OpeningBalances finance />}
       {view === "reconcile" && <Reconciliation />}
       {view === "history" && <FinanceHistory />}
@@ -172,6 +174,9 @@ function FinanceHome({ summary, onOpen }) {
         : "Budget approvals after manager confirm",
       count: s.purchase_pending ?? "—",
       icon: <ShoppingCart size={20} />,
+    },
+    {
+      key: "loanReviews", title: "Asset loan reviews", text: "Review write-offs and recovery proposals", count: null, icon: <FileSpreadsheet size={20} />,
     },
     {
       key: "openings", title: "Opening balances", text: "Review historical salary and TDS", count: null, icon: <FileSpreadsheet size={20} />,

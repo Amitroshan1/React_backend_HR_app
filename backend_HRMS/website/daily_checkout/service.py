@@ -82,11 +82,11 @@ def default_expected_return_utc(now_utc=None):
     return local_end.astimezone(timezone.utc).replace(tzinfo=None)
 
 
-def parse_expected_return_at(raw, *, now_utc=None):
+def parse_expected_return_at(raw, *, now_utc=None, extension=False):
     """
     Parse employee-chosen return datetime.
     Accepts ISO strings; naive values are treated as IST wall-clock.
-    Must be after now and within 30 IST days.
+    New requests are capped at 30 days. Extensions use the existing deadline and company policy.
     """
     if raw is None or (isinstance(raw, str) and not raw.strip()):
         return None
@@ -113,7 +113,7 @@ def parse_expected_return_at(raw, *, now_utc=None):
     if dt <= now_ist:
         raise DailyCheckoutError("Expected return must be in the future")
     max_dt = now_ist + timedelta(days=30)
-    if dt > max_dt:
+    if not extension and dt > max_dt:
         raise DailyCheckoutError("Expected return cannot be more than 30 days from now")
     return dt.astimezone(timezone.utc).replace(tzinfo=None)
 
@@ -185,11 +185,12 @@ def _request_tenant_id(request_id):
 def notify_it_staff(title, body, entity_id, *, event):
     """``entity_id`` is the Day-use request id; only IT staff in its company are notified."""
     for admin in _it_staff_admins(_request_tenant_id(entity_id)):
-        record_notification(admin.id, "daily_checkout", title, body, entity_id, event=event, reminder=event)
+        record_notification(admin.id, "daily_checkout", title, body, entity_id, event=event, reminder=event if event in ("requested","overdue","return_requested","exit_return") else None)
 
 
 def _resolve_loan_reminders(request_id, *events):
     titles = {
+        "exit_return": ("Exit clearance requires loan return",),
         "requested": ("Loan assets request", "Day-use request"),
         "overdue": ("Loan assets overdue", "Day-use overdue"),
         "return_requested": ("Loan assets return", "Day-use return"),
@@ -239,6 +240,7 @@ def serialize_signature(sig):
 
 
 def serialize_request(row, *, include_events=False):
+    from .cases import serialize
     assignment = row.assignment
     ret = row.return_row
     docs = {d.doc_type: d for d in (row.documents or [])}
@@ -247,6 +249,7 @@ def serialize_request(row, *, include_events=False):
         "id": row.id,
         "request_code": row.request_code,
         "status": row.status,
+        "cases": [serialize(case) for case in row.cases],
         "requested_category": row.requested_category,
         "requested_hw_type": row.requested_hw_type,
         "requested_notes": row.requested_notes,
@@ -459,7 +462,9 @@ def create_request(admin, *, hw_type=None, notes=None, items=None, expected_retu
     if expected is None:
         expected = default_expected_return_utc()
 
-    mgr_ids, mgr_emails = snapshot_managers(admin)
+    from .cases import check_new
+    check_new(admin, expected, notes)
+    mgr_ids, mgr_emails = [], []
     row = DailyCheckoutRequest(
         request_code=_next_request_code(),
         requester_admin_id=admin.id,
@@ -586,6 +591,9 @@ def cancel_request(admin, request_id, reason=None):
 def _check_officer(actor, row, *, check_due=False):
     if not actor or row.requester_admin_id == actor.id:
         raise DailyCheckoutError("Another officer must handle your loan.", 403)
+    if check_due:
+        from .cases import eligible
+        eligible(row.requester_admin_id, row.expected_return_at, issuing=True)
     if check_due and row.expected_return_at <= utc_now():
         raise DailyCheckoutError("The return time has passed. Cancel or reject and submit a new request.", 409)
 
@@ -597,8 +605,18 @@ def _officer_signature(actor):
     return sig
 
 
+def _lock_for_issue(request_id):
+    # Match separation and case decisions: borrower first, then loan.
+    from .cases import lock_employee
+    row = it_get(DailyCheckoutRequest, request_id)
+    if row:
+        lock_employee(row.requester_admin_id)
+        db.session.refresh(row, with_for_update=True)
+    return row
+
+
 def approve_request(actor, request_id):
-    row = it_get(DailyCheckoutRequest, request_id, for_update=True)
+    row = _lock_for_issue(request_id)
     if not row:
         raise DailyCheckoutError("Request not found", 404)
     _check_officer(actor, row, check_due=True)
@@ -783,7 +801,7 @@ def assign_unit(
     remarks=None,
     devices=None,
 ):
-    row = it_get(DailyCheckoutRequest, request_id, for_update=True)
+    row = _lock_for_issue(request_id)
     if not row:
         raise DailyCheckoutError("Request not found", 404)
     _check_officer(actor, row, check_due=True)
@@ -973,6 +991,8 @@ def acknowledge_acceptance(actor, request_id):
     row = it_get(DailyCheckoutRequest, request_id, for_update=True)
     if not row:
         raise DailyCheckoutError("Request not found", 404)
+    if any(c.kind=="dispute" and c.status in ("pending","investigating","finance") for c in row.cases):
+        raise DailyCheckoutError("Resolve the handover dispute before accepting receipt.",409)
     if not actor or row.requester_admin_id != actor.id:
         raise DailyCheckoutError("Only the borrower may acknowledge receipt.", 403)
     if DailyCheckoutDocument.query.filter_by(request_id=row.id, doc_type=DOC_ACCEPTANCE).first():
@@ -1016,6 +1036,8 @@ def request_return(admin, request_id):
     prev = row.status
     if not can_transition(prev, "return_requested"):
         raise DailyCheckoutError("Invalid status transition")
+    from .cases import cancel_extensions
+    cancel_extensions(row,"Return requested")
     row.status = "return_requested"
     ret = row.return_row
     if not ret:
@@ -1053,7 +1075,13 @@ def complete_return(actor, request_id, *, inspections=None, remarks=None, access
     if not can_transition(prev, "returned"):
         raise DailyCheckoutError("Invalid status transition")
     _check_officer(actor, row)
+    from .cases import cancel_extensions
+    cancel_extensions(row,"Physical return started")
     walk_up = prev != "return_requested"
+    for case in row.cases:
+        if case.status=="finance" and isinstance(inspections, dict) and str(case.unit_id) in inspections:
+            from .cases import change
+            change(case, "investigating", actor, "Recovered before the Finance decision")
     if not _receive_devices(row, actor, inspections, remarks, accessories_received):
         _add_event(row.id, "PARTIAL_RETURN", actor=actor, role="staff", from_status=prev,
                    to_status=prev, payload={"inspections": inspections, "remarks": remarks})
@@ -1086,7 +1114,7 @@ def complete_return(actor, request_id, *, inspections=None, remarks=None, access
         payload={"walk_up": bool(walk_up), "condition_in": ret.condition_in},
     )
     _enqueue_email(row, "RETURNED", {"request_code": row.request_code, "walk_up": bool(walk_up)})
-    _resolve_loan_reminders(row.id, "requested", "overdue", "return_requested")
+    _resolve_loan_reminders(row.id, "requested", "overdue", "return_requested", "exit_return")
     db.session.commit()
 
     from .pdf_service import generate_document
@@ -1101,21 +1129,66 @@ def complete_return(actor, request_id, *, inspections=None, remarks=None, access
     return DailyCheckoutRequest.query.get(row.id)
 
 
+def pool_summary(unit):
+    # Keep the pool list and the toggle response independent of inventory media.
+    return {
+        "id": unit.id,
+        "assetName": unit.asset_name,
+        "hwType": unit.hw_type,
+        "unitCode": unit.unit_code,
+        "serialNumber": unit.serial_number,
+        "isDailyPool": bool(unit.is_daily_pool),
+    }
+
+
 def set_daily_pool(unit_id, enabled):
-    unit = it_get(ITAssetUnit, unit_id, for_update=True)
+    from sqlalchemy.orm import load_only
+
+    unit = it_get(ITAssetUnit, unit_id, for_update=True, options=(load_only(
+        ITAssetUnit.id, ITAssetUnit.category, ITAssetUnit.status, ITAssetUnit.assigned_to_admin_id,
+        ITAssetUnit.is_daily_pool, ITAssetUnit.unit_code, ITAssetUnit.asset_name,
+        ITAssetUnit.hw_type, ITAssetUnit.serial_number,
+    ),))
     if not unit:
         raise DailyCheckoutError("Unit not found", 404)
     if (unit.category or "Hardware").strip().lower() != "hardware":
         raise DailyCheckoutError("Loan assets pool is hardware-only")
-    if (unit.status or "").lower() != "available" or DailyUnitHold.query.get(unit.id):
-        raise DailyCheckoutError("Cannot remove a unit that is currently on loan")
+    if (unit.status or "").lower() != "available" or unit.assigned_to_admin_id is not None or DailyUnitHold.query.get(unit.id):
+        raise DailyCheckoutError("This device is no longer available. Refresh the pool.", 409)
     unit.is_daily_pool = bool(enabled)
+    summary = pool_summary(unit)
     db.session.commit()
-    return unit
+    return summary
+
+
+def _notify_upcoming_returns(now):
+    from .cases import notify_owner
+    # A changed deadline can receive its own reminder, including on legacy inboxes.
+    rows = DailyCheckoutRequest.query.filter(
+        DailyCheckoutRequest.status == "assigned",
+        DailyCheckoutRequest.expected_return_at > now,
+        DailyCheckoutRequest.expected_return_at <= now + timedelta(hours=24),
+    ).order_by(DailyCheckoutRequest.id).with_for_update().all()
+    if not rows:
+        return
+    existing = {(rid, code) for rid, code in db.session.query(
+        DailyCheckoutEvent.request_id, DailyCheckoutEvent.event_code
+    ).filter(
+        DailyCheckoutEvent.request_id.in_([row.id for row in rows]),
+        DailyCheckoutEvent.event_code.startswith("RETURN_DUE_"),
+    )}
+    for row in rows:
+        event = "RETURN_DUE_" + row.expected_return_at.strftime("%Y%m%d%H%M%S%f")
+        if (row.id, event) in existing:
+            continue
+        _add_event(row.id, event, role="system")
+        notify_owner(row, "Loan due within 24 hours", event)
+    db.session.commit()
 
 
 def mark_overdue_and_notify():
     now = utc_now()
+    _notify_upcoming_returns(now)
     rows = DailyCheckoutRequest.query.filter(
         DailyCheckoutRequest.status.in_(("assigned", "return_requested")),
         DailyCheckoutRequest.overdue_notified_at.is_(None),
@@ -1190,6 +1263,7 @@ def list_requests_for_employee(admin_id):
     from sqlalchemy.orm import selectinload
     return (
         DailyCheckoutRequest.query.filter_by(requester_admin_id=admin_id).options(
+            selectinload(DailyCheckoutRequest.cases),
             selectinload(DailyCheckoutRequest.assignment), selectinload(DailyCheckoutRequest.return_row),
             selectinload(DailyCheckoutRequest.documents))
         .order_by(DailyCheckoutRequest.status.in_(tuple(OPEN_STATUSES)).desc(), DailyCheckoutRequest.id.desc())

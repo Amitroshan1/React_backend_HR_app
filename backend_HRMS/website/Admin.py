@@ -2174,3 +2174,20 @@ def decide_employee_change_request(request_id):
     if payload is None:
         return jsonify({"success": False, "message": message}), status
     return jsonify({"success": True, "message": "Decision saved.", "request": payload}), status
+
+
+@admin_bp.route("/loan-policy", methods=["GET","PUT"])
+@jwt_required()
+@_admin_required
+def asset_loan_policy():
+    from .daily_checkout.cases import policy, save_policy, Error
+    from .plan_features import is_org_admin, is_platform_super_admin
+    actor = current_admin()
+    if not actor or not (is_org_admin({**get_jwt(),"emp_type":actor.emp_type}) or is_platform_super_admin(get_jwt())):
+        return jsonify(success=False, message="Company administrator required."),403
+    if request.method == "PUT":
+        try:
+            save_policy(request.get_json(silent=True), current_admin())
+        except Error as exc:
+            return jsonify(success=False,message=exc.message),400
+    return jsonify(success=True,settings=policy())

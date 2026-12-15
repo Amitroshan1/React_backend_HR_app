@@ -20,10 +20,19 @@ BASE = "/api/it/daily-checkout/"
 @pytest.fixture(params=[False, True], ids=["legacy", "itam"])
 def loans(tmp_path, monkeypatch, request):
     app = make_app(itam_flags_on=request.param, extra_config={"UPLOADS_ROOT": str(tmp_path)})
+    from website.finance import finance_bp
+    from website.Admin import admin_bp
+    app.register_blueprint(finance_bp,url_prefix="/api/finance")
+    app.register_blueprint(admin_bp,url_prefix="/api/admin")
     monkeypatch.setattr(service, "flush_outbox", lambda **kwargs: None)
     with app.app_context():
         db.create_all()
         seed()
+        # The generic inventory fixture already holds unit 108. Keep this separate borrower.
+        db.session.get(DailyCheckoutRequest,1100).requester_admin_id=4
+        for uid,role in [(81,"Finance"),(82,"Admin")]:
+            db.session.add(Admin(id=uid,tenant_id=1,emp_id=f"X{uid}",emp_type=role,first_name=role,
+                email=role+"@example.test",circle="NHQ",is_active=True))
         db.session.get(Admin, 3).emp_type = "Inventory"
         db.session.get(ITAssetUnit, 105).is_daily_pool = False
         db.session.commit()
@@ -33,11 +42,11 @@ def loans(tmp_path, monkeypatch, request):
                 "email": a.email, "emp_type": a.emp_type, "tenant_id": 1})
             return {"Authorization": "Bearer " + token}
         roles = dict(it=dict(it_headers(app), **{"X-IT-Laptops": "1"}), employee=headers(2),
-                     inventory=headers(3), other=headers(4), foreign=it_headers(app, 900, 2))
+                     inventory=headers(3), finance=headers(81), admin=headers(82), other=headers(4), foreign=it_headers(app, 900, 2))
     client = app.test_client()
 
     def api(role, path, data=None, status=200, method=None):
-        res = client.open(BASE + path, headers=roles[role], json=data,
+        res = client.open(path if path.startswith("/") else BASE + path, headers=roles[role], json=data,
                           method=method or ("POST" if data is not None else "GET"))
         assert res.status_code == status, (path, res.get_json(silent=True))
         return res.get_json() if res.is_json else res.data
@@ -178,3 +187,174 @@ def test_accessories_and_partial_handover_controls(loans):
         assert db.session.get(ITAssetUnit,105).status == "not-working"
     assert api("employee",path+"documents/return_ack").startswith(b"%PDF")
     api("employee",path+"documents/acceptance",status=404)
+
+
+def test_extension_and_investigation(loans):
+    app,api,sign=loans
+    sign("it")
+    rid=request_devices(api,"Mobile")
+    path=f"requests/{rid}/"
+    api("it",path+"approve",{})
+    api("it",path+"assign",dict(asset_unit_id=104))
+    api("employee",path+"acknowledge",{})
+    original=api("employee",path+"documents/acceptance")
+    extension=dict(kind="extension",reason="More field work",due=(utc_now()+timedelta(days=3)).isoformat()+"Z")
+    item=api("employee",path+"cases",extension)["item"]
+    api("employee",path+"cases",extension,409)
+    assert api("it","inbox?status=extensions&page=1")["requests"][0]["id"]==rid
+    case="cases/"+str(item["id"])
+    review=dict(action="approve",reason="Confirmed assignment",version=item["version"])
+    api("employee",case,review,403)
+    api("inventory",case,review,403)
+    api("it",case,review)
+    api("it",case,review,409)
+    assert api("employee",case+"/confirmation").startswith(b"%PDF")
+    api("other",case+"/confirmation",status=403)
+    assert api("employee",path+"documents/acceptance")==original
+    api("employee",path+"cases",dict(extension,due=(utc_now()+timedelta(days=5)).isoformat()+"Z"))
+    incident=dict(kind="damage",reason="Screen cracked",unit_id=104)
+    c=api("employee",path+"cases",incident)["item"]
+    api("employee",path+"cases",incident,409)
+    assert api("it","inbox?status=extensions&page=1")["requests"]==[]
+    api("employee",path+"return",{})
+    api("it",path+"complete-return",dict(inspections={"104":"damaged"},remarks="Screen confirmed"))
+    from website.daily_checkout.cases import clearance
+    with app.app_context():
+        assert clearance(2)[0]["incidents"]==["damage"]
+    api("it","cases/"+str(c["id"]),dict(action="resolve",version=c["version"],reason="Warranty repair"))
+    with app.app_context():
+        assert clearance(2)==[]
+
+
+def test_loss_review_and_exit(loans):
+    from website.daily_checkout.cases import clearance,separation
+    from website.models.seperation import Resignation,NocDepartmentRequest
+    from website.offboarding_service import close_overdue_noc,validate_employee_exit
+    app,api,sign=loans
+    sign("it")
+    data=dict(items=[dict(line_type="device",hw_type="Mobile",quantity=1),
+                     dict(line_type="accessory",description="Charger",quantity=1)],
+              expected_return_at=(utc_now()+timedelta(days=1)).isoformat()+"Z")
+    rid=api("employee","requests",data,201)["request"]["id"]
+    pending=request_devices(api,"Laptop")
+    path=f"requests/{rid}/"
+    api("it",path+"approve",{})
+    api("it",path+"assign",dict(asset_unit_id=104,accessory_comments=[
+        dict(line_index=1,description="Charger",quantity=1,comment="One charger")]))
+    api("employee",path+"acknowledge",{})
+    item=api("employee",path+"cases",dict(kind="lost",unit_id=104,reason="Missing on site"))["item"]
+    case="cases/"+str(item["id"])
+    with app.app_context():
+        worker=db.session.get(Admin,2)
+        officer=db.session.get(Admin,1)
+        db.session.add(Resignation(id=876,admin_id=2,status="Approved",reason="Leaving",resignation_date=utc_now().date()))
+        db.session.add(NocDepartmentRequest(id=877,admin_id=2,resignation_id=876,department_key="IT",
+                         status="Pending",requested_at=utc_now()-timedelta(days=10),noc_date=utc_now().date()))
+        separation(2,officer)
+        db.session.commit()
+        assert close_overdue_noc(officer,877)[1]==409
+        ok,message,_=validate_employee_exit(worker,exit_type="Resigned",force_override=True,
+                                           force_override_reason="Testing ordinary HR override")
+        assert not ok and "loan" in message
+        from website.models.fnf_settlement import FnfSettlement
+        from website.payroll_lifecycle_service import update_fnf_settlement_status
+        for start, target in (("draft","finalized"),("finalized","paid")):
+            settlement=FnfSettlement(admin_id=2,separation_date=utc_now().date(),
+                last_working_day=utc_now().date(),status=start,snapshot={})
+            db.session.add(settlement)
+            db.session.flush()
+            with pytest.raises(ValueError, match="outstanding loan"):
+                update_fnf_settlement_status(settlement.id,target)
+            assert settlement.status==start
+    assert api("employee",f"requests/{pending}")["request"]["status"]=="cancelled"
+    item=api("it",case,dict(action="investigate",version=item["version"],reason="Police report reviewed"))["item"]
+    item=api("it",case,dict(action="propose",amount="1250.25",version=item["version"],reason="Assessed value"))["item"]
+    decision=dict(action="authorize",version=item["version"],reason="Write-off approved")
+    api("it",case,decision,409)
+    api("it","/api/finance/loan-reviews",status=403)
+    rows=api("finance","/api/finance/loan-reviews")["items"]
+    assert api("finance","/api/finance/loan-reviews?case=999999")["items"]==[]
+    assert len(rows)==1 and rows[0]["recovery"]=="1250.25"
+    endpoint="/api/finance/loan-reviews/"+str(item["id"])
+    api("finance",endpoint,decision,400)
+    with app.app_context():
+        assert db.session.get(DailyUnitHold,104)
+        assert db.session.get(ITAssetUnit,104).status=="daily_out"
+    decision["accessories_confirmed"]="yes"
+    api("finance",endpoint,decision)
+    api("finance",endpoint,decision,409)
+    with app.app_context():
+        assert clearance(2)==[]
+        assert db.session.get(ITAssetUnit,104).status=="retired"
+        assert not db.session.get(DailyUnitHold,104)
+        assert db.session.get(DailyCheckoutRequest,rid).status=="closed_loss"
+
+
+def test_policy_validation(loans):
+    app,api,sign=loans
+    url="/api/admin/loan-policy"
+    api("employee",url,status=403)
+    rules=api("admin",url)["settings"]
+    api("admin",url,dict(rules,max_days=0),400,method="PUT")
+    api("admin",url,dict(rules,purpose_required=True,max_open=1),method="PUT")
+    req=dict(items=[dict(line_type="device",hw_type="Laptop",quantity=1)])
+    api("employee","requests",req,400)
+    api("employee","requests",dict(req,notes="Work trip"),201)
+    api("employee","requests",dict(req,notes="Work trip"),409)
+
+
+def test_extension_past_initial_window_and_reminder(loans):
+    from website.models.daily_checkout import DailyCheckoutEvent
+    app,api,sign=loans
+    sign("it")
+    data=dict(items=[dict(line_type="device",hw_type="Mobile",quantity=1)],
+              expected_return_at=(utc_now()+timedelta(days=29)).isoformat()+"Z")
+    rid=api("employee","requests",data,201)["request"]["id"]
+    path=f"requests/{rid}/"
+    api("it",path+"approve",{})
+    api("it",path+"assign",dict(asset_unit_id=104))
+    api("employee",path+"acknowledge",{})
+    due=utc_now()+timedelta(days=33)
+    item=api("employee",path+"cases",dict(kind="extension",reason="More field work",due=due.isoformat()+"Z"))["item"]
+    api("it","cases/"+str(item["id"]),dict(action="approve",reason="Field work approved",version=item["version"]))
+    with app.app_context():
+        for _ in range(2):
+            service._notify_upcoming_returns(due-timedelta(hours=12))
+        assert DailyCheckoutEvent.query.filter_by(request_id=rid).filter(
+            DailyCheckoutEvent.event_code.like("RETURN_DUE_%")).count()==1
+
+
+def test_manage_pool_with_large_photos_and_stale_assignment(loans):
+    from it_perf_support import count_queries
+
+    app, api, _ = loans
+    with app.app_context():
+        photo = "data:image/jpeg;base64," + "A" * 450000
+        for i in range(21):
+            db.session.add(ITAssetUnit(
+                id=500+i, tenant_id=1, inventory_item_id=10, asset_name="Pool test",
+                unit_code=f"POOL-{i}", serial_number=f"POOLSN{i}", hw_type="Laptop",
+                category="Hardware", status="available", is_daily_pool=False,
+                photos_json=[photo] if i == 0 else [], assignment_photos_json=[photo] if i == 1 else [],
+            ))
+        db.session.commit()
+        engine = db.engine
+
+    with count_queries(engine) as queries:
+        first = api("it", "pool-units?q=Pool%20test&page=1")
+        second = api("inventory", "pool-units?q=Pool%20test&page=2")
+        assert first["has_more"] and not second["has_more"]
+        assert [r["id"] for r in first["units"] + second["units"]] == list(range(500,521))
+        for role, enabled in (("it", True), ("inventory", False)):
+            saved = api(role, "units/500/daily-pool", {"is_daily_pool": enabled}, method="PATCH")
+            assert saved["unit"]["isDailyPool"] is enabled
+            assert api(role, "pool-units?q=POOLSN0")["units"] == [saved["unit"]]
+    reads = [sql.lower() for sql in queries if "from it_asset_units" in sql.lower()]
+    assert reads and all("photos_json" not in sql and "custody_json" not in sql for sql in reads)
+    with app.app_context():
+        db.session.get(ITAssetUnit,500).assigned_to_admin_id = 2
+        db.session.commit()
+    api("it", "units/500/daily-pool", {"enabled": True}, 409, method="PATCH")
+    assert api("inventory", "pool-units?q=POOLSN0")["units"] == []
+    api("employee", "pool-units", status=403)
+    api("foreign", "units/500/daily-pool", {"enabled": True}, 404, method="PATCH")

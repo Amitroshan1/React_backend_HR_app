@@ -721,3 +721,16 @@ def finance_payroll_reconciliation():
 def payroll_openings():
     from .opening_service import opening_queue
     return opening_queue(finance=True)
+
+
+@finance_bp.route("/loan-reviews", methods=["GET"])
+@finance_bp.route("/loan-reviews/<int:case_id>", methods=["POST"])
+@finance_bp.route("/loan-reviews/<int:case_id>/evidence", methods=["GET"])
+@jwt_required()
+def loan_reviews(case_id=None):
+    from .daily_checkout.cases import handle
+    from .module_access import operation_allowed
+    if not operation_allowed("finance", protected=True):
+        return jsonify(success=False, message="Finance access required"), 403
+    return handle(case_id=case_id, finance=True,
+                  attachment="evidence" if case_id and request.method == "GET" else None)

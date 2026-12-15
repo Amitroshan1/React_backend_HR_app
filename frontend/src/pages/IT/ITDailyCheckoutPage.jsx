@@ -1,3 +1,4 @@
+import {LoanCases} from "./LoanCases";
 import { OfficerSignature, LoanPool, ReturnInspection } from "./LoanControls";
 import { usePagedList } from "../../hooks/usePagedList";
 import React, { useState } from "react";
@@ -25,10 +26,13 @@ const STATUS_LABEL = {
   rejected: "Rejected",
   cancelled: "Cancelled",
   returned: "Returned",
+  closed_loss: "Closed after loss review",
 };
 
 const FILTERS = [
   { value: "", label: "All" },
+  { value: "extensions", label: "Extensions" },
+  { value: "incidents", label: "Incidents" },
   { value: "requested", label: "Requested" },
   { value: "approved", label: "Approved" },
   { value: "assigned", label: "Assigned" },
@@ -203,6 +207,7 @@ export default function ITDailyCheckoutPage({ inventory = false }) {
                             </div>
                           </td>
                       <td className="da-actions" data-label="Action">
+                        <LoanCases row={r} staff inventory={inventory} reload={loadInbox}/>
                         {r.status === "requested" && (
                           <>
                             <button

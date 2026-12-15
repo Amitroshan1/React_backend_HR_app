@@ -1,3 +1,4 @@
+import "../IT/LoanControls.css";
 import { createElement, useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { ArrowLeft, ArrowRight, CalendarDays, CalendarRange, FileText, Mail, ShieldCheck } from 'lucide-react';
@@ -9,6 +10,7 @@ import './AdminMailboxes.css';
 
 const SETTINGS_PATH = '/admin/mailboxes';
 const CARDS = [
+  { title: 'Asset loan policy', description: 'Set loan duration, extension limits and incident evidence.', to: '/admin/loan-policy', icon: ShieldCheck, color: 'teal', companyAdminOnly: true },
   { title: 'Department Mail', description: 'Set the email addresses that receive department notifications.', to: `${SETTINGS_PATH}/department-mail`, icon: Mail, color: 'teal' },
   { title: 'Notice Period', description: 'Set resignation notice days for employees in each circle.', to: `${SETTINGS_PATH}/notice-period`, icon: CalendarDays, color: 'amber' },
   { title: 'Module Access', description: 'Grant or revoke employee access to company modules.', to: '/admin/module-access', icon: ShieldCheck, color: 'blue', companyAdminOnly: true },
@@ -378,4 +380,33 @@ export function AdminWorkSchedule() {
       {setting.data && <WorkScheduleForm key={setting.data.version} schedule={setting.data} saving={setting.saving} save={setting.save} />}
     </SettingsPage>
   );
+}
+
+export function AdminLoanPolicy() {
+  const setting=useCompanySetting("/api/admin/loan-policy");
+  const rules=setting.data?.settings;
+  const limits=[
+    ["max_days","Maximum loan days",1,30],
+    ["max_open","Open requests per employee (0 for unlimited)",0,100],
+    ["extension_days","Maximum days per extension",1,30],
+    ["max_extensions","Extensions per loan",1,10],
+  ];
+  const switches=[["extensions","Allow IT to review extensions"],["purpose_required","Require a business purpose"],["evidence_required","Require a photo with each incident"]];
+  function save(event){
+    event.preventDefault();
+    const data=new FormData(event.currentTarget);
+    const values={};
+    for(const [key] of limits)values[key]=Number(data.get(key));
+    for(const [key] of switches)values[key]=data.has(key);
+    setting.save(values,"Loan settings saved.");
+  }
+  return <SettingsPage title="Asset loan policy" description="IT reviews requests directly. Changes apply to new requests and future extension decisions.">
+    <SettingFeedback {...setting}/>
+    {rules && <form className="loan-policy" onSubmit={save} key={JSON.stringify(rules)}>
+      {limits.map(([key,label,min,max])=><label key={key}>{label}
+        <input name={key} type="number" min={min} max={max} required defaultValue={rules[key]}/></label>)}
+      {switches.map(([key,label])=><label key={key}><input type="checkbox" name={key} defaultChecked={rules[key]}/> {label}</label>)}
+      <button className="mbox-btn" disabled={setting.saving}>Save policy</button>
+    </form>}
+  </SettingsPage>;
 }

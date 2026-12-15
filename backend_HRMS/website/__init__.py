@@ -1485,6 +1485,7 @@ def create_app():
 
     def _ensure_daily_checkout_tables():
         try:
+            from .models.loan_case import LoanCase
             from sqlalchemy import inspect, text
             from .models.daily_checkout import (
                 DailyCheckoutAssignment,
@@ -1510,6 +1511,7 @@ def create_app():
                 DailyCheckoutDocument,
                 DailyCheckoutEvent,
                 DailyCheckoutOutbox,
+                LoanCase,
             ):
                 if model.__tablename__ not in names:
                     model.__table__.create(bind=db.engine, checkfirst=True)

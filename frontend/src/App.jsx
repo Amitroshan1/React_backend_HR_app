@@ -90,6 +90,7 @@ const AdminKybReview = page(() => import("./pages/Admin/AdminKybReview"));
 const AdminKybInbox = page(() => import("./pages/Admin/AdminKybInbox"));
 const AdminRegisterCompany = page(() => import("./pages/Admin/AdminRegisterCompany"));
 const AdminSubscriptionCatalog = page(() => import("./pages/Admin/AdminSubscriptionCatalog"));
+const AdminLoanPolicy = page(() => import("./pages/Admin/AdminCompanySettings"), "AdminLoanPolicy");
 const AdminCompanySettings = page(() => import("./pages/Admin/AdminCompanySettings"), "AdminCompanySettings");
 const AdminDepartmentMail = page(() => import("./pages/Admin/AdminCompanySettings"), "AdminDepartmentMail");
 const AdminNoticePeriod = page(() => import("./pages/Admin/AdminCompanySettings"), "AdminNoticePeriod");
@@ -209,6 +210,7 @@ export const App = () => {
             { path: "mailboxes/work-schedule", element: <AdminWorkSchedule /> },
             { path: "document-branding", element: <AdminDocumentBranding /> },
             { path: "module-access", element: <AdminModuleAccess /> },
+            { path: "loan-policy", element: <AdminLoanPolicy /> },
             { path: "approval-settings", element: <AdminApprovalSettings /> },
             { path: "leaves", element: <AdminLeaves /> },
             { path: "queries", element: <AdminQueries /> },

@@ -38,6 +38,8 @@ function getDestination(notification, user) {
     case "query":
       return { path: `${own ? "/queries" : "/queries/inbox"}?chat=${id}`, label: "Open query" };
     case "daily_checkout":
+      if (notification.entity_type === "loan_borrower") return {path:"/daily-assets"+request,label:"Open my loans"};
+      if (notification.entity_type === "loan_finance") return {path:"/finance?loanReview="+id,label:"Review proposal"};
       if (canAccessItPanel(user)) return { path: `/it/daily-checkout${request}`, label: "Open loan request" };
       return canAccessInventoryPanel(user) ? { path: `/it/inventory/daily-checkout${request}`, label: "Open loan request" } : null;
     case "official_email_request":

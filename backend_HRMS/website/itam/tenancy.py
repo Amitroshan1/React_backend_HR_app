@@ -96,7 +96,7 @@ def it_query(model, tenant_id: Optional[int] = None):
     return query
 
 
-def it_get(model, pk, tenant_id: Optional[int] = None, *, for_update=False):
+def it_get(model, pk, tenant_id: Optional[int] = None, *, for_update=False, options=()):
     """Row by primary key, or None when missing or in another tenant."""
     try:
         pk = int(pk)
@@ -109,6 +109,8 @@ def it_get(model, pk, tenant_id: Optional[int] = None, *, for_update=False):
         scope = laptop_scope(model)
         if scope is not None:
             query = query.filter(scope)
+    if options:
+        query = query.options(*options)
     if for_update:
         query = query.populate_existing().with_for_update()
     return query.first()

@@ -18,6 +18,7 @@ daily_checkout_bp = Blueprint("daily_checkout", __name__)
 
 EMPLOYEE_ENDPOINTS = {
     "daily_checkout.me",
+    "daily_checkout.loan_cases",
     "daily_checkout.meta",
     "daily_checkout.upload_signature",
     "daily_checkout.create_request_view",
@@ -105,6 +106,8 @@ def me():
     if not admin:
         return _err("Unauthorized", 401)
     sig = svc.current_signature(admin.id)
+    from .cases import policy
+    rules = policy()
     rows = svc.list_requests_for_employee(admin.id)
     open_rows = [r for r in rows if r.status in OPEN_STATUSES]
     open_row = open_rows[0] if open_rows else None
@@ -113,6 +116,7 @@ def me():
             "needs_signature": sig is None,
             "signature": serialize_signature(sig),
             "open_request": serialize_request(open_row) if open_row else None,
+            "policy": rules,
             "open_requests": [serialize_request(r) for r in open_rows],
             "requests": [serialize_request(r) for r in rows],
             "hw_types": svc.hardware_types() or list(DEFAULT_HW_TYPES),
@@ -183,14 +187,19 @@ def inbox():
                         search="", sort="", summary=False)
     from sqlalchemy.orm import selectinload
     query = it_query(DailyCheckoutRequest).options(
-        selectinload(DailyCheckoutRequest.assignment), selectinload(DailyCheckoutRequest.return_row),
+        selectinload(DailyCheckoutRequest.cases), selectinload(DailyCheckoutRequest.assignment), selectinload(DailyCheckoutRequest.return_row),
         selectinload(DailyCheckoutRequest.documents))
     if "request_id" in request.args:
         request_id = request.args.get("request_id", type=int)
         if not request_id or request_id < 1:
             return _err("Invalid request ID", 400)
         query = query.filter(DailyCheckoutRequest.id == request_id)
-    if status:
+    if status in ("extensions", "incidents"):
+        from ..models.loan_case import LoanCase
+        from .cases import OPEN
+        kind = LoanCase.kind == "extension" if status == "extensions" else LoanCase.kind != "extension"
+        query = query.filter(DailyCheckoutRequest.cases.any(db.and_(kind, LoanCase.status.in_(OPEN))))
+    elif status:
         query = query.filter(db.func.lower(DailyCheckoutRequest.status) == status.strip().lower())
     page = params.page or 1
     total = query.count()
@@ -346,6 +355,8 @@ def complete_return_view(request_id):
 @jwt_required()
 def daily_pool(unit_id):
     data = request.get_json(silent=True) or {}
+    if not isinstance(data, dict):
+        return _err("Choose whether to allow loans.")
     enabled = data.get("is_daily_pool")
     if enabled is None:
         enabled = data.get("enabled")
@@ -353,10 +364,8 @@ def daily_pool(unit_id):
         return _err("Choose whether to allow loans.")
 
     def _run():
-        unit = svc.set_daily_pool(unit_id, bool(enabled))
-        from ..it import _serialize_asset_unit
-
-        return _ok({"unit": _serialize_asset_unit(unit)}, "Loan assets pool updated")
+        unit = svc.set_daily_pool(unit_id, enabled)
+        return _ok({"unit": unit}, "Loan assets pool updated")
 
     return _handle(_run)
 
@@ -365,8 +374,6 @@ def daily_pool(unit_id):
 @jwt_required()
 def pool_units():
     from .. import db
-    from ..it import _serialize_asset_unit
-
     from ..models.daily_checkout import DailyUnitHold
     q = it_query(ITAssetUnit).filter(
         ~ITAssetUnit.id.in_(db.select(DailyUnitHold.asset_unit_id)),
@@ -379,8 +386,12 @@ def pool_units():
         q = q.filter(db.or_(*(column.ilike(f"%{term}%") for column in
                     (ITAssetUnit.asset_name, ITAssetUnit.unit_code, ITAssetUnit.serial_number, ITAssetUnit.hw_type))))
     page = max(1, request.args.get("page", 1, type=int))
-    rows = q.order_by(ITAssetUnit.asset_name, ITAssetUnit.id).offset((page - 1) * 20).limit(21).all()
-    return _ok({"units": [_serialize_asset_unit(u, True) for u in rows[:20]], "has_more": len(rows) > 20})
+    # Sorting full rows with photo JSON can exhaust MySQL's sort buffer (1038).
+    rows = q.with_entities(
+        ITAssetUnit.id, ITAssetUnit.asset_name, ITAssetUnit.hw_type,
+        ITAssetUnit.unit_code, ITAssetUnit.serial_number, ITAssetUnit.is_daily_pool,
+    ).order_by(ITAssetUnit.asset_name, ITAssetUnit.id).offset((page - 1) * 20).limit(21).all()
+    return _ok({"units": [svc.pool_summary(u) for u in rows[:20]], "has_more": len(rows) > 20})
 
 
 @daily_checkout_bp.route("/requests/<int:request_id>/acknowledge", methods=["POST"])
@@ -438,3 +449,12 @@ def download_document(request_id, doc_type):
         as_attachment=True,
         download_name=document_download_name(row, key),
     )
+
+
+@daily_checkout_bp.route("/requests/<int:request_id>/cases", methods=["POST"])
+@daily_checkout_bp.route("/cases/<int:case_id>", methods=["POST"])
+@daily_checkout_bp.route("/cases/<int:case_id>/<string:attachment>", methods=["GET"])
+@jwt_required()
+def loan_cases(request_id=None, case_id=None, attachment=None):
+    from .cases import handle
+    return handle(request_id, case_id, staff=_staff_access(), attachment=attachment)

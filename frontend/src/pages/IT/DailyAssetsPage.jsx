@@ -1,3 +1,4 @@
+import {LoanCases} from "./LoanCases";
 import "./LoanControls.css";
 import React, { useCallback, useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
@@ -25,6 +26,7 @@ const STATUS_LABEL = {
   rejected: "Rejected",
   cancelled: "Cancelled",
   returned: "Returned",
+  closed_loss: "Closed after loss review",
 };
 
 const EMPTY_DEVICE = () => ({ key: `d-${Date.now()}-${Math.random()}`, line_type: "device", hw_type: "Laptop", quantity: 1 });
@@ -93,7 +95,7 @@ function fromDatetimeLocalValue(local) {
   return d.toISOString();
 }
 
-function OpenRequestCard({ open, saving, onCancel, onReturn, onAcknowledge, onDownload }) {
+function OpenRequestCard({ open, policy, reload, saving, onCancel, onReturn, onAcknowledge, onDownload }) {
   const status = String(open.status || "").toLowerCase();
   const inspections = open.assignment?.fulfillment?.inspections || {};
   const canAck = ["assigned", "overdue"].includes(status) && !Object.keys(inspections).length;
@@ -115,7 +117,7 @@ function OpenRequestCard({ open, saving, onCancel, onReturn, onAcknowledge, onDo
   }
 
   return (
-    <article className="da-card da-open-card">
+    <article id={"loan-"+open.id} className="da-card da-open-card">
       <div className="da-open-top">
         <div className="da-open-main">
           <div className="da-open-titles">
@@ -191,6 +193,7 @@ function OpenRequestCard({ open, saving, onCancel, onReturn, onAcknowledge, onDo
           )}
         </div>
       </div>
+      <LoanCases row={open} policy={policy} reload={reload}/>
     </article>
   );
 }
@@ -222,6 +225,14 @@ export default function DailyAssetsPage() {
       setLoading(false);
     }
   }, []);
+
+  useEffect(() => {
+    const id = Number(new URLSearchParams(window.location.search).get("request"));
+    if (id && me) {
+      const card = document.getElementById("loan-"+id) || document.getElementById("past-loan-"+id);
+      card?.scrollIntoView({block:"center"});
+    }
+  }, [me]);
 
   useEffect(() => {
     load();
@@ -366,7 +377,7 @@ export default function DailyAssetsPage() {
             {openRequests.map((open) => (
               <OpenRequestCard
                 key={open.id}
-                open={open}
+                open={open} policy={me.policy} reload={load}
                 saving={saving}
                 onCancel={async (id) => {
                   setSaving(true);
@@ -542,11 +553,11 @@ export default function DailyAssetsPage() {
               required
             />
           </label>
-          <p className="da-muted da-form-hint">Any time today, or a later day (up to 30 days).</p>
+          <p className="da-muted da-form-hint">Choose a future time within {me?.policy?.max_days || 30} days.</p>
 
           <label className="da-field">
-            Notes (optional)
-            <textarea
+            {me?.policy?.purpose_required ? "Business purpose" : "Purpose (optional)"}
+            <textarea required={!!me?.policy?.purpose_required}
               value={notes}
               onChange={(e) => setNotes(e.target.value)}
               maxLength={500}
@@ -569,7 +580,8 @@ export default function DailyAssetsPage() {
                 const status = String(r.status || "").toLowerCase();
                 const { label: remarkLabel, text: itRemark } = dayUseItRemark(r);
                 return (
-                  <li key={r.id} className="da-history-card">
+                  <li key={r.id} id={"past-loan-"+r.id} className="da-history-card">
+                    {!openRequests.some(item=>item.id===r.id) && <LoanCases row={r} history reload={load}/>}
                     <div className="da-history-row">
                       <div className="da-history-main">
                         <span className="da-code">{r.request_code}</span>

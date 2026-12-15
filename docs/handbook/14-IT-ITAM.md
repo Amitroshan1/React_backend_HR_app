@@ -369,3 +369,13 @@ pages/IT/                  # SPA
 - [ ] OpenTicket lists Query IT inbox, not `/api/it/tickets`  
 - [ ] Employee `/daily-assets` works with `dashboard_my_assets` only  
 - [ ] Two companies: each IT user sees only its own inventory, logs, parcels and Day-use inbox; another company's unit/request id → 404  
+
+
+## Asset loans and clearance
+
+Company Admin → Company settings → Asset loan policy sets the initial duration (default 30 days), open request limit (zero means unlimited), purpose and evidence requirements. Extensions default to two approvals of up to seven days each. Ensure backend table initialization has created `asset_loan_cases` before serving the updated UI. Keep the daily checkout scheduler enabled for reminders.
+
+- The employee signs and requests equipment. IT can approve and assign directly. The shared Inventory inbox retains its existing handover permissions. No manager approval is required. A different officer must process their own loan.
+- After acknowledgment, the employee can request a later deadline. IT reviews it in Extensions. The original deadline applies until approval. The new confirmation PDF supplements the original acknowledgment.
+- Use Incidents to investigate loss, theft, damage, faults or disputes per device. Record receipt separately. Resolve without recovery or send an assessed proposal to Finance. An independent Finance reviewer may return it for investigation or authorize it. A loss write-off retires the device. It does not count as a physical return. Record any recovery separately through the company's approved process. No pay or settlement amount is deducted by this workflow.
+- Approved separation cancels unissued requests and pending extensions. Check outstanding custody and unresolved incidents before issuing clearance, completing exit or finalizing settlement. Resolving the last blocker allows normal clearance review to continue. It does not sign the NOC on behalf of any department.

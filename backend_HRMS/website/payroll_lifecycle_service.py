@@ -264,6 +264,10 @@ def update_fnf_settlement_status(settlement_id: int, status: str) -> FnfSettleme
         raise ValueError("Only drafts can be finalized. Only finalized settlements can be paid.")
     if st not in FNF_STATUSES:
         raise ValueError(f"Invalid status. Allowed: {', '.join(sorted(FNF_STATUSES))}")
+    from .daily_checkout.cases import clearance, block_message
+    loans = clearance(row.admin_id,lock=True)
+    if loans:
+        raise ValueError(block_message(loans))
     totals = row.snapshot or {}
     state = exit_salary_state(row.admin_id, row.last_working_day)
     if state == "pending":

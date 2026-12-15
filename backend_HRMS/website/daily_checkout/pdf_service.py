@@ -312,7 +312,8 @@ def generate_document(request_id, doc_type, actor=None, *, force=False):
         paragraph(f"Dear {emp_name},")
         paragraph(
             f"This is to acknowledge that the loan assets issued against request {row.request_code} "
-            f"have been returned to the IT Department and received on {_fmt_dt(ret.completed_at if ret else None)}."
+            f"were reconciled on {_fmt_dt(ret.completed_at if ret else None)}. "
+            "Only items marked as physically received below were returned. Write-offs are excluded."
         )
         if ret and (ret.remarks or "").strip():
             paragraph(f"IT return remarks: {(ret.remarks or '').strip()}")
@@ -363,8 +364,9 @@ def generate_document(request_id, doc_type, actor=None, *, force=False):
     if not is_acceptance:
         for key, inspection in details.get("inspections", {}).items():
             device = next((x for x in details.get("devices", []) if str(x["asset_unit_id"]) == key), {})
+            action = "written off by" if inspection["condition"] == "written_off" else "physically received by"
             paragraph(f"Unit {device.get('unit_code') or key} · {inspection['condition']} · "
-                      f"received by #{inspection['received_by']} on {inspection['received_at']} · {inspection['remarks']}")
+                      f"{action} #{inspection['received_by']} on {inspection['received_at']} · {inspection['remarks']}")
     if accessories:
         c.setFillColorRGB(0.06, 0.16, 0.32)
         c.setFont("Helvetica-Bold", 10)

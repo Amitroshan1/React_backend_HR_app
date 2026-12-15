@@ -1,7 +1,5 @@
 """Unit tests for payroll lifecycle logic."""
 import importlib.util
-import sys
-import types
 import unittest
 from datetime import date
 from pathlib import Path
@@ -13,11 +11,6 @@ def _load():
     path = ROOT / "payroll_lifecycle_logic.py"
     spec = importlib.util.spec_from_file_location("website.commands.payroll_lifecycle_logic", path)
     mod = importlib.util.module_from_spec(spec)
-    if "website" not in sys.modules:
-        sys.modules["website"] = types.ModuleType("website")
-    if "website.commands" not in sys.modules:
-        sys.modules["website.commands"] = types.ModuleType("website.commands")
-    sys.modules["website.commands.payroll_lifecycle_logic"] = mod
     spec.loader.exec_module(mod)
     return mod
 

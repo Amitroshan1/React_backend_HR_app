@@ -226,7 +226,9 @@ def serialize_separation_detail(resignation: Resignation) -> dict:
     noc_items = [_serialize_noc_for_hr(r, resignation) for r in rows]
     application = _exit_noc_application(resignation)
     pending_exit = _pending_exit_request(admin) if admin else None
-    ready = item["bucket"] == "ready_for_admin"
+    from .daily_checkout.cases import clearance, block_message
+    loans = clearance(resignation.admin_id)
+    ready = item["bucket"] == "ready_for_admin" and not loans
     # Completion is an exit milestone reached after the manager-approved state.
     manager_approved = _norm(resignation.status) in {"approved", "completed"}
     return {
@@ -240,7 +242,8 @@ def serialize_separation_detail(resignation: Resignation) -> dict:
         "admin_approval_status": _admin_approval_status(resignation, admin),
         "all_nocs_uploaded": _noc_all_uploaded(resignation, rows) if item["noc_applied"] else False,
         "can_submit_to_admin": ready,
-        "submit_blocked_reason": (
+        "outstanding_loans": loans,
+        "submit_blocked_reason": block_message(loans) if loans else (
             None
             if ready
             else (

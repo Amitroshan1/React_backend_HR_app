@@ -502,6 +502,7 @@ export const DepartmentNocPanel = ({
                           <div>
                             <span className="noc-table-status-label">
                               {req.department_label || req.department_key || "Department"}
+                              {req.outstanding_loans?.map(l=><small key={l.id}> · Blocked by {l.code} {l.incidents.join(", ")}</small>)}
                             </span>
                             {(() => {
                               const uploaded = isDepartmentNocUploaded(req);
@@ -609,6 +610,7 @@ export const DepartmentNocPanel = ({
               <h4>{req.employee_name || "Employee"}</h4>
               <p className="noc-dept-line">
                 <strong>{req.department_label || req.department_key}</strong>
+                {req.outstanding_loans?.map(l=><p key={l.id}>Resolve {l.code} before clearance.</p>)}
               </p>
               <ul className="noc-detail-list">
                 <li>

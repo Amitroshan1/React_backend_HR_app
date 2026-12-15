@@ -963,6 +963,9 @@ def act_on_resignation_request(resignation_id):
         return jsonify({"success": False, "message": "Only pending requests can be updated"}), 409
 
     resignation.status = "Approved" if action == "approve" else "Rejected"
+    if action == "approve":
+        from .daily_checkout.cases import separation
+        separation(resignation.admin_id, approver)
     if resignation.status == "Rejected":
         reject_pending_noc_rows_for_resignation(resignation.id)
     _append_self_approval_audit_if_needed(

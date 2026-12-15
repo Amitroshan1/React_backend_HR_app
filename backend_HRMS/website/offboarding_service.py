@@ -452,6 +452,11 @@ def close_overdue_noc(actor, noc_id: int) -> tuple[dict, int]:
     if not noc_requested_at_is_overdue(row.requested_at, today):
         return {"success": False, "message": "Only an overdue clearance can be closed from this list."}, 409
 
+    if row.department_key.upper() in ("IT","INVENTORY"):
+        from .daily_checkout.cases import clearance, block_message
+        loans = clearance(row.admin_id,lock=True)
+        if loans:
+            return {"success":False, "message":block_message(loans)},409
     row.status = "Cleared"
     row.uploaded_at = datetime.now()
     row.uploaded_by_admin_id = actor.id
@@ -832,6 +837,10 @@ def build_offboarding_payload_for_admin(admin, exit_type: str = "Resigned") -> d
         employee_exit_interview_submitted=emp_ei_submitted,
         hr_interview_completed=hr_ei_done,
     )
+    from .daily_checkout.cases import clearance, block_message
+    loans = clearance(admin.id)
+    if loans:
+        checklist.append(dict(key="outstanding_loans", severity="hard", passed=False, label=block_message(loans)))
     can_exit = checklist_can_exit_without_override(checklist)
 
     return offboarding_summary_from_parts(
@@ -1014,6 +1023,10 @@ def validate_employee_exit(admin, *, exit_type: str, force_override: bool, force
     checklist = checklist_payload.get("checklist") or []
     hard_blockers = checklist_hard_blockers(checklist)
 
+    from .daily_checkout.cases import clearance, block_message
+    loans = clearance(admin.id,lock=True)
+    if loans:
+        return False,block_message(loans),checklist_payload
     if hard_blockers and not force_override:
         return False, "Exit blocked. Complete NOC clearances or use force override with reason.", checklist_payload
 
@@ -1053,6 +1066,8 @@ def execute_employee_exit(
     if not ok:
         return False, message, checklist_payload
 
+    from .daily_checkout.cases import separation
+    separation(admin.id, None)
     today = date.today()
     deferred_login = last_working_day > today
 

@@ -212,6 +212,9 @@ export default function SeparationDetail({ resignationId, onBack }) {
           <section className="obx-panel">
             <div className="obx-panel-head obx-sep-summary-head">
               <h2>{detail.employee_name}</h2>
+              {detail.outstanding_loans?.map(item=><p key={item.id} role="alert">
+                Loan clearance pending · {item.code} · {item.units.length} outstanding devices · {item.incidents.join(", ")}
+              </p>)}
               <div className="obx-sep-approval-statuses">
                 <span className={`obx-pill ${statusClass(detail.manager_status)}`}>
                   Manager: {detail.manager_status}

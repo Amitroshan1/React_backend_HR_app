@@ -1,6 +1,7 @@
 """Day-use Assets (daily checkout) — separate from long-term IT assignment."""
 
 from .. import db
+from .loan_case import LoanCase  # register the case relationship with the checkout models
 from ..datetime_utils import utc_now
 
 
