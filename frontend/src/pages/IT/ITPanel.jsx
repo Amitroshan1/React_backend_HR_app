@@ -55,7 +55,7 @@ export const ITPanel = () => {
   const load = useCallback(({ quiet = false } = {}) => {
     const requestId = ++latestRequest.current;
     if (!quiet) setLoading(true);
-    fetch(`${IT_API}/summary?laptops=1`, { headers: authHeaders() })
+    fetch(`${IT_API}/summary?laptops=1&loan_counts=1`, { headers: authHeaders() })
       .then((res) => res.json().catch(() => ({})).then((data) => ({ ok: res.ok, data })))
       .then(({ ok, data }) => {
         if (requestId === latestRequest.current && ok && data.success) setSummary(data.summary || {});
@@ -71,7 +71,7 @@ export const ITPanel = () => {
 
   const n = (key) => Number(summary[key] || 0);
   const assigned = n("assigned_assets");
-  const dayUse = n("day_use_assets");
+  const dayUse = n(summary.all_loan_units == null ? "day_use_assets" : "all_loan_units");
   const tickets = n("open_tickets");
   const noc = n("pending_noc");
 
@@ -90,11 +90,11 @@ export const ITPanel = () => {
         <Kpi
           loading={loading}
           label="Loan assets"
-          value={dayUse.toLocaleString()}
-          hint="Currently checked out"
+          value={n("pending_day_use").toLocaleString()}
+          hint={`Open requests · ${dayUse} devices out`}
           icon={<ClipboardCheck size={20} />}
           tone="ok"
-          badge={dayUse}
+          badge={n("pending_day_use")}
           onOpen={() => navigate("/it/daily-checkout")}
         />
         <Kpi

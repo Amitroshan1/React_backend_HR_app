@@ -1,4 +1,6 @@
 // InventoryDashboard.jsx
+import LoanInbox from "../ITDailyCheckoutPage";
+import LoanAssign from "../ITDailyCheckoutAssignPage";
 import { lazy, Suspense, useState, useRef, useEffect, useCallback, useMemo } from "react";
 import { Routes, Route, Navigate, useNavigate, useLocation } from "react-router-dom";
 import { toast } from "react-toastify";
@@ -2960,6 +2962,8 @@ const InventoryDashboard = () => (
       <Route path="activity-log" element={<ActivityLogPage defaultScope="inventory" />} />
       <Route path="repair-bills" element={<RepairBills />} />
       <Route path="purchase"     element={<InventoryPurchase />} />
+      <Route path="daily-checkout" element={<LoanInbox inventory />} />
+      <Route path="daily-checkout/assign/:requestId" element={<LoanAssign inventory />} />
       <Route path="noc-requests" element={<InventoryNocRequests />} />
       <Route path="add-assets"   element={<AddNewAssets />} />
       <Route path="item/:itemId" element={<AssetDetailPage />} />

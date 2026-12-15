@@ -116,7 +116,7 @@ Every IT query is limited to the caller's company (JWT `tenant_id`). Rules live 
 | Unit status while out | `assigned` | `daily_out` + `DailyUnitHold` |
 | Pool | Normal available units | `is_daily_pool` + available |
 
-Assigning long-term must respect day-use holds; day-use assign blocks units already out/held.
+Before rollout, enable eligible devices in **Loan assets → Manage loan pool**. Each officer uploads their own signature. IT and Inventory use a single queue across device types. Long-term assignment respects open loan holds. Deploy client and server together because return inspection requires per-unit conditions. Review legacy handovers and previously generated PDFs separately.
 
 ### 4.3 Legacy unit statuses
 
@@ -149,8 +149,9 @@ requested → approved → assigned → return_requested → returned
 | Employee cancel | Only `requested` / `approved` |
 | After assign | Must return (no cancel) |
 | Overdue job | `assigned` → `overdue` when past `expected_return_at` |
-| IT complete-return | From `assigned` / `overdue` / `return_requested` → `returned`; unit back to `available` |
-| Docs | Acceptance PDF on assign; return_ack on complete |
+| IT or Inventory inspection | Submit `inspections` keyed by received unit ID with `ok`, `damaged` or `not_working` and mandatory notes. Only good units become available. Outstanding units remain held. Confirm accessories on final receipt. |
+| Return requested | Overdue reminders remain active until physical receipt. Partial returns retain the request state. |
+| Docs | Employee acknowledgement creates the acceptance PDF. The receiving officer signs the return receipt. Existing PDFs are preserved. |
 
 ### 4.7 Parcels
 
@@ -216,11 +217,11 @@ Prefix **`/api/it`** unless noted. JWT + plan guard (self exceptions).
 | GET | `/meta`, `/me` | Employee / IT |
 | POST | `/signature` | Employee |
 | POST/GET | `/requests` | Create / list mine |
-| GET | `/inbox` | IT |
+| GET | `/inbox` | IT or Inventory |
 | GET | `/requests/<id>` | Owner or IT |
 | POST | `.../cancel\|approve\|reject\|assign\|return\|complete-return\|acknowledge` | Per role |
-| GET | `/available-units`, `/pool-units` | IT |
-| PATCH | `/units/<id>/daily-pool` | IT |
+| GET | `/available-units`, `/pool-units` | IT or Inventory |
+| PATCH | `/units/<id>/daily-pool` | IT or Inventory |
 | GET | `.../documents/<doc_type>` | PDF |
 
 ---
@@ -245,7 +246,7 @@ POST /return-requests (pending)
 
 ```text
 Employee POST /daily-checkout/requests (requested)
-  → IT approve → assign (daily_out + hold + acceptance PDF)
+  → IT or Inventory approves → assigns (daily_out + hold) → employee confirms receipt (acceptance PDF)
   → return / overdue → IT complete-return → return_ack + outbox email
 ```
 
@@ -277,7 +278,7 @@ POST /parcels/exports → units exported + qty adjusted
 | `/it/AssetsPage/AddEmployee` | Assign to employee |
 | `/it/employee/:empId` | Asset detail (IT or self) |
 | `/daily-assets` | Employee day-use |
-| `/it/daily-checkout` (+ `/assign/:requestId`) | IT day-use inbox/assign |
+| `/it/daily-checkout` or `/it/inventory/daily-checkout` (+ `/assign/:requestId`) | Shared loan queue and assignment |
 | `/it/return-requests` | Long-term returns |
 | `/it/noc-requests` | IT NOC |
 

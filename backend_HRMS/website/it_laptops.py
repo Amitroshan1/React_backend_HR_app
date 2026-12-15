@@ -34,7 +34,7 @@ def unit_laptop():
     )
 
 def laptop_workspace():
-    return has_request_context() and (
+    return has_request_context() and request.blueprint != "daily_checkout" and (
         request.headers.get("X-IT-Laptops") == "1" or request.args.get("laptops") == "1"
     )
 
@@ -44,7 +44,6 @@ def laptop_unit_ids():
 
 
 def laptop_scope(model):
-    from .models.daily_checkout import DailyCheckoutRequest
     from .models.it_models import (
         ITAssetAssignment, ITAssetReturnRequest, ITAssetTransition, ITDeletedAssetLog,
         ITInventoryQuantityAssignment, ITRemovedAsset, ITSoftwareLicense,
@@ -58,8 +57,6 @@ def laptop_scope(model):
         return db.false()
     if model in (ITAssetReturnRequest, ITAssetAssignment, ITAssetTransition, ITDeletedAssetLog, ITRemovedAsset):
         return model.asset_unit_id.in_(laptop_unit_ids())
-    if model is DailyCheckoutRequest:
-        return _type(model.requested_hw_type).in_(("laptop", "laptops"))
     return None
 
 def laptop_list_params(params):

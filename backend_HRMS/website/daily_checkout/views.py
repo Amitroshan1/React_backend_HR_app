@@ -8,7 +8,7 @@ from ..itam.tenancy import it_get, it_query
 from ..models.Admin_models import Admin
 from ..models.daily_checkout import DailyCheckoutDocument, DailyCheckoutRequest
 from ..models.it_models import ITAssetUnit
-from ..plan_features import can_access_it_panel, has_feature, plan_forbidden_response
+from ..plan_features import can_access_it_panel, can_access_inventory_panel, has_feature, plan_forbidden_response
 from ..tenant_context import current_admin
 from . import service as svc
 from .service import DailyCheckoutError, serialize_request, serialize_signature
@@ -45,6 +45,14 @@ def _err(message, code=400):
     return jsonify({"success": False, "message": message}), code
 
 
+def _staff_access(*, protected=True):
+    from ..module_access import operation_allowed
+
+    claims = get_jwt() or {}
+    return any(check(claims) and operation_allowed(module, protected=protected)
+               for module, check in (("it", can_access_it_panel), ("inventory", can_access_inventory_panel)))
+
+
 @daily_checkout_bp.before_request
 def _guard():
     if request.method == "OPTIONS":
@@ -52,27 +60,22 @@ def _guard():
     try:
         verify_jwt_in_request()
     except Exception:
-        return jsonify({"success": False, "message": "Unauthorized"}), 401
-    claims = get_jwt() or {}
-    endpoint = request.endpoint or ""
-    if can_access_it_panel(claims):
-        from ..module_access import is_protected_operation, module_denied, operation_allowed
-
-        if operation_allowed("it", protected=is_protected_operation()):
-            return None
-        if endpoint not in EMPLOYEE_ENDPOINTS:
-            return module_denied("it")
-    if not has_feature("dashboard_my_assets"):
-        return plan_forbidden_response("dashboard_my_assets")
-    if endpoint in EMPLOYEE_ENDPOINTS:
+        return _err("Unauthorized", 401)
+    if not _current_admin():
+        return _err("Inactive account", 403)
+    if request.endpoint in EMPLOYEE_ENDPOINTS and has_feature("dashboard_my_assets"):
         return None
-    return plan_forbidden_response("it_panel")
+    if _staff_access(protected=request.method != "GET" or request.endpoint == "daily_checkout.download_document"):
+        return None
+    return _err("Loan management access required", 403)
 
 
 def _handle(fn):
     try:
         return fn()
     except DailyCheckoutError as exc:
+        from .. import db
+        db.session.rollback()
         return _err(exc.message, exc.code)
 
 
@@ -171,15 +174,17 @@ def list_mine():
 @jwt_required()
 def inbox():
     from .. import db
-    from ..it_laptops import laptop_list_params, laptop_workspace
-    from ..query_utils import FULL_LIST, pagination_for
+    from ..query_utils import ListParams, pagination_for
 
     status = request.args.get("status")
-    if not laptop_workspace():
-        rows = svc.list_inbox(status)
-        return _ok({"requests": [serialize_request(r) for r in rows]})
-    params = laptop_list_params(FULL_LIST)
-    query = it_query(DailyCheckoutRequest)
+    if "page" not in request.args and "request_id" not in request.args:
+        return _ok({"requests": [serialize_request(r) for r in svc.list_inbox(status)]})
+    params = ListParams(page=max(1, request.args.get("page", 1, type=int)), per_page=10,
+                        search="", sort="", summary=False)
+    from sqlalchemy.orm import selectinload
+    query = it_query(DailyCheckoutRequest).options(
+        selectinload(DailyCheckoutRequest.assignment), selectinload(DailyCheckoutRequest.return_row),
+        selectinload(DailyCheckoutRequest.documents))
     if "request_id" in request.args:
         request_id = request.args.get("request_id", type=int)
         if not request_id or request_id < 1:
@@ -206,7 +211,7 @@ def get_request(request_id):
     if not row:
         return _err("Request not found", 404)
     claims = get_jwt() or {}
-    if not can_access_it_panel(claims) and int(row.requester_admin_id) != int(admin.id):
+    if int(row.requester_admin_id) != int(admin.id) and not _staff_access(protected=False):
         return _err("Access denied", 403)
     return _ok({"request": serialize_request(row, include_events=True)})
 
@@ -258,9 +263,11 @@ def available_units():
     from ..query_utils import list_params
 
     # Search keeps using q / search as before; list_params only adds paging and fields.
-    from ..it_laptops import laptop_list_params
+    from ..query_utils import ListParams
 
-    params = laptop_list_params(list_params(search_arg=None))
+    params = list_params(search_arg=None)
+    if "page" in request.args and not params.page and request.args.get("loan_picker") == "1":
+        params = ListParams(page=max(1, request.args.get("page", 1, type=int)), per_page=10, summary=True)
     q = svc.available_daily_units_query(
         request.args.get("hw_type"),
         search=request.args.get("q") or request.args.get("search"),
@@ -316,17 +323,21 @@ def return_view(request_id):
 def complete_return_view(request_id):
     actor = _current_admin()
     data = request.get_json(silent=True) or {}
-    walk_up = bool(data.get("walk_up"))
+
 
     def _run():
         row = svc.complete_return(
             actor,
             request_id,
-            condition_in=data.get("condition_in"),
+            inspections=data.get("inspections"),
             remarks=data.get("remarks"),
-            walk_up=walk_up,
+            accessories_received=data.get("accessories_received"),
         )
-        return _ok({"request": serialize_request(row, include_events=True)}, "Return completed")
+        result = serialize_request(row, include_events=True)
+        message = "Partial return saved. Outstanding devices remain on loan."
+        if row.status == "returned":
+            message = "Return completed" if result["documents"]["return_ack"] else "Return saved. Receipt pending."
+        return _ok({"request": result}, message)
 
     return _handle(_run)
 
@@ -338,6 +349,8 @@ def daily_pool(unit_id):
     enabled = data.get("is_daily_pool")
     if enabled is None:
         enabled = data.get("enabled")
+    if not isinstance(enabled, bool):
+        return _err("Choose whether to allow loans.")
 
     def _run():
         unit = svc.set_daily_pool(unit_id, bool(enabled))
@@ -354,12 +367,20 @@ def pool_units():
     from .. import db
     from ..it import _serialize_asset_unit
 
+    from ..models.daily_checkout import DailyUnitHold
     q = it_query(ITAssetUnit).filter(
-        db.func.lower(db.func.coalesce(ITAssetUnit.category, "Hardware")) == "hardware",
+        ~ITAssetUnit.id.in_(db.select(DailyUnitHold.asset_unit_id)),
+        ITAssetUnit.assigned_to_admin_id.is_(None),
+        db.func.lower(db.func.coalesce(ITAssetUnit.category, "Hardware")).in_(("", "hardware")),
         db.func.lower(db.func.coalesce(ITAssetUnit.status, "")) == "available",
     )
-    rows = q.order_by(ITAssetUnit.asset_name.asc(), ITAssetUnit.id.asc()).limit(500).all()
-    return _ok({"units": [_serialize_asset_unit(u) for u in rows]})
+    term = (request.args.get("q") or "").strip()
+    if term:
+        q = q.filter(db.or_(*(column.ilike(f"%{term}%") for column in
+                    (ITAssetUnit.asset_name, ITAssetUnit.unit_code, ITAssetUnit.serial_number, ITAssetUnit.hw_type))))
+    page = max(1, request.args.get("page", 1, type=int))
+    rows = q.order_by(ITAssetUnit.asset_name, ITAssetUnit.id).offset((page - 1) * 20).limit(21).all()
+    return _ok({"units": [_serialize_asset_unit(u, True) for u in rows[:20]], "has_more": len(rows) > 20})
 
 
 @daily_checkout_bp.route("/requests/<int:request_id>/acknowledge", methods=["POST"])
@@ -372,7 +393,7 @@ def acknowledge_view(request_id):
     row = it_get(DailyCheckoutRequest, request_id)
     if not row:
         return _err("Request not found", 404)
-    if not can_access_it_panel(claims) and int(row.requester_admin_id) != int(actor.id):
+    if int(row.requester_admin_id) != int(actor.id):
         return _err("Access denied", 403)
 
     def _run():
@@ -397,10 +418,12 @@ def download_document(request_id, doc_type):
         return _err("Request not found", 404)
     claims = get_jwt() or {}
     if int(row.requester_admin_id) != int(admin.id) and not (
-        can_access_it_panel(claims) and operation_allowed("it", protected=True)
+        _staff_access()
     ):
         return _err("Access denied", 403)
-    key = "acceptance" if str(doc_type).lower() in ("acceptance", "accept") else "return_ack"
+    if doc_type not in ("acceptance", "accept", "return", "return_ack"):
+        return _err("Unknown document type", 404)
+    key = "acceptance" if doc_type in ("acceptance", "accept") else "return_ack"
     doc = DailyCheckoutDocument.query.filter_by(request_id=row.id, doc_type=key).first()
     if not doc:
         return _err("Document not found", 404)

@@ -152,7 +152,14 @@ def test_payslip_and_acknowledgement_use_document_owner_and_keep_issued_bytes(br
         request = DailyCheckoutRequest(request_code="DC-NIMBUS", requester_admin_id=3,
                                        requester_emp_id_snapshot="EMP3", requester_name_snapshot="Example Employee",
                                        requested_hw_type="Laptop", expected_return_at=utc_now())
-        db.session.add_all([request, EmployeeSignature(admin_id=3, version=1, file_path=signature_file)])
+        from website.models.daily_checkout import DailyCheckoutAssignment
+        borrower = EmployeeSignature(admin_id=3, version=1, file_path=signature_file)
+        issuer = EmployeeSignature(admin_id=2, version=1, file_path=signature_file)
+        db.session.add_all([request, borrower, issuer])
+        db.session.flush()
+        request.assignment = DailyCheckoutAssignment(asset_unit_id=1, assigned_by_admin_id=2,
+            fulfillment_json=dict(issuer_signature_id=issuer.id, borrower_signature_id=borrower.id,
+                                  accepted_at=utc_now().isoformat()))
         db.session.commit()
         request_id = request.id
         document = generate_document(request_id, DOC_ACCEPTANCE)

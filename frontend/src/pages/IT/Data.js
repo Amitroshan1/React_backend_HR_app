@@ -1049,7 +1049,7 @@ const IT_API_BASE = "/api/it";
 export const itWorkspaceHeaders = () =>
   typeof window !== "undefined"
   && /^\/it(?:\/|$)/i.test(window.location.pathname)
-  && !/^\/it\/(?:inventory|employee)(?:\/|$)/i.test(window.location.pathname)
+  && !/^\/it\/(?:inventory|employee|daily-checkout)(?:\/|$)/i.test(window.location.pathname)
     ? { "X-IT-Laptops": "1" }
     : {};
 
@@ -2274,8 +2274,8 @@ export const fetchDayUseInboxAPI = async (status) => {
   return _itFetch(`${DC_BASE}/inbox${q}`);
 };
 
-export const fetchLaptopLoanPageAPI = (params) =>
-  _itFetch(`${DC_BASE}/inbox${_listQuery({ ...params, laptops: 1 })}`);
+export const fetchLoanPageAPI = (params) =>
+  _itFetch(`${DC_BASE}/inbox${_listQuery(params)}`);
 
 export const fetchDayUseRequestAPI = async (requestId) =>
   _itFetch(`${DC_BASE}/requests/${requestId}`);
@@ -2299,7 +2299,7 @@ export const fetchDayUseAvailableUnitsAPI = async (hwType, search) => {
 
 /** Loan assets picker rows without photos ({ units, pagination? }). */
 export const fetchDayUseAvailableUnitsPageAPI = async (params = {}) =>
-  _itFetch(`${DC_BASE}/available-units${_listQuery({ ...params, fields: "summary" })}`);
+  _itFetch(`${DC_BASE}/available-units${_listQuery({ ...params, loan_picker: 1, fields: "summary" })}`);
 
 export const assignDayUseUnitAPI = async (requestId, payloadOrUnitId, maybeOpts = {}) => {
   let payload = payloadOrUnitId;
@@ -2324,17 +2324,16 @@ export const assignDayUseUnitAPI = async (requestId, payloadOrUnitId, maybeOpts 
   });
 };
 
-export const completeDayUseReturnAPI = async (requestId, { conditionIn, remarks, walkUp } = {}) =>
+export const completeDayUseReturnAPI = async (requestId, { inspections, remarks, accessoriesReceived }) =>
   _itFetch(`${DC_BASE}/requests/${requestId}/complete-return`, {
     method: "POST",
     body: {
-      condition_in: conditionIn || "ok",
-      remarks: remarks || null,
-      walk_up: Boolean(walkUp),
+      inspections, remarks, accessories_received: accessoriesReceived,
     },
   });
 
-export const fetchDayUsePoolUnitsAPI = async () => _itFetch(`${DC_BASE}/pool-units`);
+export const fetchDayUsePoolUnitsAPI = (params) => _itFetch(`${DC_BASE}/pool-units${_listQuery(params)}`);
+export const loanMeta = () => _itFetch(`${DC_BASE}/meta`);
 
 export const setDayUsePoolAPI = async (unitId, enabled) =>
   _itFetch(`${DC_BASE}/units/${unitId}/daily-pool`, {

@@ -187,17 +187,18 @@ def _draw_signatures(c, *, left, right, y, employee_sig, employee_name, emp_id, 
         c.setFillColorRGB(0.35, 0.40, 0.46)
         c.drawString(x + 10, y - 106, str(extra)[:36])
 
-    _block(left, "EMPLOYEE", employee_name, f"Emp ID {emp_id}", employee_sig)
-    _block(right - box_w, "IT DEPARTMENT", it_name, "Issued and acknowledged", it_sig)
+    _block(left, "EMPLOYEE" if employee_sig else "BORROWER (REFERENCE)", employee_name, f"Emp ID {emp_id}", employee_sig)
+    _block(right - box_w, "ISSUED BY" if employee_sig else "RECEIVED BY", it_name,
+           "Handover" if employee_sig else "Return inspection", it_sig)
     return y - 132
 
 
 def generate_document(request_id, doc_type, actor=None, *, force=False):
-    row = DailyCheckoutRequest.query.get(request_id)
+    row = DailyCheckoutRequest.query.filter_by(id=request_id).with_for_update().first()
     if not row:
         raise ValueError("Request not found")
     existing = DailyCheckoutDocument.query.filter_by(request_id=row.id, doc_type=doc_type).first()
-    if existing and not force:
+    if existing:
         return existing
     owner = db.session.get(Admin, row.requester_admin_id)
     if not owner:
@@ -205,30 +206,33 @@ def generate_document(request_id, doc_type, actor=None, *, force=False):
     tenant_id = tenant_id_for_admin(owner)
     branding = load_document_branding(tenant_id, include_assets=True)
 
-    employee_sig = None
-    if existing and existing.signature_id:
-        from ..models.daily_checkout import EmployeeSignature
-
-        employee_sig = EmployeeSignature.query.get(existing.signature_id)
-    if not employee_sig:
-        employee_sig = current_signature(row.requester_admin_id)
-    if not employee_sig:
-        raise ValueError("Employee signature is missing")
-
+    from ..models.daily_checkout import EmployeeSignature
     assignment = row.assignment
     ret = row.return_row
-    it_admin_id = None
-    if assignment and assignment.assigned_by_admin_id:
-        it_admin_id = assignment.assigned_by_admin_id
-    elif actor:
-        it_admin_id = actor.id
-    it_admin = Admin.query.get(it_admin_id) if it_admin_id else None
-    it_sig = current_signature(it_admin_id) if it_admin_id else None
-    if not it_sig and actor and getattr(actor, "id", None):
-        actor_sig = current_signature(actor.id)
-        if actor_sig:
-            it_sig = actor_sig
-            it_admin = actor
+    details = (assignment.fulfillment_json or {}) if assignment else {}
+    accepting = doc_type == DOC_ACCEPTANCE
+
+    def signature(key, owner_id):
+        signature_id = details.get(key)
+        sig = db.session.get(EmployeeSignature, signature_id) if signature_id else None
+        if not sig or sig.admin_id != owner_id or not os.path.isfile(_abs(sig.file_path)):
+            raise ValueError("Missing recorded signature")
+        if sig.sha256:
+            with open(_abs(sig.file_path), "rb") as source:
+                if hashlib.sha256(source.read()).hexdigest() != sig.sha256:
+                    raise ValueError("Signature file changed")
+        return sig
+
+    if accepting and not details.get("accepted_at"):
+        raise ValueError("Borrower acknowledgement required")
+    if not accepting and (not ret or not ret.completed_at):
+        raise ValueError("Return inspection required")
+    employee_sig = signature("borrower_signature_id", row.requester_admin_id) if accepting else None
+    officer_id = assignment.assigned_by_admin_id if accepting else ret.received_by_admin_id
+    if not officer_id or officer_id == row.requester_admin_id:
+        raise ValueError("Independent officer required")
+    it_admin = db.session.get(Admin, officer_id)
+    it_sig = signature("issuer_signature_id" if accepting else "receiver_signature_id", officer_id)
 
     buf = BytesIO()
     c = canvas.Canvas(buf, pagesize=A4)
@@ -356,6 +360,11 @@ def generate_document(request_id, doc_type, actor=None, *, force=False):
         c.roundRect(left, y, max_w, box_top - y, 4, stroke=1, fill=0)
         y -= 10
 
+    if not is_acceptance:
+        for key, inspection in details.get("inspections", {}).items():
+            device = next((x for x in details.get("devices", []) if str(x["asset_unit_id"]) == key), {})
+            paragraph(f"Unit {device.get('unit_code') or key} · {inspection['condition']} · "
+                      f"received by #{inspection['received_by']} on {inspection['received_at']} · {inspection['remarks']}")
     if accessories:
         c.setFillColorRGB(0.06, 0.16, 0.32)
         c.setFont("Helvetica-Bold", 10)
@@ -374,6 +383,8 @@ def generate_document(request_id, doc_type, actor=None, *, force=False):
             size=9,
         )
 
+    if is_acceptance:
+        paragraph(f"Receipt confirmed: {details['accepted_at']}", size=9)
     y = _draw_signatures(
         c,
         left=left,
@@ -410,30 +421,21 @@ def generate_document(request_id, doc_type, actor=None, *, force=False):
     with open(abs_path, "wb") as fh:
         fh.write(pdf_bytes)
 
-    if existing:
-        existing.file_path = rel
-        existing.sha256 = hashlib.sha256(pdf_bytes).hexdigest()
-        existing.signature_id = employee_sig.id
-        existing.generated_by_admin_id = actor.id if actor else existing.generated_by_admin_id
-        existing.generated_at = utc_now()
-        doc = existing
-    else:
-        doc = DailyCheckoutDocument(
-            request_id=row.id,
-            doc_type=doc_type,
-            file_path=rel,
-            sha256=hashlib.sha256(pdf_bytes).hexdigest(),
-            signature_id=employee_sig.id,
-            generated_by_admin_id=actor.id if actor else None,
-        )
-        db.session.add(doc)
+    doc = DailyCheckoutDocument(
+        request_id=row.id, doc_type=doc_type, file_path=rel,
+        sha256=hashlib.sha256(pdf_bytes).hexdigest(),
+        signature_id=employee_sig.id if employee_sig else None,
+        generated_by_admin_id=actor.id if actor else None,
+    )
+    db.session.add(doc)
     code = "ACCEPTANCE_GENERATED" if is_acceptance else "RETURN_ACK_GENERATED"
     _add_event(
         row.id,
         code,
         actor=actor,
-        role="it" if actor else "system",
-        payload={"signature_id": employee_sig.id, "signature_version": employee_sig.version, "file_path": rel},
+        role=("employee" if is_acceptance else "staff") if actor else "system",
+        payload={"signature_id": employee_sig.id if employee_sig else None,
+                 "officer_signature_id": it_sig.id, "sha256": doc.sha256},
     )
     db.session.commit()
     return doc

@@ -4,7 +4,7 @@ import { useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import { useUser } from "../../components/layout/UserContext";
 import { getAccessToken } from "../../utils/authSession";
 import { formatDateTimeDDMMYYYY } from "../../utils/dateFormat";
-import { canAccessHrPanel, canAccessItPanel, isCompanyAdmin, isPlatformSuperAdmin } from "../../utils/planFeatures";
+import { canAccessHrPanel, canAccessInventoryPanel, canAccessItPanel, isCompanyAdmin, isPlatformSuperAdmin } from "../../utils/planFeatures";
 import "./NotificationInbox.css";
 
 const PAGE_SIZE = 10;
@@ -38,7 +38,8 @@ function getDestination(notification, user) {
     case "query":
       return { path: `${own ? "/queries" : "/queries/inbox"}?chat=${id}`, label: "Open query" };
     case "daily_checkout":
-      return canAccessItPanel(user) ? { path: `/it/daily-checkout${request}`, label: "Open loan request" } : null;
+      if (canAccessItPanel(user)) return { path: `/it/daily-checkout${request}`, label: "Open loan request" };
+      return canAccessInventoryPanel(user) ? { path: `/it/inventory/daily-checkout${request}`, label: "Open loan request" } : null;
     case "official_email_request":
       if (own) return canAccessHrPanel(user)
         ? { path: `/hr?view=generate_official_email&request=${id}`, label: "Open email request" } : null;

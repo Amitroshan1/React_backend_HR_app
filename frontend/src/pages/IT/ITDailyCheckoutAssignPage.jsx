@@ -1,3 +1,4 @@
+import { OfficerSignature } from "./LoanControls";
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 import { toast } from "react-toastify";
@@ -84,7 +85,8 @@ const selectUnits = (body) => (Array.isArray(body?.units) ? body.units : []);
 
 const fetchFullUnitList = (params) => fetchDayUseAvailableUnitsAPI(params.hw_type, params.q);
 
-export default function ITDailyCheckoutAssignPage() {
+export default function ITDailyCheckoutAssignPage({ inventory = false }) {
+  const inbox = inventory ? "/it/inventory/daily-checkout" : "/it/daily-checkout";
   const { requestId } = useParams();
   const navigate = useNavigate();
   const [loading, setLoading] = useState(true);
@@ -180,11 +182,11 @@ export default function ITDailyCheckoutAssignPage() {
       setSelections({});
     } catch (err) {
       toastITApiFailure(err, "Unable to load request");
-      navigate("/it/daily-checkout");
+      navigate(inbox);
     } finally {
       setLoading(false);
     }
-  }, [requestId, navigate]);
+  }, [requestId, navigate, inbox]);
 
   useEffect(() => {
     loadRequest();
@@ -225,6 +227,7 @@ export default function ITDailyCheckoutAssignPage() {
         return;
       }
     }
+    if (!window.confirm("Confirm physical handover of the selected devices using your signature?")) return;
     setSaving(true);
     try {
       await assignDayUseUnitAPI(request.id, {
@@ -247,7 +250,7 @@ export default function ITDailyCheckoutAssignPage() {
           ? `${deviceSlots.length} devices assigned`
           : "Asset assigned",
       );
-      navigate("/it/daily-checkout");
+      navigate(inbox);
     } catch (err) {
       toastITApiFailure(err, "Could not assign asset");
     } finally {
@@ -270,14 +273,15 @@ export default function ITDailyCheckoutAssignPage() {
       <div className="da-page">
         <div className="da-container">
           <header className="da-topbar">
-            <button type="button" className="da-back" onClick={() => navigate("/it/daily-checkout")}>
+            <button type="button" className="da-back" onClick={() => navigate(inbox)}>
               ← Inbox
             </button>
             <div className="da-title-block">
-              <p className="da-kicker">IT · Loan assets</p>
+              <p className="da-kicker">{inventory ? "Inventory" : "IT"} · Loan assets</p>
               <h1 className="da-title">Assign asset</h1>
             </div>
           </header>
+        <OfficerSignature />
           <div className="da-card">
             <p className="da-muted">
               Request {request.request_code} is not approved (status: {request.status}). Approve it in the inbox
@@ -298,11 +302,11 @@ export default function ITDailyCheckoutAssignPage() {
     <div className="da-page">
       <div className="da-container da-assign-page">
         <header className="da-topbar">
-          <button type="button" className="da-back" onClick={() => navigate("/it/daily-checkout")}>
+          <button type="button" className="da-back" onClick={() => navigate(inbox)}>
             ← Inbox
           </button>
           <div className="da-title-block">
-            <p className="da-kicker">IT · Loan assets</p>
+            <p className="da-kicker">{inventory ? "Inventory" : "IT"} · Loan assets</p>
             <h1 className="da-title">Assign · {request.request_code}</h1>
           </div>
           <p className="da-total">
@@ -310,6 +314,7 @@ export default function ITDailyCheckoutAssignPage() {
             {deviceSlots.length === 1 ? "" : "s"}
           </p>
         </header>
+        <OfficerSignature />
 
         <div className="da-card da-assign-summary">
           <div className="da-cell-stack">
@@ -390,7 +395,7 @@ export default function ITDailyCheckoutAssignPage() {
             {visibleUnits.length === 0 ? (
               <div className="da-assign-empty">
                 <p>No available {activeSlot?.hw_type || "units"} in inventory.</p>
-                <span>Only units with status Available appear here.</span>
+                <span>Go back to Manage loan pool to enable available devices.</span>
               </div>
             ) : (
               <div className="da-unit-pick-list">
@@ -407,6 +412,10 @@ export default function ITDailyCheckoutAssignPage() {
                         {selected ? "✓" : ""}
                       </span>
                       <div className="da-unit-pick-grid">
+                        <div className="da-unit-pick-cell">
+                          <span className="da-unit-pick-label">{u.assetName || u.hwType}</span>
+                          <span className="da-unit-pick-mono">{u.unitCode || u.serialNumber || "#"+u.id}</span>
+                        </div>
                         {columns.map((col) => (
                           <div key={col.key} className="da-unit-pick-cell">
                             <span className="da-unit-pick-label">{col.label}</span>
@@ -541,7 +550,7 @@ export default function ITDailyCheckoutAssignPage() {
                 type="button"
                 className="da-btn da-btn--ghost"
                 disabled={saving}
-                onClick={() => navigate("/it/daily-checkout")}
+                onClick={() => navigate(inbox)}
               >
                 Cancel
               </button>

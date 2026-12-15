@@ -1,13 +1,13 @@
+import { OfficerSignature, LoanPool, ReturnInspection } from "./LoanControls";
 import { usePagedList } from "../../hooks/usePagedList";
 import React, { useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { toast } from "react-toastify";
 import {
   approveDayUseRequestAPI,
-  acknowledgeAndDownloadAcceptanceAPI,
-  completeDayUseReturnAPI,
+
   downloadDayUseDocumentAPI,
-  fetchLaptopLoanPageAPI,
+  fetchLoanPageAPI,
   rejectDayUseRequestAPI,
   toastITApiFailure,
 } from "./Data";
@@ -69,13 +69,14 @@ function TimelineCell({ row }) {
   );
 }
 
-export default function ITDailyCheckoutPage() {
+export default function ITDailyCheckoutPage({ inventory = false }) {
+  const root = inventory ? "/it/inventory" : "/it";
   const navigate = useNavigate();
   const { requestId, clearRequest } = useNotificationRequest();
   const [status, setStatus] = useState("");
   const [busyId, setBusyId] = useState(null);
   const list = usePagedList({
-    fetchList: fetchLaptopLoanPageAPI, select: body => body.requests || [],
+    fetchList: fetchLoanPageAPI, select: body => body.requests || [],
     filters: requestId ? { request_id: requestId } : { status }, append: true, perPage: 10,
   });
   const { rows, loading, reload: loadInbox } = list;
@@ -84,11 +85,11 @@ export default function ITDailyCheckoutPage() {
     <div className="da-page">
       <div className="da-container">
         <header className="da-topbar">
-          <button type="button" className="da-back" onClick={() => navigate("/it")}>
+          <button type="button" className="da-back" onClick={() => navigate(root)}>
             ← Back
           </button>
           <div className="da-title-block">
-            <p className="da-kicker">IT · Asset Management</p>
+            <p className="da-kicker">{inventory ? "Inventory" : "IT"} · Asset Management</p>
             <h1 className="da-title">Loan assets</h1>
           </div>
           <p className="da-total">
@@ -106,7 +107,10 @@ export default function ITDailyCheckoutPage() {
           Approve requests, then assign an inventory unit and record accessory comments on the assign page.
         </p>
 
+        <OfficerSignature />
+        <LoanPool />
         <div className="da-toolbar">
+          <button type="button" className="da-btn da-btn--ghost" disabled={loading} onClick={() => loadInbox()}>Refresh</button>
           <div className="da-filters">
             {requestId ? <button type="button" onClick={() => { setStatus(""); clearRequest(); }}>Show all requests</button> : FILTERS.map((f) => (
               <button
@@ -165,6 +169,10 @@ export default function ITDailyCheckoutPage() {
                       </td>
                       <td data-label="Status">
                         <span className={statusClass(r.status)}>{STATUS_LABEL[r.status] || r.status}</span>
+                        {r.overdue_notified_at && r.status === "return_requested" && <strong className="loan-detail">Overdue until received</strong>}
+                        {r.assignment?.devices?.map(unit=><span key={unit.asset_unit_id} className="loan-detail">
+                          {unit.unit_code || unit.asset_name} · {r.assignment.fulfillment?.inspections?.[unit.asset_unit_id]?.condition || (r.status==="returned" ? "Returned" : "On loan")}
+                        </span>)}
                       </td>
                       <td data-label="Timeline">
                         <TimelineCell row={r} />
@@ -174,6 +182,7 @@ export default function ITDailyCheckoutPage() {
                               <span title={r.requested_notes || ""}>
                                 {r.requested_notes?.trim() ? r.requested_notes : "—"}
                               </span>
+                              {["requested","approved"].includes(r.status) && Date.parse(r.expected_return_at) <= Date.now() && <strong>Expired · reject and request a new date</strong>}
                               {r.expected_return_at ? (
                                 <span className="da-muted da-due-line">
                                   Due {formatDateTimeDDMMYYYY(r.expected_return_at)}
@@ -215,6 +224,10 @@ export default function ITDailyCheckoutPage() {
                             >
                               Approve
                             </button>
+                          </>
+                        )}
+                        {["requested","approved"].includes(r.status) && (
+                          <>
                             <button
                               type="button"
                               className="da-btn da-btn--danger"
@@ -242,78 +255,19 @@ export default function ITDailyCheckoutPage() {
                           <button
                             type="button"
                             className="da-btn da-btn--primary"
-                            onClick={() => navigate(`/it/daily-checkout/assign/${r.id}`)}
+                            disabled={busyId === r.id}
+                            onClick={() => navigate(`${root}/daily-checkout/assign/${r.id}`)}
                           >
                             Assign unit
                           </button>
                         )}
                         {["assigned", "overdue", "return_requested"].includes(r.status) && (
                           <>
-                            {!r.documents?.acceptance ? (
-                              <button
-                                type="button"
-                                className="da-btn da-btn--primary"
-                                disabled={busyId === r.id}
-                                onClick={async () => {
-                                  setBusyId(r.id);
-                                  try {
-                                    await acknowledgeAndDownloadAcceptanceAPI(r.id);
-                                    toast.success("Acceptance PDF downloaded");
-                                    await loadInbox();
-                                  } catch (err) {
-                                    toastITApiFailure(err);
-                                  } finally {
-                                    setBusyId(null);
-                                  }
-                                }}
-                              >
-                                Acknowledge PDF
-                              </button>
-                            ) : (
-                              <button
-                                type="button"
-                                className="da-btn da-btn--ghost"
-                                onClick={() =>
-                                  downloadDayUseDocumentAPI(r.id, "acceptance").catch((err) =>
-                                    toastITApiFailure(err),
-                                  )
-                                }
-                              >
-                                Acceptance PDF
-                              </button>
-                            )}
-                            <button
-                              type="button"
-                              className="da-btn da-btn--ghost"
-                              disabled={busyId === r.id}
-                              onClick={async () => {
-                                const remarks = window.prompt("Return remarks (required for employee history)", "") || "";
-                                if (!remarks.trim()) {
-                                  toast.error("Add a return remark");
-                                  return;
-                                }
-                                setBusyId(r.id);
-                                try {
-                                  await completeDayUseReturnAPI(r.id, {
-                                    conditionIn: "ok",
-                                    remarks,
-                                    walkUp: r.status !== "return_requested",
-                                  });
-                                  toast.success("Return completed");
-                                  await loadInbox();
-                                } catch (err) {
-                                  toastITApiFailure(err);
-                                } finally {
-                                  setBusyId(null);
-                                }
-                              }}
-                            >
-                              {r.status === "return_requested" ? "Receive" : "Walk-up return"}
-                            </button>
+                            {!r.documents?.acceptance && <span className="loan-detail">Awaiting borrower acknowledgement</span>}
+                            <ReturnInspection row={r} reload={loadInbox} />
                           </>
                         )}
-                        {r.documents?.acceptance &&
-                          !["assigned", "overdue", "return_requested"].includes(r.status) && (
+                        {r.documents?.acceptance && (
                           <button
                             type="button"
                             className="da-btn da-btn--ghost"

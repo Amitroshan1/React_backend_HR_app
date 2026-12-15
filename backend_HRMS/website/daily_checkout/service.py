@@ -383,6 +383,15 @@ def upload_signature(admin, file_storage):
         raise DailyCheckoutError("Signature file is empty")
     if len(data) > 2 * 1024 * 1024:
         raise DailyCheckoutError("Signature must be 2 MB or smaller")
+    from io import BytesIO
+    from PIL import Image
+    try:
+        with Image.open(BytesIO(data)) as image:
+            if image.format not in ("PNG", "JPEG") or image.width * image.height > 12000000:
+                raise ValueError
+            image.verify()
+    except (OSError, ValueError, SyntaxError, Image.DecompressionBombError) as exc:
+        raise DailyCheckoutError("Choose a valid PNG or JPEG signature.") from exc
     content_type = "image/png" if filename.endswith(".png") else "image/jpeg"
     last = (
         EmployeeSignature.query.filter_by(admin_id=admin.id)
@@ -500,22 +509,56 @@ def _release_employee_hold(request_row):
     DailyEmployeeOpenHold.query.filter_by(request_id=request_row.id).delete(synchronize_session=False)
 
 
-def _release_unit_hold(request_row):
-    holds = DailyUnitHold.query.filter_by(request_id=request_row.id).all()
-    if not holds:
-        return
+def _receive_devices(row, actor, inspections, remarks, accessories_received):
     from ..it import _recalc_inventory_counts
 
-    touched_inventory = set()
+    if not row.assignment or not isinstance(remarks, str) or not remarks.strip() or len(remarks) > 500:
+        raise DailyCheckoutError("Record the return inspection in up to 500 characters.")
+    sig = _officer_signature(actor)
+    details = dict(row.assignment.fulfillment_json or {})
+    previous = details.get("inspections", {})
+    issued = {dev["asset_unit_id"] for dev in details.get("devices", [])} or {row.assignment.asset_unit_id}
+    holds = DailyUnitHold.query.filter_by(request_id=row.id).order_by(DailyUnitHold.asset_unit_id).with_for_update().all()
+    outstanding = {h.asset_unit_id for h in holds}
+    if not outstanding or outstanding != issued - {int(key) for key in previous}:
+        raise DailyCheckoutError("Reconcile the outstanding devices before receiving this loan.", 409)
+    states = {"ok": "available", "damaged": "repair", "not_working": "not-working"}
+    if not isinstance(inspections, dict) or not inspections or any(
+            key not in {str(uid) for uid in outstanding} or not isinstance(value, str) or value not in states
+            for key, value in inspections.items()):
+        raise DailyCheckoutError("Choose a condition for each device received.")
+    final = len(inspections) == len(outstanding)
+    if final and details.get("accessories") and accessories_received is not True:
+        raise DailyCheckoutError("Confirm all accessories before closing the loan.")
+    results = dict(previous)
+    touched = set()
     for hold in holds:
-        unit = ITAssetUnit.query.get(hold.asset_unit_id)
+        key = str(hold.asset_unit_id)
+        if key not in inspections:
+            continue
+        unit = it_get(ITAssetUnit, hold.asset_unit_id, for_update=True)
+        if not unit or (unit.status or "").lower() != STATUS_DAILY_OUT:
+            raise DailyCheckoutError("Check inventory status before receiving this device.", 409)
+        from ..itam.lifecycle_service import apply_unit_lifecycle
+        unit.status = states[inspections[key]]
+        lifecycle = {"available": "InStock", "repair": "InRepair", "not-working": "Quarantine"}
+        apply_unit_lifecycle(unit, lifecycle_status=lifecycle[unit.status], custody_type="NONE",
+                             actor_admin_id=actor.id, dual_write_legacy=False)
+        if unit.status == "repair":
+            unit.repair_date = utc_now()
+        if unit.inventory_item_id:
+            touched.add(unit.inventory_item_id)
+        results[key] = dict(condition=inspections[key], received_by=actor.id, received_at=isoformat_api(utc_now()),
+                            signature_id=sig.id, remarks=remarks.strip())
         db.session.delete(hold)
-        if unit and (unit.status or "").lower() == STATUS_DAILY_OUT:
-            unit.status = "available"
-            if unit.inventory_item_id:
-                touched_inventory.add(unit.inventory_item_id)
-    for inv_id in touched_inventory:
-        _recalc_inventory_counts(inv_id)
+    for item in touched:
+        _recalc_inventory_counts(item)
+    details["inspections"] = results
+    if final:
+        details["receiver_signature_id"] = sig.id
+        details["accessories_received"] = bool(details.get("accessories"))
+    row.assignment.fulfillment_json = details
+    return final
 
 
 def cancel_request(admin, request_id, reason=None):
@@ -540,15 +583,30 @@ def cancel_request(admin, request_id, reason=None):
     return row
 
 
+def _check_officer(actor, row, *, check_due=False):
+    if not actor or row.requester_admin_id == actor.id:
+        raise DailyCheckoutError("Another officer must handle your loan.", 403)
+    if check_due and row.expected_return_at <= utc_now():
+        raise DailyCheckoutError("The return time has passed. Cancel or reject and submit a new request.", 409)
+
+
+def _officer_signature(actor):
+    sig = current_signature(actor.id)
+    if not sig:
+        raise DailyCheckoutError("Upload your officer signature in Loan assets first.", 409)
+    return sig
+
+
 def approve_request(actor, request_id):
     row = it_get(DailyCheckoutRequest, request_id, for_update=True)
     if not row:
         raise DailyCheckoutError("Request not found", 404)
+    _check_officer(actor, row, check_due=True)
     if not can_transition(row.status, "approved"):
         raise DailyCheckoutError("Request cannot be approved in its current status")
     prev = row.status
     row.status = "approved"
-    _add_event(row.id, "APPROVED", actor=actor, role="it", from_status=prev, to_status="approved")
+    _add_event(row.id, "APPROVED", actor=actor, role="inventory" if is_inventory_department(actor.emp_type) else "it", from_status=prev, to_status="approved")
     _resolve_loan_reminders(row.id, "requested")
     db.session.commit()
     return row
@@ -561,6 +619,7 @@ def reject_request(actor, request_id, reason):
     row = it_get(DailyCheckoutRequest, request_id, for_update=True)
     if not row:
         raise DailyCheckoutError("Request not found", 404)
+    _check_officer(actor, row, check_due=False)
     if not can_transition(row.status, "rejected"):
         raise DailyCheckoutError("Request cannot be rejected in its current status")
     prev = row.status
@@ -571,7 +630,7 @@ def reject_request(actor, request_id, reason):
         row.id,
         "REJECTED",
         actor=actor,
-        role="it",
+        role="inventory" if is_inventory_department(actor.emp_type) else "it",
         from_status=prev,
         to_status="rejected",
         payload={"reason": reason},
@@ -597,12 +656,12 @@ def available_daily_units_query(hw_type=None, search=None):
     from ..query_utils import ci_equals
 
     q = it_query(ITAssetUnit).filter(ci_equals(ITAssetUnit.status, "available"))
-    # Match inventory hardware devices; exclude software seats (those live in licenses).
+    q = q.filter(ITAssetUnit.is_daily_pool.is_(True), ITAssetUnit.assigned_to_admin_id.is_(None))
     q = q.filter(
         db.or_(
             ITAssetUnit.category.is_(None),
             ITAssetUnit.category == "",
-            db.func.lower(ITAssetUnit.category) != "software",
+            db.func.lower(ITAssetUnit.category) == "hardware",
         )
     )
     if hw_type:
@@ -626,10 +685,7 @@ def available_daily_units_query(hw_type=None, search=None):
                 ITAssetUnit.device_location.ilike(like),
             )
         )
-    held_ids = [unit_id for (unit_id,) in db.session.query(DailyUnitHold.asset_unit_id)]
-    if held_ids:
-        q = q.filter(~ITAssetUnit.id.in_(held_ids))
-    return q
+    return q.filter(~ITAssetUnit.id.in_(db.select(DailyUnitHold.asset_unit_id)))
 
 
 def _normalize_accessory_comments(raw_comments, request_items):
@@ -727,9 +783,10 @@ def assign_unit(
     remarks=None,
     devices=None,
 ):
-    row = it_get(DailyCheckoutRequest, request_id)
+    row = it_get(DailyCheckoutRequest, request_id, for_update=True)
     if not row:
         raise DailyCheckoutError("Request not found", 404)
+    _check_officer(actor, row, check_due=True)
     if not can_transition(row.status, "assigned"):
         raise DailyCheckoutError("Approve the request before assigning a unit")
 
@@ -807,12 +864,14 @@ def assign_unit(
     if len(set(unit_ids)) != len(unit_ids):
         raise DailyCheckoutError("Each device slot must use a different inventory unit")
 
+    issuer_signature = _officer_signature(actor)
     locked_units = []
-    for slot, entry in planned:
-        unit = it_get(ITAssetUnit, entry["asset_unit_id"])
+    for slot, entry in sorted(planned, key=lambda pair: pair[1]["asset_unit_id"]):
+        unit = it_get(ITAssetUnit, entry["asset_unit_id"], for_update=True)
         if not unit:
             raise DailyCheckoutError(f"Asset unit not found for {slot['hw_type']}", 404)
-        unit = ITAssetUnit.query.filter_by(id=unit.id).with_for_update().first()
+        if unit.assigned_to_admin_id or not unit.is_daily_pool or (unit.category or "hardware").strip().lower() != "hardware":
+            raise DailyCheckoutError("Select an eligible device from the loan pool.", 409)
         if (unit.status or "").lower() != "available":
             raise DailyCheckoutError(f"Unit for {slot['hw_type']} is not available")
         if (unit.category or "").strip().lower() == "software":
@@ -821,13 +880,14 @@ def assign_unit(
             raise DailyCheckoutError(f"Unit for {slot['hw_type']} is already on loan checkout", 409)
         want = (slot["hw_type"] or "").strip().lower()
         got = (unit.hw_type or "").strip().lower()
-        if want and got and want != got:
+        if want and want != got:
             raise DailyCheckoutError(
                 f"Selected unit type ({unit.hw_type}) does not match requested {slot['hw_type']}"
             )
         locked_units.append((slot, entry, unit))
 
     prev = row.status
+    locked_units.sort(key=lambda pair: (pair[0]["line_index"], pair[0]["slot"]))
     device_rows = []
     from ..it import _recalc_inventory_counts
 
@@ -846,7 +906,11 @@ def assign_unit(
                     remarks=rem,
                 )
             )
+            from ..itam.lifecycle_service import apply_unit_lifecycle
             unit.status = STATUS_DAILY_OUT
+            apply_unit_lifecycle(unit, lifecycle_status="CheckedOut", custody_type="EMPLOYEE",
+                                 custody={"admin_id": row.requester_admin_id, "loan_request_id": row.id},
+                                 actor_admin_id=actor.id, dual_write_legacy=False)
             if unit.inventory_item_id:
                 touched_inventory.add(unit.inventory_item_id)
     except IntegrityError:
@@ -858,6 +922,7 @@ def assign_unit(
 
     primary = locked_units[0][2]
     fulfillment = {
+        "issuer_signature_id": issuer_signature.id,
         "devices": device_rows,
         "accessories": normalized_accessories,
         "device_remarks": shared_remarks if len(device_rows) == 1 else None,
@@ -883,7 +948,7 @@ def assign_unit(
         row.id,
         "ASSIGNED",
         actor=actor,
-        role="it",
+        role="inventory" if is_inventory_department(actor.emp_type) else "it",
         from_status=prev,
         to_status="assigned",
         payload={
@@ -903,33 +968,39 @@ def assign_unit(
 
 
 def acknowledge_acceptance(actor, request_id):
-    """Generate (or return existing) Acceptance PDF after devices are assigned."""
-    row = it_get(DailyCheckoutRequest, request_id)
-    if not row:
-        raise DailyCheckoutError("Request not found", 404)
-    status = (row.status or "").strip().lower()
-    if status not in ("assigned", "overdue", "return_requested", "returned"):
-        raise DailyCheckoutError("Acknowledge is available only after devices are assigned")
-
     from .pdf_service import generate_document
 
-    existing = DailyCheckoutDocument.query.filter_by(request_id=row.id, doc_type=DOC_ACCEPTANCE).first()
-    created = not existing
+    row = it_get(DailyCheckoutRequest, request_id, for_update=True)
+    if not row:
+        raise DailyCheckoutError("Request not found", 404)
+    if not actor or row.requester_admin_id != actor.id:
+        raise DailyCheckoutError("Only the borrower may acknowledge receipt.", 403)
+    if DailyCheckoutDocument.query.filter_by(request_id=row.id, doc_type=DOC_ACCEPTANCE).first():
+        return row, False
+    if row.status not in ("assigned", "overdue") or not row.assignment:
+        raise DailyCheckoutError("Only an outstanding handover can be acknowledged.")
+    details = dict(row.assignment.fulfillment_json or {})
+    if details.get("inspections"):
+        raise DailyCheckoutError("Devices have already been received back.")
+    employee = current_signature(actor.id)
+    if not employee:
+        raise DailyCheckoutError("Upload your signature first.")
+    if not details.get("issuer_signature_id"):
+        issuer = db.session.get(Admin, row.assignment.assigned_by_admin_id)
+        if not issuer or issuer.id == actor.id:
+            raise DailyCheckoutError("Ask another officer to verify this handover.")
+        details["issuer_signature_id"] = _officer_signature(issuer).id
+    details.update(accepted_at=isoformat_api(utc_now()), borrower_signature_id=employee.id)
+    row.assignment.fulfillment_json = details
+    _add_event(row.id, "ACCEPTANCE_ACKNOWLEDGED", actor=actor, role="employee",
+               payload={"signature_id": employee.id})
     try:
-        generate_document(row.id, DOC_ACCEPTANCE, actor=actor, force=True)
+        generate_document(row.id, DOC_ACCEPTANCE, actor=actor)
     except Exception as exc:
-        raise DailyCheckoutError(f"Could not generate acceptance PDF: {exc}") from exc
-    _add_event(
-        row.id,
-        "ACCEPTANCE_ACKNOWLEDGED" if created else "ACCEPTANCE_DOWNLOADED",
-        actor=actor,
-        role="it" if actor else "employee",
-        payload={"request_code": row.request_code},
-    )
-    db.session.commit()
-
-    row = DailyCheckoutRequest.query.get(request_id)
-    return row, created
+        db.session.rollback()
+        current_app.logger.exception("Loan acknowledgement failed")
+        raise DailyCheckoutError("Unable to generate acceptance. Check signatures and try again.", 409) from exc
+    return row, True
 
 
 def request_return(admin, request_id):
@@ -940,6 +1011,8 @@ def request_return(admin, request_id):
         raise DailyCheckoutError("You can only return your own loan asset", 403)
     if not can_employee_request_return(row.status):
         raise DailyCheckoutError("No assigned loan asset to return")
+    if not any(d.doc_type == DOC_ACCEPTANCE for d in row.documents):
+        raise DailyCheckoutError("Confirm receipt first, or hand the device back directly to an officer.")
     prev = row.status
     if not can_transition(prev, "return_requested"):
         raise DailyCheckoutError("Invalid status transition")
@@ -960,7 +1033,6 @@ def request_return(admin, request_id):
         to_status="return_requested",
     )
     _enqueue_email(row, "RETURN_REQUESTED", {"request_code": row.request_code})
-    _resolve_loan_reminders(row.id, "overdue")
     notify_it_staff(
         "Loan assets return",
         f"{row.requester_name_snapshot or 'Employee'} requested return of {row.request_code}",
@@ -971,7 +1043,7 @@ def request_return(admin, request_id):
     return row
 
 
-def complete_return(actor, request_id, *, condition_in=None, remarks=None, walk_up=False):
+def complete_return(actor, request_id, *, inspections=None, remarks=None, accessories_received=False):
     row = it_get(DailyCheckoutRequest, request_id, for_update=True)
     if not row:
         raise DailyCheckoutError("Request not found", 404)
@@ -980,6 +1052,13 @@ def complete_return(actor, request_id, *, condition_in=None, remarks=None, walk_
     prev = row.status
     if not can_transition(prev, "returned"):
         raise DailyCheckoutError("Invalid status transition")
+    _check_officer(actor, row)
+    walk_up = prev != "return_requested"
+    if not _receive_devices(row, actor, inspections, remarks, accessories_received):
+        _add_event(row.id, "PARTIAL_RETURN", actor=actor, role="staff", from_status=prev,
+                   to_status=prev, payload={"inspections": inspections, "remarks": remarks})
+        db.session.commit()
+        return row
     row.status = "returned"
     ret = row.return_row
     if not ret:
@@ -993,15 +1072,15 @@ def complete_return(actor, request_id, *, condition_in=None, remarks=None, walk_
     ret.received_by_admin_id = actor.id if actor else None
     ret.received_at = utc_now()
     ret.completed_at = utc_now()
-    ret.condition_in = (condition_in or "ok").strip()[:20]
+    conditions = {x["condition"] for x in row.assignment.fulfillment_json["inspections"].values()}
+    ret.condition_in = conditions.pop() if len(conditions) == 1 else "mixed"
     ret.remarks = (remarks or "").strip() or None
-    _release_unit_hold(row)
     _release_employee_hold(row)
     _add_event(
         row.id,
         "RETURN_COMPLETED",
         actor=actor,
-        role="it",
+        role="inventory" if is_inventory_department(actor.emp_type) else "it",
         from_status=prev,
         to_status="returned",
         payload={"walk_up": bool(walk_up), "condition_in": ret.condition_in},
@@ -1015,20 +1094,20 @@ def complete_return(actor, request_id, *, condition_in=None, remarks=None, walk_
     try:
         generate_document(row.id, DOC_RETURN, actor=actor)
     except Exception as exc:
+        db.session.rollback()
         current_app.logger.warning("Day-use return PDF failed request_id=%s: %s", row.id, exc)
-        db.session.commit()
 
     flush_outbox(request_id=row.id)
     return DailyCheckoutRequest.query.get(row.id)
 
 
 def set_daily_pool(unit_id, enabled):
-    unit = it_get(ITAssetUnit, unit_id)
+    unit = it_get(ITAssetUnit, unit_id, for_update=True)
     if not unit:
         raise DailyCheckoutError("Unit not found", 404)
     if (unit.category or "Hardware").strip().lower() != "hardware":
         raise DailyCheckoutError("Loan assets pool is hardware-only")
-    if DailyUnitHold.query.get(unit.id) and not enabled:
+    if (unit.status or "").lower() != "available" or DailyUnitHold.query.get(unit.id):
         raise DailyCheckoutError("Cannot remove a unit that is currently on loan")
     unit.is_daily_pool = bool(enabled)
     db.session.commit()
@@ -1038,16 +1117,17 @@ def set_daily_pool(unit_id, enabled):
 def mark_overdue_and_notify():
     now = utc_now()
     rows = DailyCheckoutRequest.query.filter(
-        DailyCheckoutRequest.status == "assigned",
+        DailyCheckoutRequest.status.in_(("assigned", "return_requested")),
+        DailyCheckoutRequest.overdue_notified_at.is_(None),
         DailyCheckoutRequest.expected_return_at <= now,
     ).order_by(DailyCheckoutRequest.id).with_for_update().all()
     n = 0
     for row in rows:
-        if not can_transition("assigned", "overdue"):
-            continue
-        row.status = "overdue"
+        previous = row.status
+        if previous == "assigned":
+            row.status = "overdue"
         row.overdue_notified_at = now
-        _add_event(row.id, "OVERDUE", role="system", from_status="assigned", to_status="overdue")
+        _add_event(row.id, "OVERDUE", role="system", from_status=previous, to_status=row.status)
         _enqueue_email(row, "OVERDUE", {"request_code": row.request_code})
         notify_it_staff(
             "Loan assets overdue",
@@ -1064,22 +1144,33 @@ def mark_overdue_and_notify():
 def retry_pending_pdfs():
     from .pdf_service import generate_document
 
-    assigned = DailyCheckoutRequest.query.filter(
-        DailyCheckoutRequest.status.in_(["assigned", "overdue", "return_requested", "returned"])
+    from sqlalchemy.orm import selectinload
+    # Missing PDFs must be backed by a confirmed handover or completed inspection.
+    assigned = DailyCheckoutRequest.query.options(
+        selectinload(DailyCheckoutRequest.assignment), selectinload(DailyCheckoutRequest.documents)
+    ).filter(
+        db.or_(
+            db.and_(DailyCheckoutRequest.status == "returned",
+                    ~DailyCheckoutRequest.documents.any(DailyCheckoutDocument.doc_type == DOC_RETURN)),
+            db.and_(DailyCheckoutRequest.events.any(DailyCheckoutEvent.event_code == "ACCEPTANCE_ACKNOWLEDGED"),
+                    ~DailyCheckoutRequest.documents.any(DailyCheckoutDocument.doc_type == DOC_ACCEPTANCE)),
+        )
     ).all()
     for row in assigned:
-        types_needed = [DOC_ACCEPTANCE]
+        details = (row.assignment.fulfillment_json or {}) if row.assignment else {}
+        types_needed = [DOC_ACCEPTANCE] if details.get("accepted_at") else []
         if row.status == "returned":
             types_needed.append(DOC_RETURN)
         have = {d.doc_type for d in row.documents}
         for doc_type in types_needed:
-            if doc_type in have:
+            if doc_type in have or (doc_type == DOC_RETURN and not details.get("receiver_signature_id")):
                 continue
             if doc_type == DOC_RETURN and row.status != "returned":
                 continue
             try:
                 generate_document(row.id, doc_type, actor=None)
             except Exception as exc:
+                db.session.rollback()
                 current_app.logger.warning("Day-use PDF retry failed %s %s: %s", row.id, doc_type, exc)
 
 
@@ -1096,9 +1187,12 @@ def flush_outbox(request_id=None):
 
 
 def list_requests_for_employee(admin_id):
+    from sqlalchemy.orm import selectinload
     return (
-        DailyCheckoutRequest.query.filter_by(requester_admin_id=admin_id)
-        .order_by(DailyCheckoutRequest.id.desc())
+        DailyCheckoutRequest.query.filter_by(requester_admin_id=admin_id).options(
+            selectinload(DailyCheckoutRequest.assignment), selectinload(DailyCheckoutRequest.return_row),
+            selectinload(DailyCheckoutRequest.documents))
+        .order_by(DailyCheckoutRequest.status.in_(tuple(OPEN_STATUSES)).desc(), DailyCheckoutRequest.id.desc())
         .limit(50)
         .all()
     )

@@ -250,6 +250,20 @@ def test_overdue_job_retry_and_return_resolve_the_original_reminders(app, monkey
             status="assigned", expected_return_at=utc_now() - timedelta(days=1),
         ))
         db.session.commit()
+        from website.models.daily_checkout import DailyCheckoutAssignment, DailyCheckoutDocument, DailyUnitHold, EmployeeSignature
+        from website.models.it_models import ITAssetUnit
+        unit = ITAssetUnit.query.filter_by(inventory_item_id=10, hw_type="Laptop").filter(
+            db.func.lower(ITAssetUnit.status) == "available",
+            ~ITAssetUnit.id.in_(db.select(DailyUnitHold.asset_unit_id))).first()
+        unit.status = "daily_out"
+        unit_id = unit.id
+        db.session.add_all([
+            EmployeeSignature(admin_id=1, version=1, file_path="test.png"),
+            DailyCheckoutAssignment(request_id=901, asset_unit_id=unit_id, assigned_by_admin_id=1),
+            DailyCheckoutDocument(request_id=901, doc_type="acceptance", file_path="test.pdf"),
+            DailyUnitHold(request_id=901, asset_unit_id=unit_id),
+        ])
+        db.session.commit()
         assert service.mark_overdue_and_notify() >= 1
         assert service.mark_overdue_and_notify() == 0
         assert Notification.query.filter_by(entity_id=901, notif_type="daily_checkout").count() == 1
@@ -260,7 +274,11 @@ def test_overdue_job_retry_and_return_resolve_the_original_reminders(app, monkey
     path = "/api/it/daily-checkout/requests/901"
     response = client.post(path + "/return", headers={"Authorization": f"Bearer {employee_token}"}, json={})
     assert response.status_code == 200, response.get_json()
-    response = client.post(path + "/complete-return", headers=staff, json={})
+    pending = client.get("/api/notifications/?type=daily_checkout", headers=staff).get_json()["notifications"]
+    outstanding = [row for row in pending if row["entity_id"] == 901]
+    assert len(outstanding) == 2 and all(not row["resolved_at"] for row in outstanding)
+    response = client.post(path + "/complete-return", headers=staff,
+                           json={"inspections": {str(unit_id): "ok"}, "remarks": "Checked"})
     assert response.status_code == 200, response.get_json()
     read_model = client.get("/api/notifications/?type=daily_checkout", headers=staff).get_json()["notifications"]
     loan_reminders = [row for row in read_model if row["entity_id"] == 901]

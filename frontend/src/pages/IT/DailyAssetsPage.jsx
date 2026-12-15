@@ -1,3 +1,4 @@
+import "./LoanControls.css";
 import React, { useCallback, useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { toast } from "react-toastify";
@@ -94,24 +95,23 @@ function fromDatetimeLocalValue(local) {
 
 function OpenRequestCard({ open, saving, onCancel, onReturn, onAcknowledge, onDownload }) {
   const status = String(open.status || "").toLowerCase();
-  const canAck =
-    ["assigned", "overdue", "return_requested"].includes(status) ||
-    (status === "returned" && !open.documents?.acceptance);
+  const inspections = open.assignment?.fulfillment?.inspections || {};
+  const canAck = ["assigned", "overdue"].includes(status) && !Object.keys(inspections).length;
   const needsAck = canAck && !open.documents?.acceptance;
   const hasAcceptance = Boolean(open.documents?.acceptance);
   const hasReturnAck = Boolean(open.documents?.return_ack);
 
   let hint = "";
   if (status === "approved") {
-    hint = "IT approved this request. A device has not been handed over yet — you can still cancel.";
+    hint = "Your request was approved. A device has not been handed over yet — you can still cancel.";
   } else if (status === "requested") {
-    hint = "Waiting for IT approval. You can cancel until a device is assigned.";
+    hint = "Waiting for IT or Inventory approval. You can cancel until a device is assigned.";
   } else if (status === "assigned" || status === "overdue") {
     hint = needsAck
       ? "Acknowledge receipt to generate your Acceptance PDF, then request return when ready."
       : "Devices are checked out. Use Request return when you are ready to give them back.";
   } else if (status === "return_requested") {
-    hint = "Return requested — IT will confirm receipt.";
+    hint = "Return requested. IT or Inventory will confirm receipt.";
   }
 
   return (
@@ -137,12 +137,19 @@ function OpenRequestCard({ open, saving, onCancel, onReturn, onAcknowledge, onDo
         </div>
 
         <div className="da-open-actions">
+          {open.assignment?.devices?.map(device => <span className="loan-detail" key={device.asset_unit_id}>
+            {device.asset_name} · {device.unit_code} · {device.serial} · {inspections[device.asset_unit_id]?.condition || "On loan"}
+          </span>)}
+          {open.overdue_notified_at && status === "return_requested" && <strong>Overdue until physically received</strong>}
+          {open.assignment?.accessory_comments?.map((a, idx) => <span key={idx} className="loan-detail">
+            {a.description} × {a.quantity} · {a.comment}
+          </span>)}
           {needsAck && (
             <button
               type="button"
               className="da-btn da-btn--primary"
               disabled={saving}
-              onClick={() => onAcknowledge(open.id)}
+              onClick={() => { if (window.confirm("Confirm you received the listed devices and accessories in good condition and agree to return them by the due time? Your saved signature will be used.")) onAcknowledge(open.id); }}
             >
               Acknowledge
             </button>
@@ -172,7 +179,7 @@ function OpenRequestCard({ open, saving, onCancel, onReturn, onAcknowledge, onDo
               Cancel
             </button>
           )}
-          {canEmployeeRequestReturn(open.status) && (
+          {hasAcceptance && canEmployeeRequestReturn(open.status) && (
             <button
               type="button"
               className={needsAck ? "da-btn da-btn--ghost" : "da-btn da-btn--primary"}

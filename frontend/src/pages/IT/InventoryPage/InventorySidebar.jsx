@@ -79,6 +79,7 @@ export default function InventorySidebar({ onNavigate }) {
         { id: 'parcels', to: `${BASE}/parcels`, label: 'Import/Export', icon: Package },
         { id: 'repair-bills', to: `${BASE}/repair-bills`, label: 'Repair Bill', icon: Wrench },
         { id: 'log', to: `${BASE}/activity-log`, label: 'Activity log', icon: ScrollText },
+        { id: 'daily-checkout', to: `${BASE}/daily-checkout`, label: 'Loan assets', icon: Ticket },
         { id: 'noc', to: `${BASE}/noc-requests`, label: 'NOC requests', icon: Ticket, badge: nocCount },
       ],
     },

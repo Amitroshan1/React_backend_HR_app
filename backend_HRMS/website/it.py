@@ -1406,9 +1406,12 @@ def it_summary():
     total_assets = it_query(ITAssetUnit).count()
     open_tickets = it_query(ITSupportTicket).filter(ITSupportTicket.status == "pending").count()
     assigned_assets = it_query(ITAssetUnit).filter(ITAssetUnit.status == "assigned").count()
-    day_use_assets = it_query(ITAssetUnit).filter(
-        db.func.lower(ITAssetUnit.status) == "daily_out"
-    ).count()
+    day_use_assets = it_query(ITAssetUnit).filter(db.func.lower(ITAssetUnit.status) == "daily_out").count()
+    loan_counts = {}
+    if request.args.get("loan_counts") == "1":
+        loan_counts["all_loan_units"] = ITAssetUnit.query.filter(
+            it_tenant_clause(ITAssetUnit), db.func.lower(ITAssetUnit.status) == "daily_out"
+        ).count()
     available_assets = it_query(ITAssetUnit).filter(ITAssetUnit.status == "available").count()
     available_software = it_query(ITSoftwareLicense).filter(ITSoftwareLicense.status == "available").count()
     pending_returns = it_query(ITAssetReturnRequest).filter(
@@ -1489,6 +1492,7 @@ def it_summary():
                 "open_tickets": open_tickets,
                 "assigned_assets": assigned_assets,
                 "day_use_assets": day_use_assets,
+                **loan_counts,
                 "available_assets": available_assets,
                 "available_software": available_software,
                 "pending_returns": pending_returns,
@@ -2413,6 +2417,12 @@ def create_units_bulk():
     )
 
 
+def _loan_in_progress(unit):
+    from .models.daily_checkout import DailyUnitHold
+
+    return (unit.status or "").lower() == "daily_out" or db.session.get(DailyUnitHold, unit.id) is not None
+
+
 def _lock_inventory_unit(unit_id):
     unit = it_get(ITAssetUnit, unit_id)
     if not unit or not it_get(ITInventoryItem, unit.inventory_item_id, for_update=True):
@@ -2428,6 +2438,8 @@ def update_unit_status(unit_id):
     unit = _lock_inventory_unit(unit_id)
     if not unit:
         return _err("Unit not found", 404)
+    if _loan_in_progress(unit):
+        return _err("Receive the device through Loan assets first.", 409)
     data = request.get_json(silent=True) or {}
     raw_status = data.get("status")
     status = raw_status.strip().lower().replace("_", "-") if isinstance(raw_status, str) else ""
@@ -2490,9 +2502,11 @@ def update_unit_status(unit_id):
 @jwt_required()
 def update_unit(unit_id):
     """Update identity fields on a unit. Status / assignment stay on their own endpoints."""
-    unit = it_get(ITAssetUnit, unit_id)
+    unit = _lock_inventory_unit(unit_id)
     if not unit:
         return _err("Unit not found", 404)
+    if _loan_in_progress(unit):
+        return _err("Receive the device through Loan assets first.", 409)
     data = request.get_json(silent=True) or {}
     for key, attr in (
         ("asset_name", "asset_name"),
@@ -2533,9 +2547,11 @@ def update_unit(unit_id):
 def delete_unit(unit_id):
     from .itam.transition_service import extract_remark_fields
 
-    unit = it_get(ITAssetUnit, unit_id)
+    unit = _lock_inventory_unit(unit_id)
     if not unit:
         return _err("Unit not found", 404)
+    if _loan_in_progress(unit):
+        return _err("Receive the device through Loan assets first.", 409)
     if unit.status == "assigned":
         return _err("Unassign this unit before permanent removal", 400)
 
@@ -2748,10 +2764,12 @@ def return_unit(unit_id):
     )
 
     data = request.get_json(silent=True) or {}
-    unit = it_get(ITAssetUnit, unit_id)
+    unit = _lock_inventory_unit(unit_id)
     actor = _current_admin()
     if not unit:
         return _err("Unit not found", 404)
+    if _loan_in_progress(unit):
+        return _err("Receive the device through Loan assets first.", 409)
 
     previous_assigned_to = unit.assigned_to_admin_id
     if not previous_assigned_to:
