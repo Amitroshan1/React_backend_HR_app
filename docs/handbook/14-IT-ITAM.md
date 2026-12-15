@@ -130,10 +130,13 @@ Custody: `EMPLOYEE` · `LOCATION` · `VENDOR` · `NONE`.
 
 Flags (default **OFF**): `ITAM_TRANSITIONS_V1`, `ITAM_TIMELINE_V1`, `ITAM_LIFECYCLE_V1`, plus planned P4–P6 keys in `itam/flags.py`. Dedicated ITAM APIs return **409** when their flag is OFF.
 
-### 4.5 Return requests (long-term)
+### 4.5 Long-term returns and replacements
 
-`pending` → `approved` | `rejected` → `completed` (complete only from `approved`).  
-`return_destination` default `"available"`.
+Employees open My Assets and select a return or a replacement for assigned hardware. Software licences and quantities support returns only. Approval leaves the assignment unchanged. IT can reject an open request with a reason. Approved replacements can wait for stock and proceed directly from `awaiting_stock` to completion.
+
+At receipt, IT selects the grade and destination. Hardware can go to available stock, repair, not working or Removed From IT. The latter records an IT removal and quarantines the unit for inventory review. Completing an exchange requires both confirmations and a different available device of the same type. The request, custody changes, counts, history and email queue commit together. Requests created before the upgrade have a null request type and retain their stored return destination for older clients.
+
+Deploy the backend with `ensure_return_workflow` in the tenant startup migration before enabling the new frontend. Setting `IT_REPLACEMENTS_ENABLED=false` stops new exchanges while keeping existing ones actionable. Check the company's HR and IT mailboxes, employee and manager contacts, `BASE_URL`, ZeptoMail sender and scheduler. The `it_return_mail` job checks every 20 seconds for committed messages and retries failures up to five total attempts. IT sees missing contacts and exhausted delivery warnings on the request. The original reason goes to IT for review. No attachments or internal handover notes go in email.
 
 ### 4.6 Day-use state machine (`daily_checkout/state.py`)
 
@@ -188,7 +191,7 @@ Prefix **`/api/it`** unless noted. JWT + plan guard (self exceptions).
 
 ### Return requests
 
-`POST|GET /return-requests` · `PATCH .../approve|reject|complete`
+`POST|GET /return-requests` · `GET .../candidates?q=...` · `PATCH .../approve|reject|awaiting-stock|complete`
 
 ### Parcels
 
@@ -239,7 +242,9 @@ POST inventory/items → POST units/bulk → POST assignments/units
 
 ```text
 POST /return-requests (pending)
-  → IT approve|reject → complete → asset to return_destination
+  → IT rejects with reason, or approves and coordinates handover
+  → optional awaiting_stock for a replacement
+  → IT confirms receipt, chooses destination and confirms any new device assignment
 ```
 
 ### 6.3 Day-use
@@ -279,7 +284,7 @@ POST /parcels/exports → units exported + qty adjusted
 | `/it/employee/:empId` | Asset detail (IT or self) |
 | `/daily-assets` | Employee day-use |
 | `/it/daily-checkout` or `/it/inventory/daily-checkout` (+ `/assign/:requestId`) | Shared loan queue and assignment |
-| `/it/return-requests` | Long-term returns |
+| `/it/return-requests` | Long-term returns and replacements |
 | `/it/noc-requests` | IT NOC |
 
 Client: `pages/IT/Data.js` → `/api/it`; day-use pages → `/api/it/daily-checkout`; ITAM UI under `pages/IT/itam/`.

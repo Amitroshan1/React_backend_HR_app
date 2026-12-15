@@ -518,9 +518,30 @@ def ensure_compensation_tenant_ids(engine, logger) -> dict:
     return out
 
 
+def ensure_return_workflow(engine):
+    from .models.it_models import ITReturnMail
+
+    ITReturnMail.__table__.create(engine, checkfirst=True)
+    table = "it_asset_return_requests"
+    inspector = inspect(engine)
+    if not inspector.has_table(table):
+        return
+    existing = {column["name"] for column in inspector.get_columns(table)}
+    with engine.begin() as connection:
+        for name, kind in (
+            ("request_type", "VARCHAR(16)"), ("condition_grade", "VARCHAR(16)"),
+            ("mail_warning", "VARCHAR(200)"),
+            ("original_label", "VARCHAR(600)"), ("replacement_label", "VARCHAR(600)"),
+            ("replacement_unit_id", "INTEGER"),
+        ):
+            if name not in existing:
+                connection.execute(text(f"ALTER TABLE {table} ADD COLUMN {name} {kind} NULL"))
+
+
 def ensure_it_tenant_ids(engine, logger) -> dict:
     """tenant_id on IT stock and logs, then per-company unique codes. Returns {table: summary}."""
     out = {}
+    ensure_return_workflow(engine)
     for table, sources in IT_TENANT_SOURCES:
         try:
             out[table] = ensure_tenant_id_column(engine, logger, table, sources)

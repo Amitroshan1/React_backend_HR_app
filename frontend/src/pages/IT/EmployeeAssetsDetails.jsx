@@ -63,7 +63,7 @@ const enrichHardware = (asset) => {
 
 // ─── Constants ────────────────────────────────────────────────────────────────
 const TABS = ["All", "Hardware", "Accessories", "Consumables"];
-const RETURN_STATUS_TABS = ["All", "Pending", "Approved", "Rejected", "Completed"];
+const RETURN_STATUS_TABS = ["All", "Pending", "Approved", "Awaiting stock", "Rejected", "Completed"];
 
 const STATUS_CLS = {
   Assigned: "assigned", Available: "available",
@@ -79,14 +79,9 @@ const rrStatusCls = (s) => {
   return "rr-pending";
 };
 
-const formatReturnDest = (dest) =>
-  dest === "removed_from_it" ? "Removed From IT" : "Available";
-
-const destBadgeCls = (dest) =>
-  dest === "removed_from_it" ? "rr-dest-removed" : "rr-dest-available";
-
 const formatReturnUpdate = (r) => {
   const status = String(r.status || "").toLowerCase();
+  if (status === "awaiting_stock") return "IT will arrange an exchange when stock is available.";
   if (status === "rejected") {
     return r.rejectionReason || "Rejected by IT";
   }
@@ -95,6 +90,7 @@ const formatReturnUpdate = (r) => {
     const when = r.receiptConfirmedAt
       ? ` · ${formatDateTimeDDMMYYYY(r.receiptConfirmedAt)}`
       : "";
+    if (r.replacementLabel) return "Assigned " + r.replacementLabel + who + when;
     return `Received${who}${when}`;
   }
   if (status === "approved") {
@@ -115,7 +111,7 @@ const ReturnHistoryTable = ({ rows, onViewPhotos }) => (
           <th>Request Code</th>
           <th>Asset</th>
           <th>Qty</th>
-          <th>Return To</th>
+          <th>Request</th>
           <th>Reason</th>
           <th>Files</th>
           <th>Status</th>
@@ -138,15 +134,11 @@ const ReturnHistoryTable = ({ rows, onViewPhotos }) => (
               <tr key={r.id}>
                 <td className="rr-code" data-label="Request Code">{r.requestCode || "—"}</td>
                 <td data-label="Asset">
-                  <strong>{r.assetName || "—"}</strong>
+                  <strong>{r.originalLabel || r.assetName || "—"}</strong>
                   <div className="rr-asset-cat">{r.category || "—"}</div>
                 </td>
                 <td data-label="Qty">{qty > 1 || r.inventoryItemId ? qty : "—"}</td>
-                <td data-label="Return To">
-                  <span className={`rr-dest-badge ${destBadgeCls(r.returnDestination)}`}>
-                    {formatReturnDest(r.returnDestination)}
-                  </span>
-                </td>
+                <td data-label="Request">{r.requestType === "replacement" ? "Replacement" : "Return"}</td>
                 <td className="rr-reason-cell" data-label="Reason">{r.reason || "—"}</td>
                 <td data-label="Files">
                   {photos.length > 0 ? (
@@ -163,7 +155,7 @@ const ReturnHistoryTable = ({ rows, onViewPhotos }) => (
                 </td>
                 <td data-label="Status">
                   <span className={`rr-status-badge ${rrStatusCls(r.status)}`}>
-                    {r.status || "pending"}
+                    {(r.status || "pending").replace("_", " ")}
                   </span>
                 </td>
                 <td className="rr-date-cell" data-label="Requested">
@@ -224,8 +216,8 @@ const HardwareTable = ({ assets, onRemove, onViewDetails, canRequestReturn = tru
               <td data-label="Photos"><PhotosCell photos={a.photos} /></td>
               {canRequestReturn ? (
                 <td className="ea-action-cell" data-label="Action">
-                  <button className="ea-btn-remove" onClick={() => onRemove(a.assetId, a.id)}>
-                    Return
+                  <button className="ea-btn-remove" onClick={() => onRemove(a)}>
+                    {a.replacementEnabled === false ? "Return" : "Return or replace"}
                   </button>
                 </td>
               ) : null}
@@ -287,7 +279,7 @@ const SoftwareTable = ({ assets, onRemove, canRequestReturn = true }) => (
                 </td>
                 {canRequestReturn ? (
                   <td className="ea-action-cell" data-label="Action">
-                    <button className="ea-btn-remove" onClick={() => onRemove(null, a.id)}>
+                    <button className="ea-btn-remove" onClick={() => onRemove(a)}>
                       Return
                     </button>
                   </td>
@@ -311,7 +303,8 @@ const readFileAsDataURL = (file) =>
 
 const ReturnRequestModal = ({ entry, onClose, onSubmit, submitting }) => {
   const [reason, setReason] = useState("");
-  const [destination, setDestination] = useState("available");
+  const [requestType, setRequestType] = useState("return");
+  const replaceable = entry?.category === "Hardware" && entry?.replacementEnabled !== false;
   const [photos, setPhotos] = useState([]);
   const fileRef = useRef(null);
 
@@ -346,7 +339,7 @@ const ReturnRequestModal = ({ entry, onClose, onSubmit, submitting }) => {
     }
     onSubmit({
       reason: cleanReason,
-      returnDestination: destination,
+      requestType,
       quantity: isBulk ? Math.max(1, Math.min(maxQty, Number(qty) || 1)) : 1,
       photos,
     });
@@ -358,16 +351,31 @@ const ReturnRequestModal = ({ entry, onClose, onSubmit, submitting }) => {
     <div className="ea-rr-overlay" onClick={onClose}>
       <div className="ea-rr-modal" onClick={(e) => e.stopPropagation()}>
         <div className="ea-rr-hdr">
-          <h3>Return Asset</h3>
+          <h3>{replaceable ? "Return or Replace Asset" : "Return Asset"}</h3>
           <button type="button" className="ea-rr-close" onClick={onClose} aria-label="Close">
             ✕
           </button>
         </div>
         <p className="ea-rr-asset">
-          <strong>{entry.name}</strong>
+          <strong>{entry.name} {entry.assetId && (" - " + entry.assetId)}</strong>
           <span className="ea-rr-cat">{entry.category}</span>
         </p>
 
+        {replaceable && (
+          <fieldset className="ea-rr-dest">
+            <legend>Request type</legend>
+            {["return", "replacement"].map((type) => (
+              <label className="ea-rr-radio" key={type}>
+                <input type="radio" name="requestType" value={type} checked={requestType === type}
+                  onChange={() => setRequestType(type)} />
+                <span>
+                  <strong>{type === "return" ? "Return asset" : "Request replacement"}</strong>
+                  <small>{type === "return" ? "Hand the device back to IT." : "Keep your device until IT arranges an exchange."}</small>
+                </span>
+              </label>
+            ))}
+          </fieldset>
+        )}
         {isBulk && (
           <label className="ea-rr-field">
             <span>Quantity to return</span>
@@ -390,39 +398,9 @@ const ReturnRequestModal = ({ entry, onClose, onSubmit, submitting }) => {
             rows={3}
             value={reason}
             onChange={(e) => setReason(e.target.value)}
-            placeholder="Why are you returning this asset?"
+            placeholder={requestType === "replacement" ? "What issue are you experiencing?" : "Why are you returning this asset?"}
           />
         </label>
-
-        <fieldset className="ea-rr-dest">
-          <legend>Return to</legend>
-          <label className="ea-rr-radio">
-            <input
-              type="radio"
-              name="returnDestination"
-              value="removed_from_it"
-              checked={destination === "removed_from_it"}
-              onChange={() => setDestination("removed_from_it")}
-            />
-            <span>
-              <strong>Removed From IT</strong>
-              <small>Logged under Inventory → Dead Assets / Removed From IT</small>
-            </span>
-          </label>
-          <label className="ea-rr-radio">
-            <input
-              type="radio"
-              name="returnDestination"
-              value="available"
-              checked={destination === "available"}
-              onChange={() => setDestination("available")}
-            />
-            <span>
-              <strong>Available</strong>
-              <small>Returned to available stock for reassignment</small>
-            </span>
-          </label>
-        </fieldset>
 
         <div className="ea-rr-upload">
           <span>Photos / files <small>(optional)</small></span>
@@ -473,7 +451,7 @@ const ReturnRequestModal = ({ entry, onClose, onSubmit, submitting }) => {
             onClick={handleSubmit}
             disabled={submitting}
           >
-            {submitting ? "Submitting…" : "Submit Return Request"}
+            {submitting ? "Submitting…" : "Submit Request"}
           </button>
         </div>
       </div>
@@ -504,7 +482,7 @@ const NonHardwareTable = ({ assets, onRemove, canRequestReturn = true }) => (
               <td data-label="Photos"><PhotosCell photos={a.photos} /></td>
               {canRequestReturn ? (
                 <td className="ea-action-cell" data-label="Action">
-                  <button className="ea-btn-remove" onClick={() => onRemove(null, a.id)}>
+                  <button className="ea-btn-remove" onClick={() => onRemove(a)}>
                     Return
                   </button>
                 </td>
@@ -536,7 +514,7 @@ const EmployeeDetails = () => {
   const [returnSubmitting, setReturnSubmitting] = useState(false);
   const returnHistoryRef = useRef(null);
 
-  const laptopView = canAccessItPanel(user) && !location.state?.selfAssets;
+  const laptopView = canAccessItPanel(user) && !canViewOwnAssignedAssets(user, empId);
   const loadReturnHistory = useCallback(async (employeeRecord) => {
     const id = String(
       employeeRecord?.empId || employeeRecord?.id || empId || "",
@@ -560,8 +538,8 @@ const EmployeeDetails = () => {
     Boolean(location.state?.selfAssets)
     || canViewOwnAssignedAssets(user, empId);
   const isOwnAssetsPage = canViewOwnAssignedAssets(user, empId);
-  const canRequestReturn = canAccessItPanel(user) || isOwnAssetsPage;
-  const showReturnHistory = canRequestReturn || isSelfAssetsView;
+  const canRequestReturn = isOwnAssetsPage;
+  const showReturnHistory = canAccessItPanel(user) || isSelfAssetsView;
 
   const loadEmployee = useCallback(async () => {
     const id = empId || "";
@@ -603,9 +581,7 @@ const EmployeeDetails = () => {
 
   const allAssets = (employee?.assignedAssets || []).filter(asset =>
     !laptopView || ["laptop", "laptops"].includes(String(asset.hwType || "").trim().toLowerCase()),
-  ).filter(
-    (a) => String(a.category || "").toLowerCase() !== "software",
-  );
+  ).map((asset) => ({ ...asset, replacementEnabled: employee?.replacementEnabled }));
 
   const tabCount = useCallback(
     (tab) =>
@@ -630,29 +606,16 @@ const EmployeeDetails = () => {
   );
   const filteredReturnHistory = useMemo(() => {
     if (returnHistoryFilter === "All") return returnHistory;
-    const wanted = returnHistoryFilter.toLowerCase();
+    const wanted = returnHistoryFilter.toLowerCase().replace(" ", "_");
     return returnHistory.filter((r) => String(r.status || "").toLowerCase() === wanted);
   }, [returnHistory, returnHistoryFilter]);
 
-  const openReturnModal = useCallback(
-    (assetId, entryId) => {
-      if (!canRequestReturn) return;
-      const list = employee?.assignedAssets || [];
-      let entry = null;
-      if (entryId != null && entryId !== "") {
-        entry = list.find((a) => String(a.id) === String(entryId));
-      }
-      if (!entry && assetId != null && assetId !== "") {
-        entry = list.find((a) => String(a.assetId) === String(assetId));
-      }
-      if (!entry) return;
-      setReturnTarget(entry);
-    },
-    [employee, canRequestReturn],
-  );
+  const openReturnModal = (asset) => {
+    if (canRequestReturn) setReturnTarget(asset);
+  };
 
   const handleReturnSubmit = useCallback(
-    async ({ reason, returnDestination, quantity, photos }) => {
+    async ({ reason, requestType, quantity, photos }) => {
       if (!canRequestReturn) return;
       const entry = returnTarget;
       if (!entry) return;
@@ -660,7 +623,7 @@ const EmployeeDetails = () => {
       try {
         const payload = {
           reason,
-          returnDestination,
+          requestType,
           photos: photos || [],
           quantity: Math.max(1, Number(quantity) || 1),
         };
@@ -706,7 +669,7 @@ const EmployeeDetails = () => {
         setReturnHistoryFilter("Pending");
         await loadReturnHistory(employee);
         setReturnTarget(null);
-        toast.success("Return request submitted. IT approval is pending.");
+        toast.success("Request submitted for IT review.");
         requestAnimationFrame(() => {
           returnHistoryRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
         });
@@ -825,6 +788,9 @@ const EmployeeDetails = () => {
                 />
               </>
             )}
+            {allAssets.some((asset) => asset.category === "Software") && (
+              <SoftwareTable assets={allAssets.filter((asset) => asset.category === "Software")} onRemove={openReturnModal} canRequestReturn={canRequestReturn} />
+            )}
             {accConAssets.length > 0 && (
               <>
                 <div className="ea-section-label">
@@ -861,12 +827,8 @@ const EmployeeDetails = () => {
 
       {showReturnHistory ? (
         <div className="assets-section" ref={returnHistoryRef}>
-          <h2>Return Request History ({returnHistory.length})</h2>
-          <p className="rr-history-hint">
-            {isSelfAssetsView && !canAccessItPanel(user)
-              ? "Your return requests appear here after you submit them from the tables above."
-              : "Requests appear here as soon as you submit a return. Use filters to see pending, approved, or completed items."}
-          </p>
+          <h2>Return and Replacement History ({returnHistory.length})</h2>
+          <p className="rr-history-hint">Track IT decisions, handovers and replacements here.</p>
           <div className="rr-filter-tabs">
             {RETURN_STATUS_TABS.map((tab) => (
               <button
@@ -878,7 +840,7 @@ const EmployeeDetails = () => {
                 <span className="count-badge">
                   {tab === "All"
                     ? returnHistory.length
-                    : returnHistory.filter((r) => String(r.status || "").toLowerCase() === tab.toLowerCase()).length}
+                    : returnHistory.filter((r) => String(r.status || "").toLowerCase() === tab.toLowerCase().replace(" ", "_")).length}
                 </span>
               </button>
             ))}

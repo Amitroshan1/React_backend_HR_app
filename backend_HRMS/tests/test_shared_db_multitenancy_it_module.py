@@ -151,7 +151,7 @@ def test_stock_edit_and_invalid_quantities_leave_counts_intact(app):
 def test_returns_cannot_exceed_the_employee_allocation(app, monkeypatch):
     from website import it
 
-    monkeypatch.setattr(it, "send_it_return_request_status_email", lambda **kwargs: None)
+    monkeypatch.setattr(it, "queue_return_mail", lambda *args: None)
     _seed_stock(app, available=0, assigned=3, employee_quantity=1)
     with app.app_context():
         db.session.add(ITAssetReturnRequest(

@@ -419,6 +419,14 @@ class ITAssetReturnRequest(db.Model):
     id = db.Column(db.Integer, primary_key=True)
     tenant_id = _tenant_column()
     request_code = db.Column(db.String(60), nullable=False, index=True)
+    # NULL identifies pre-upgrade returns whose destination was chosen by the employee.
+    request_type = db.Column(db.String(16))
+    mail_warning = db.Column(db.String(200))
+    original_label = db.Column(db.String(600))
+    replacement_label = db.Column(db.String(600))
+    # Historical identity, retained even when the replacement is later retired.
+    replacement_unit_id = db.Column(db.Integer)
+    condition_grade = db.Column(db.String(16))
 
     requester_admin_id = db.Column(db.Integer, db.ForeignKey("admins.id"), nullable=False, index=True)
     requester_emp_id = db.Column(db.String(30), nullable=True, index=True)
@@ -453,6 +461,23 @@ class ITAssetReturnRequest(db.Model):
     asset_unit = db.relationship("ITAssetUnit", backref=db.backref("return_requests", lazy="dynamic"))
     software_license = db.relationship("ITSoftwareLicense", backref=db.backref("return_requests", lazy="dynamic"))
     inventory_item = db.relationship("ITInventoryItem", backref=db.backref("return_requests", lazy="dynamic"))
+
+
+class ITReturnMail(db.Model):
+    __tablename__ = "it_return_mail"
+    __table_args__ = (
+        db.UniqueConstraint("tenant_id", "request_id", "event", "recipient", name="uq_it_return_delivery"),
+    )
+    id = db.Column(db.Integer, primary_key=True)
+    tenant_id = _tenant_column()
+    request_id = db.Column(db.Integer, nullable=False, index=True)
+    event = db.Column(db.String(24), nullable=False)
+    recipient = db.Column(db.String(254), nullable=False)
+    subject = db.Column(db.String(500), nullable=False)
+    body = db.Column(db.Text, nullable=False)
+    attempts = db.Column(db.Integer, nullable=False, default=0)
+    next_attempt = db.Column(db.DateTime, index=True, default=utc_now)
+    sent_at = db.Column(db.DateTime)
 
 
 class ITAssetCustody(db.Model):

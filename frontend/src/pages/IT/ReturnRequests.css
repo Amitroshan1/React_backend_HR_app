@@ -1,5 +1,58 @@
 @import "./ITMobileShared.css";
 
+.rr-handover {
+  width: min(560px, 94vw);
+  max-height: 90dvh;
+  box-sizing: border-box;
+  padding: clamp(16px, 4vw, 26px);
+  color: #18283d;
+  border: 0;
+  border-radius: 16px;
+  box-shadow: 0 20px 70px #0f172a30;
+  overflow-wrap: anywhere;
+  font-size: 14px;
+}
+.rr-handover::backdrop { background: #0f172a80; }
+.rr-handover h2, .rr-handover p { margin: 6px 0 12px; }
+.rr-handover small { display: block; color: #586980; margin-bottom: 4px; }
+.rr-handover fieldset, .rr-handover label {
+  display: grid;
+  gap: 7px;
+  min-width: 0;
+  font-weight: 600;
+  padding: 0;
+  border: 0;
+  margin: 0;
+}
+.rr-handover fieldset { gap: 14px; }
+.rr-handover input[type=search], .rr-handover textarea, .rr-handover select, .rr-handover button {
+  background: white;
+  padding: 10px 12px;
+  border: 1px solid #cbd5e1;
+  border-radius: 8px;
+  font: inherit;
+  color: inherit;
+  min-width: 0;
+  max-width: 100%;
+}
+.rr-handover .rr-review {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(180px, 100%), 1fr));
+  gap: 12px;
+  padding: 14px;
+  background: #eff6ff;
+  border-radius: 10px;
+}
+.rr-handover .rr-confirm { display: flex; align-items: start; font-weight: 400; }
+.rr-handover footer { margin-top: 20px; display: flex; gap: 8px; flex-wrap: wrap; justify-content: end; }
+.rr-handover button { cursor: pointer; }
+.rr-handover button.rr-save { color: white; background: #1d4ed8; border-color: #1d4ed8; }
+.rr-handover button:disabled { opacity: .55; cursor: default; }
+.rr-handover [role=alert] { color: #b91c1c; }
+.rr-status.awaiting_stock { color: #92400e; background: #fef3c7; }
+.rr-mail-warning { color: #92400e; font-size: 12px; margin-top: 6px; }
+.rr-table td { overflow-wrap: anywhere; }
+
 .rr-page {
   padding: 20px;
   background: #f8fafc;

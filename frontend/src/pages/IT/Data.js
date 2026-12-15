@@ -1049,7 +1049,7 @@ const IT_API_BASE = "/api/it";
 export const itWorkspaceHeaders = () =>
   typeof window !== "undefined"
   && /^\/it(?:\/|$)/i.test(window.location.pathname)
-  && !/^\/it\/(?:inventory|employee|daily-checkout)(?:\/|$)/i.test(window.location.pathname)
+  && !/^\/it\/(?:inventory|employee|daily-checkout|return-requests)(?:\/|$)/i.test(window.location.pathname)
     ? { "X-IT-Laptops": "1" }
     : {};
 
@@ -2114,7 +2114,7 @@ export const createReturnRequestAPI = async ({
   softwareLicenseId = null,
   inventoryItemId = null,
   quantity = 1,
-  returnDestination = "available",
+  requestType = "return",
   photos = [],
 }) =>
   _itFetch("/return-requests", {
@@ -2125,7 +2125,7 @@ export const createReturnRequestAPI = async ({
       software_license_id: softwareLicenseId,
       inventory_item_id: inventoryItemId,
       quantity,
-      return_destination: returnDestination,
+      request_type: requestType,
       photos,
     },
   });
@@ -2217,18 +2217,14 @@ export const rejectReturnRequestAPI = async (requestId, rejectionReason) =>
     body: { rejection_reason: rejectionReason, remark: rejectionReason, notes: rejectionReason },
   });
 
-export const completeReturnRequestAPI = async (
-  requestId,
-  { notes = null, remark = null, conditionGrade = null } = {},
-) =>
-  _itFetch(`/return-requests/${requestId}/complete`, {
-    method: "PATCH",
-    body: {
-      notes: notes || remark || null,
-      remark: remark || notes || null,
-      condition_grade: conditionGrade || null,
-    },
-  });
+export const replacementCandidatesAPI = (id, q, signal) =>
+  _itFetch("/return-requests/" + id + "/candidates?" + new URLSearchParams({ q }), { signal });
+
+export const awaitReplacementStockAPI = (id) =>
+  _itFetch("/return-requests/" + id + "/awaiting-stock", { method: "PATCH" });
+
+export const completeReturnRequestAPI = (id, details) =>
+  _itFetch("/return-requests/" + id + "/complete", { method: "PATCH", body: details });
 
 const DC_BASE = "/daily-checkout";
 

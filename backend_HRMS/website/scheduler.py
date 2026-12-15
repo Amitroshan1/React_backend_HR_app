@@ -248,6 +248,14 @@ def run_daily_checkout_job():
             db.session.rollback()
 
 
+def run_return_mail():
+    if _app is not None:
+        from .itam.return_mail import deliver_due
+
+        with _app.app_context():
+            deliver_due()
+
+
 def run_background_jobs_flush():
     """Phase 6: process pending background jobs (safety net when no CLI worker)."""
     if _app is None:

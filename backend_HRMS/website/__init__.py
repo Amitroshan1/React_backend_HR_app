@@ -47,6 +47,7 @@ def create_app():
     if _engine_options:
         app.config['SQLALCHEMY_ENGINE_OPTIONS'] = _engine_options
     # Set only after confirming text columns use a case-insensitive (_ci) collation on MySQL.
+    app.config["IT_REPLACEMENTS_ENABLED"] = env_flag("IT_REPLACEMENTS_ENABLED", default=True)
     app.config['DB_CI_COLLATION'] = env_flag("DB_CI_COLLATION")
     # Off: list endpoints ignore page/per_page/q/sort/fields and return full lists as before.
     app.config['API_PAGINATION_V1'] = env_flag("API_PAGINATION_V1")
@@ -3241,6 +3242,12 @@ def create_app():
     app.config["SCHEDULER_API_ENABLED"] = False
     app.config["SCHEDULER_TIMEZONE"] = "Asia/Kolkata"
     app.config["SCHEDULER_JOBS"] = [
+        {
+            "id": "it_return_mail",
+            "func": "website.scheduler:run_return_mail",
+            "trigger": "interval",
+            "seconds": 20,
+        },
         {
             "id": "daily_hr_jobs",
             "func": "website.scheduler:run_daily_hr_jobs",

@@ -6,29 +6,28 @@ import { useNavigate } from "react-router-dom";
 import { toast } from "react-toastify";
 import {
   approveReturnRequestAPI,
-  completeReturnRequestAPI,
   toastITApiFailure,
   fetchReturnRequestsPageAPI,
   rejectReturnRequestAPI
 } from "./Data";
-import { openFirstImageInNewTab, openImageInNewTab } from "../../utils/openImageInNewTab";
-import { isInventoryImage } from "./InventoryPage/inventoryFileUpload";
+import { openImageInNewTab } from "../../utils/openImageInNewTab";
 import "./ReturnRequests.css";
+import ReturnHandover from "./ReturnHandover";
 import { formatDateTimeDDMMYYYY } from "../../utils/dateFormat";
 import { useTransitionRemark } from "./itam/TransitionRemarkModal";
 import { remarkPayload } from "./itam/transitionUi";
 
-const STATUS_OPTIONS = ["all", "pending", "approved", "rejected", "completed"];
+const STATUS_OPTIONS = ["all", "pending", "approved", "awaiting_stock", "rejected", "completed"];
 
 const PER_PAGE = 10;
 
 const formatReturnDest = (dest) =>
-  dest === "removed_from_it" ? "Removed From IT" : "Available";
+  ({ available: "Available", repair: "In repair", "not-working": "Not working", removed_from_it: "Removed from IT" })[dest];
 
 const selectRequests = (body) => (Array.isArray(body?.requests) ? body.requests : []);
 
 const requestMatchesSearch = (r, needle) =>
-  [r.requestCode, r.requesterName, r.requesterEmpId, r.requesterEmail, r.assetName, r.reason]
+  [r.requestCode, r.requesterName, r.requesterEmpId, r.requesterEmail, r.assetName, r.originalLabel, r.replacementLabel, r.requestType, r.reason]
     .some((v) => String(v || "").toLowerCase().includes(needle));
 
 export default function ReturnRequests() {
@@ -60,13 +59,13 @@ export default function ReturnRequests() {
 
   const onApprove = async (id) => {
     const remarkResult = await requestRemark("APPROVE_RETURN", {
-      title: "Approve return",
-      subtitle: "Confirm approval of this return request",
+      title: "Approve request",
+      subtitle: "The current assignment stays active until handover.",
     });
     if (remarkResult === null) return;
     try {
       await approveReturnRequestAPI(id, remarkPayload(remarkResult));
-      toast.success("Return request approved.");
+      toast.success("Request approved.");
       reload();
     } catch (err) {
       toastITApiFailure(err, "Could not approve request.");
@@ -75,7 +74,7 @@ export default function ReturnRequests() {
 
   const onReject = async (id) => {
     const remarkResult = await requestRemark("REJECT_RETURN", {
-      title: "Reject return",
+      title: "Reject request",
       subtitle: "Provide rejection reason",
     });
     if (remarkResult === null) return;
@@ -91,35 +90,22 @@ export default function ReturnRequests() {
     }
     try {
       await rejectReturnRequestAPI(id, String(finalReason).trim());
-      toast.success("Return request rejected.");
+      toast.success("Request rejected.");
       reload();
     } catch (err) {
       toastITApiFailure(err, "Could not reject request.");
     }
   };
 
-  const onComplete = async (id) => {
-    if (!window.confirm("Confirm physical receipt and complete this return?")) return;
-    const remarkResult = await requestRemark("CHECKIN", {
-      title: "Complete return",
-      subtitle: "Confirm physical receipt",
-      defaultConditionGrade: "B",
-    });
-    if (remarkResult === null) return;
-    try {
-      await completeReturnRequestAPI(id, remarkPayload(remarkResult));
-      toast.success("Return completed and asset unassigned.");
-      reload();
-    } catch (err) {
-      toastITApiFailure(err, "Could not complete request.");
-    }
-  };
+  const [handover, setHandover] = useState(null);
 
   return (
     <div className="rr-page">
+      {handover && <ReturnHandover row={handover} onClose={() => setHandover(null)}
+        onSaved={(message) => { setHandover(null); toast.success(message); reload(); }} />}
       <div className="rr-topbar">
         <button className="rr-back-btn" onClick={() => navigate("/it")}>← Back to IT Management</button>
-        <h1>Return Requests</h1>
+        <h1>Returns and replacements</h1>
       </div>
 
       <div className="rr-filters">
@@ -129,7 +115,7 @@ export default function ReturnRequests() {
             className={`rr-chip ${status === s ? "active" : ""}`}
             onClick={() => setStatus(s)}
           >
-            {s === "all" ? "All" : s[0].toUpperCase() + s.slice(1)}
+            {s === "all" ? "All" : s[0].toUpperCase() + s.slice(1).replace("_", " ")}
           </button>
         ))}
         {pagedEnabled && (
@@ -155,7 +141,7 @@ export default function ReturnRequests() {
                 <th>Employee</th>
                 <th>Asset</th>
                 <th>Qty</th>
-                <th>Return To</th>
+                <th>Request</th>
                 <th>Reason</th>
                 <th>Files</th>
                 <th>Status</th>
@@ -178,32 +164,29 @@ export default function ReturnRequests() {
                       <small>{r.requesterEmpId || r.requesterEmail || "—"}</small>
                     </td>
                     <td data-label="Asset">
-                      <div>{r.assetName || "—"}</div>
+                      <div>{r.originalLabel || r.assetName || "—"}</div>
                       <small>{r.category || "—"}</small>
                     </td>
                     <td data-label="Qty">{r.inventoryItemId || qty > 1 ? qty : "—"}</td>
-                    <td data-label="Return To">{formatReturnDest(r.returnDestination)}</td>
-                    <td className="rr-reason" data-label="Reason">{r.reason || "—"}</td>
-                    <td data-label="Files">
-                      {photos.length > 0 ? (
-                        <button
-                          type="button"
-                          className="rr-files-btn"
-                          onClick={() => {
-                            const images = photos.filter((p) => isInventoryImage(p));
-                            if (images.length && openFirstImageInNewTab(images)) return;
-                            const first = photos[0];
-                            if (first) openImageInNewTab(first);
-                          }}
-                          title="Open attachment in new tab"
-                        >
-                          View ({photos.length})
-                        </button>
-                      ) : (
-                        "—"
-                      )}
+                    <td data-label="Request">
+                      <strong>{r.requestType === "replacement" ? "Replacement" : "Return"}</strong>
+                      {r.status === "completed" && <div>{formatReturnDest(r.returnDestination)}</div>}
+                      {r.replacementLabel && <div>Issued {r.replacementLabel}</div>}
+                      {r.mailWarning && <div className="rr-mail-warning">{r.mailWarning}</div>}
                     </td>
-                    <td data-label="Status"><span className={`rr-status ${r.status}`}>{r.status}</span></td>
+                    <td className="rr-reason" data-label="Reason">
+                      {r.reason || "—"}
+                      {r.rejectionReason && <div>Decision: {r.rejectionReason}</div>}
+                    </td>
+                    <td data-label="Files">
+                      {photos.length > 0 ? photos.map((photo, index) => (
+                        <button key={index} type="button" className="rr-files-btn"
+                          onClick={() => openImageInNewTab(photo)} title="Open attachment in new tab">
+                          File {index + 1}
+                        </button>
+                      )) : "—"}
+                    </td>
+                    <td data-label="Status"><span className={`rr-status ${r.status}`}>{r.status.replace("_", " ")}</span></td>
                     <td data-label="Requested">{formatDateTimeDDMMYYYY(r.createdAt)}</td>
                     <td data-label="Action">
                       {r.status === "pending" && (
@@ -212,10 +195,13 @@ export default function ReturnRequests() {
                           <button onClick={() => onReject(r.id)} className="reject">Reject</button>
                         </div>
                       )}
-                      {r.status === "approved" && (
-                        <button onClick={() => onComplete(r.id)} className="complete">
-                          Mark Received
-                        </button>
+                      {["approved", "awaiting_stock"].includes(r.status) && (
+                        <div className="rr-actions">
+                          <button onClick={() => setHandover(r)} className="complete">
+                            {r.requestType === "replacement" ? "Assign replacement" : "Receive asset"}
+                          </button>
+                          <button onClick={() => onReject(r.id)} className="reject">Reject</button>
+                        </div>
                       )}
                       {(r.status === "rejected" || r.status === "completed") && <span>—</span>}
                     </td>
