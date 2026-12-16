@@ -81,7 +81,10 @@ def create_service(env=os.environ, clock=time.time, folder=None):
         grant = request.headers.get("X-Sensitive-Token", "")
         if any(value and not value.startswith(PREFIX) for value in (token, grant)):
             return failure("Invalid credentials", 401)
-        data = request.get_json(silent=True) if request.is_json else {}
+        # Mobile clients can set JSON headers on every request, even without a body.
+        data = {}
+        if request.method == "POST" and request.is_json and request.get_data():
+            data = request.get_json(silent=True)
         if not isinstance(data, dict):
             return failure("Invalid JSON", 400)
         session_id = digest(token)

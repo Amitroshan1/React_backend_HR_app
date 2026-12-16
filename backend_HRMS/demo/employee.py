@@ -19,6 +19,7 @@ def ok(**fields):
 
 
 class Employee:
+    probation = {"applicable": False, "show_on_dashboard": False}
     plan = dict(plan="basic", plan_label="Demo", features=["dashboard_payslip"],
                 is_platform_super_admin=False)
     grant = None
@@ -35,10 +36,12 @@ class Employee:
         self.today = date.fromisoformat(snapshot["today"]) if snapshot else datetime.now(self.zone).date()
         self.schedule = seed["schedule"]
         emp = seed["employee"]
+        self.employee_seed = emp
         self.user = dict(id=emp["id"], tenant_id=self.company["id"], emp_id=emp["employee_id"],
                          name=emp["name"], first_name=emp["name"].split()[0], user_name=emp["name"],
                          email=email, emp_type="Employee", designation=emp["designation"],
-                         department=emp["department"], circle=emp["location"], mobile=None,
+                         department=emp["department"], circle=emp["location"],
+                         mobile=emp.get("mobile", "0000000000"),
                          reporting_manager=emp["manager"], has_manager_access=False, photo_url=None,
                          doj=self.day(-emp["joined_days_ago"]), **ACCESS)
         self.opening = dict(PL=seed["leave_balances"]["annual"], CL=seed["leave_balances"]["sick"],
@@ -79,6 +82,40 @@ class Employee:
     def day(self, offset):
         return (self.today + timedelta(days=offset)).isoformat()
 
+    def profile(self):
+        """Mirror auth.employee_profile without loading any live employee records."""
+        seed = self.employee_seed
+        admin = {key: self.user[key] for key in (
+            "id", "first_name", "user_name", "email", "mobile", "emp_id", "doj",
+            "emp_type", "circle", "reporting_manager",
+        )}
+        employee = {key: self.user[key] for key in (
+            "name", "email", "emp_id", "mobile", "designation", "photo_url",
+        )}
+        # Existing installations only have the original short DEMO_EMPLOYEE record.
+        defaults = dict(father_name="Kiran Patel", mother_name="Mira Patel", dob="1995-04-16",
+                        marital_status="Single", gender="Prefer Not To Say",
+                        emergency_mobile="0000000001", nationality="Indian", blood_group="O+")
+        employee.update({key: seed.get(key, value) for key, value in defaults.items()})
+        address = dict(address_line1="12 Sample Orchard Lane", city=seed["location"],
+                       district=seed["location"], state="Maharashtra", pincode="411001")
+        for prefix in ("present", "permanent"):
+            for field, default in address.items():
+                key = f"{prefix}_{field}"
+                employee[key] = seed.get(key, default)
+        board = seed.get("university", "Sample University")
+        education = dict(id=1, qualification=seed.get("qualification", "Bachelor of Design"),
+                         institution=seed.get("institution", "Sample Design College"),
+                         board=board, university=board, start=seed.get("study_start", "2013-07-01"),
+                         end=seed.get("study_end", "2017-05-31"), marks=seed.get("marks", "82"), doc_file=None)
+        previous = dict(id=1, companyName=seed.get("previous_company", "Sample Design Studio"),
+                        designation=seed.get("previous_designation", "Junior Designer"),
+                        doj=self.day(-seed["joined_days_ago"]-760),
+                        dateOfLeaving=self.day(-seed["joined_days_ago"]-30),
+                        experienceYears="2.0", reason="Career development")
+        return ok(profile=dict(admin=admin, employee=employee, education=[education],
+                               previous_employment=[previous], documents=None, probation=self.probation))
+
     def homepage(self):
         balances = {}
         for key, name in (("PL", "pl"), ("CL", "cl"), ("COMPOFF", "comp")):
@@ -91,7 +128,7 @@ class Employee:
                   leave_balance=balances, managers=dict(l1=dict(name=self.user["reporting_manager"]),
                   l2=None, l3=None), last_leave=next(iter(self.rows["leave"]), None),
                   last_payslip=next(iter(self.slips), None), my_payroll_history=[],
-                  profile_gaps=[], probation=None, **self.plan)
+                  profile_gaps=[], probation=self.probation, **self.plan)
 
     def handle(self, method, path, data, unlocked):
         if method == "POST":
@@ -105,8 +142,7 @@ class Employee:
         if path == "api/auth/workspace-subscription":
             return ok(read_only=False, **self.plan)
         if path == "api/auth/employee/profile":
-            return ok(profile=dict(admin=self.user, employee=self.user, education=[],
-                                   previous_employment=[], documents=None, probation=None))
+            return self.profile()
         if path == "api/auth/news-feed":
             return ok(news_feed=self.news)
         if path == "api/auth/employee/geo/client-config":

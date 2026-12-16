@@ -1,4 +1,5 @@
 """Exercise the WSGI boundary across backend workers without starting HRMS."""
+import json
 import multiprocessing
 from datetime import date, timedelta
 from pathlib import Path
@@ -50,6 +51,110 @@ def login(client):
     assert not any(response.json["user"]["module_access"].values())
     assert "HttpOnly" in response.headers["Set-Cookie"]
     return {"Authorization": "Bearer " + response.json["token"]}
+
+
+@pytest.mark.parametrize("mime", ["application/json", "application/json; charset=utf-8"])
+def test_android_demo_routes(api, mime):
+    client, _ = api
+    headers = {"Content-Type": mime, "Accept": "application/json", "User-Agent": "Dalvik/2.1.0"}
+
+    def post(path, body=None):
+        options = {} if body is None else {"json": body}
+        response = client.post("/api/"+path, headers=headers, **options)
+        assert response.status_code == 200, (path, response.data)
+        assert response.json["success"]
+        return response.json
+
+    def get(path):
+        response = client.get("/api/"+path, headers=headers)
+        assert response.status_code == 200, (path, response.data)
+        assert response.json["success"]
+        return response.json
+
+    post("auth/request-otp", {"identifier": ADDRESS})
+    result = post("auth/verify-otp", {"identifier": ADDRESS, "otp": CODE})
+    headers["Authorization"] = "Bearer "+result["token"]
+    profile = get("auth/employee/profile")["profile"]
+    assert set(profile) == {"admin", "employee", "education", "previous_employment",
+                            "documents", "probation"}
+    admin, emp = profile["admin"], profile["employee"]
+    assert set(admin) == set("id first_name user_name email mobile emp_id doj emp_type circle reporting_manager".split())
+    assert admin["id"] == result["user"]["id"]
+    assert admin["email"] == emp["email"] == ADDRESS
+    assert admin["mobile"] == emp["mobile"] and emp["mobile"]
+    assert emp["emp_id"] == admin["emp_id"]
+    assert date.fromisoformat(emp["dob"]) < date.fromisoformat(admin["doj"])
+    assert emp["photo_url"] is None and profile["documents"] is None
+    for field in "name father_name mother_name marital_status gender emergency_mobile nationality blood_group designation".split():
+        assert emp[field]
+    for prefix in ("present", "permanent"):
+        for field in ("address_line1", "pincode", "city", "district", "state"):
+            assert emp[prefix+"_"+field]
+    assert profile["education"][0]["institution"]
+    assert profile["previous_employment"][0]["companyName"]
+    home = get("auth/employee/homepage")
+    assert home["probation"] == profile["probation"] == {"applicable": False, "show_on_dashboard": False}
+    for path in ("auth/employee/module-access", "auth/workspace-subscription", "auth/news-feed",
+                 "auth/employee/geo/client-config", "auth/employee/location-check",
+                 "leave/attendance/summary", "HumanResource/holidays/user", "leave/LeaveDetails",
+                 "leave/wfh", "notifications", "notifications/", "notifications/unread-count"):
+        get(path)
+    post("notifications/mark-read", {"all": True})
+    post("auth/employee/punch-in")
+    assert get("auth/employee/homepage")["punch"]["has_open_session"]
+    post("auth/employee/punch-out")
+    for kind, action, cancel in (("leave", "apply", "requests"), ("wfh", "wfh", "wfh")):
+        day = (date.today()+timedelta(days=5)).isoformat()
+        item = post("leave/"+action, dict(start_date=day, end_date=day, reason="Test", leave_type="Casual Leave"))
+        assert get(f"leave/request-details/{kind}/{item['id']}")["request"]["status"] == "Pending"
+        post(f"leave/{cancel}/{item['id']}/cancel")
+    history = f"accounts/payslip/history/{admin['id']}"
+    for endpoint in ("verify", "verify-otp"):
+        assert client.get("/api/"+history, headers=headers).status_code == 403
+        post("auth/sensitive/request-otp")
+        grant = post("auth/sensitive/"+endpoint, {"otp": CODE})
+        headers["X-Sensitive-Token"] = grant["sensitive_token"]
+        slip = get(history)["history"][0]["file_path"]
+        for base in ("/api/accounts/file/", "/api/files/content/"):
+            assert client.get(base+slip, headers=headers).data.startswith(b"%PDF")
+        post("auth/sensitive/revoke")
+        assert client.get("/api/"+history, headers=headers).status_code == 403
+        del headers["X-Sensitive-Token"]
+    for path in ("admin", "manager", "HumanResource", "it", "finance", "accounts/payslip/history/1"):
+        assert client.get("/api/"+path, headers=headers).status_code == 403
+    assert client.post(AUTH+"employee", headers=headers, json={"name": "Changed"}).status_code == 403
+    post("auth/session/refresh")
+    assert get("auth/employee/profile")["profile"] == profile
+    post("auth/logout")
+    assert client.get(AUTH+"employee/profile", headers=headers).status_code == 401
+
+
+def test_original_employee_config_with_cookie_only(config, tmp_path):
+    fields = "id employee_id name department designation manager joined_days_ago location".split()
+    employee = json.loads(config["DEMO_EMPLOYEE"])
+    original = dict(config, DEMO_EMPLOYEE=json.dumps({k: employee[k] for k in fields}))
+    live = Mock(side_effect=AssertionError("Production dispatch"))
+    client = Client(Gateway(live, original, folder=tmp_path), use_cookies=False)
+    token = login(client)["Authorization"].split()[1]
+    response = client.get(AUTH+"employee/profile", content_type="application/json",
+                          headers={"Cookie": "hrms_access="+token})
+    assert response.status_code == 200
+    profile = response.json["profile"]
+    assert profile["employee"]["name"] == employee["name"]
+    assert profile["employee"]["present_city"] == employee["location"]
+    assert profile["employee"]["dob"] and profile["education"][0]["qualification"]
+    assert profile["previous_employment"][0]["dateOfLeaving"] < profile["admin"]["doj"]
+    live.assert_not_called()
+
+
+def test_invalid_json_cannot_trigger_punch(api):
+    client, _ = api
+    headers = login(client)
+    for body in (b"{", b"null", b"[]", b"  "):
+        response = client.post(AUTH+"employee/punch-in", data=body, headers=headers,
+                               content_type="application/json")
+        assert response.status_code == 400
+    assert not client.get(HOME, headers=headers).json["punch"]["has_open_session"]
 
 
 @pytest.mark.parametrize("headers", [
