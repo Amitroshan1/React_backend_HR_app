@@ -52,6 +52,61 @@ def login(client):
     return {"Authorization": "Bearer " + response.json["token"]}
 
 
+@pytest.mark.parametrize("headers", [
+    {"Authorization": "Bearer null"},
+    {"Authorization": "Bearer expired-token"},
+    {"Cookie": "hrms_access=old; hrms_access=review~stale"},
+    {"X-Sensitive-Token": "old-grant"},
+    {"Authorization": "Bearer review~old", "Cookie": "hrms_access=review~different"},
+    {"Authorization": "Bearer expired", "Cookie": "hrms_access=old", "X-Sensitive-Token": "old"},
+])
+def test_reserved_login_ignores_previous_credentials_only_during_sign_in(api, headers):
+    client, _ = api
+    result = client.post(AUTH+"request-otp", headers=headers, json={"identifier": " "+ADDRESS.upper()})
+    assert result.status_code == 200
+    assert "Set-Cookie" not in result.headers
+    body = {"email": ADDRESS, "otp": CODE}
+    result = client.post(AUTH+"verify-otp", headers=headers, json=body)
+    assert result.status_code == 200
+    token = result.json["token"]
+    assert token.startswith("review~") and token not in str(headers)
+    fresh = {"Authorization": "Bearer "+token}
+    assert client.get(HOME, headers=fresh).json["user"]["email"] == ADDRESS
+    mixed = dict(fresh, Cookie="hrms_access=old")
+    assert client.post(AUTH+"session/refresh", headers=mixed).status_code == 401
+    assert client.post(AUTH+"sensitive/request-otp", headers=mixed).status_code == 401
+    assert client.get(HOME, headers=dict(fresh, **{"X-Sensitive-Token": "old"})).status_code == 401
+
+
+def test_stale_credentials_do_not_replace_challenge_or_code(api):
+    client, _ = api
+    headers = {"Authorization": "Bearer null", "Cookie": "hrms_access=old"}
+    body = dict(email=ADDRESS, otp=CODE)
+    assert client.post(AUTH+"verify-otp", headers=headers, json=body).status_code == 400
+    conflict = dict(body, identifier="other@example.invalid")
+    assert client.post(AUTH+"request-otp", headers=headers, json=conflict).status_code == 400
+    assert client.post(AUTH+"request-otp", headers=headers, json=body).status_code == 200
+    bad = client.post(AUTH+"verify-otp", headers=headers, json=dict(body, otp="000000"))
+    assert bad.status_code == 400 and "token" not in bad.json
+
+
+def test_regular_login_keeps_credentials_and_body(config, tmp_path):
+    @Request.application
+    def production(req):
+        assert req.headers["Authorization"] == "Bearer regular"
+        assert req.headers["X-Sensitive-Token"] == "grant"
+        assert req.cookies["hrms_access"] == "ordinary"
+        return Response(req.get_data())
+
+    client = Client(Gateway(production, config, folder=tmp_path), use_cookies=False)
+    headers = {"Authorization": "Bearer regular", "Cookie": "hrms_access=ordinary",
+               "X-Sensitive-Token": "grant"}
+    body = b'{"email":"ordinary@example.invalid","otp":"000000"}'
+    for endpoint in ("request-otp", "verify-otp"):
+        result = client.post(AUTH+endpoint, data=body, content_type="application/json", headers=headers)
+        assert result.data == body
+
+
 def test_login_and_boundaries(api):
     c, now = api
     body = dict(email=ADDRESS, otp=CODE)

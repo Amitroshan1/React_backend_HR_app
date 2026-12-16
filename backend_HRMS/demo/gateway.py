@@ -53,6 +53,7 @@ class Gateway:
         login = req.method == "POST" and req.path in LOGIN and self.email and req.is_json
         if not marked and not login:
             return self.production(environ, start_response)
+        demo_login = False
         req.max_content_length = LIMIT
         try:
             body = req.get_data()
@@ -64,15 +65,21 @@ class Gateway:
                 if self.email in values:
                     if len(values) != 1:
                         raise ValueError()
-                    marked = True
+                    demo_login = True
         except (RequestError, ValueError, RecursionError):
             return error(400)(environ, start_response)
         environ["wsgi.input"] = BytesIO(body)
-        if not marked:
+        if not marked and not demo_login:
             return self.production(environ, start_response)
         if not self.enabled:
             return error(403)(environ, start_response)
-        if (len(cookies) > 1 or any(not value.startswith(PREFIX) for value in cookies)
+        if demo_login:
+            # Start a fresh challenge/session only for the unambiguous reserved
+            # address. Keep the original WSGI headers intact for outer middleware.
+            environ = environ.copy()
+            for header in ("HTTP_AUTHORIZATION", "HTTP_COOKIE", "HTTP_X_SENSITIVE_TOKEN"):
+                environ.pop(header, None)
+        elif (len(cookies) > 1 or any(not value.startswith(PREFIX) for value in cookies)
                 or (auth and not (auth.lower().startswith("bearer ") and auth[7:].startswith(PREFIX)))
                 or (sensitive and not sensitive.startswith(PREFIX))):
             return error(401)(environ, start_response)
