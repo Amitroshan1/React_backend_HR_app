@@ -195,6 +195,73 @@ def test_stale_credentials_do_not_replace_challenge_or_code(api):
     assert bad.status_code == 400 and "token" not in bad.json
 
 
+def test_switch_accounts_with_persistent_cookie_and_headers(config, tmp_path):
+    regular = "real@example.invalid"
+    calls = []
+
+    @Request.application
+    def production(req):
+        calls.append(req.path)
+        if req.path == HOME:
+            assert req.cookies["hrms_access"] == "real-session"
+            return Response("real dashboard")
+        assert req.path in (AUTH+"request-otp", AUTH+"verify-otp")
+        assert req.json["identifier"] == regular
+        assert not req.cookies.get("hrms_access")
+        assert not req.headers.get("Authorization")
+        assert not req.headers.get("X-Sensitive-Token")
+        if req.path.endswith("request-otp"):
+            return Response("regular challenge")
+        if req.json["otp"] != "regular-code":
+            return Response("wrong regular code", status=400)
+        response = Response("regular login")
+        response.set_cookie("hrms_access", "real-session")
+        return response
+
+    client = Client(Gateway(production, config, folder=tmp_path))
+    for _ in range(2):
+        previous = {"Authorization": "Bearer real-session", "X-Sensitive-Token": "old-grant"}
+        assert client.post(AUTH+"request-otp", json={"email": ADDRESS}, headers=previous).status_code == 200
+        demo = client.post(AUTH+"verify-otp", json={"email": ADDRESS, "otp": CODE}, headers=previous)
+        assert demo.status_code == 200
+        assert client.get(HOME).json["user"]["email"] == ADDRESS
+        # A cookie-only login and a client that also retains its old headers.
+        assert client.post(AUTH+"request-otp", json={"identifier": regular}).data == b"regular challenge"
+        stale = {"Authorization": "Bearer "+demo.json["token"], "X-Sensitive-Token": "review~grant"}
+        body = dict(identifier=regular, otp=CODE)
+        assert client.post(AUTH+"verify-otp", json=body, headers=stale).data == b"wrong regular code"
+        body["otp"] = "regular-code"
+        assert client.post(AUTH+"verify-otp", json=body, headers=stale).data == b"regular login"
+        assert client.get(HOME).data == b"real dashboard"
+    assert calls == [AUTH+"request-otp", AUTH+"verify-otp", AUTH+"verify-otp", HOME] * 2
+
+
+@pytest.mark.parametrize("enabled", ["true", "false"])
+def test_switch_to_regular_multi_company_account(config, tmp_path, enabled):
+    @Request.application
+    def production(req):
+        assert not req.cookies.get("hrms_access")
+        assert not req.headers.get("Authorization")
+        if req.path == AUTH+"select-tenant":
+            assert req.json == {"selection_token": "header.payload.signature", "tenant_id": 42}
+            return Response("selection forwarded")
+        assert req.json["email"] == "regular@example.invalid"
+        return Response("regular login forwarded")
+
+    client = Client(Gateway(production, dict(config, DEMO_ENABLED=enabled), folder=tmp_path),
+                    use_cookies=False)
+    old = {"Cookie": "hrms_access=review~expired", "Authorization": "Bearer null"}
+    for endpoint in ("request-otp", "verify-otp"):
+        response = client.post(AUTH+endpoint, headers=old, json={"email": "regular@example.invalid"})
+        assert response.data == b"regular login forwarded"
+    selected = client.post(AUTH+"select-tenant", headers=old,
+                           json={"selection_token": "header.payload.signature", "tenant_id": 42})
+    assert selected.data == b"selection forwarded"
+    for data in ({}, {"selection_token": "review~demo"}, {"tenant_id": 42}):
+        assert client.post(AUTH+"select-tenant", headers=old, json=data).status_code in (401, 403)
+    assert client.get(HOME, headers=old).status_code in (401, 403)
+
+
 def test_regular_login_keeps_credentials_and_body(config, tmp_path):
     @Request.application
     def production(req):
