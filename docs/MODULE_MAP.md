@@ -10,6 +10,8 @@ Use this map to find the files for a specific change. The React/Vite frontend gr
 
 ## Employee and HR workflows
 
+For the iOS employee review account, start with [the demo runbook](../backend_HRMS/demo/README.md). The Flask factory installs `backend_HRMS/demo/gateway.py` before Flask dispatch. Marked requests run in-process through `demo/service.py` and `demo/employee.py`. Workers share temporary state through `demo/state.py`. Check `backend_HRMS/tests/test_employee_demo.py` when changing authentication or employee API responses.
+
 Frontend paths in the tables are relative to `frontend/src/pages/`. Backend paths are relative to `backend_HRMS/website/`. Test filenames and patterns refer to `backend_HRMS/tests/` unless prefixed with `src/`, which is relative to `frontend/`.
 
 | Module | Frontend entry points | Backend entry points | Related modules and focused checks |

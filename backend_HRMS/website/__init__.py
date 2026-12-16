@@ -3310,4 +3310,6 @@ def create_app():
     scheduler.init_app(app)
     scheduler.start()
 
+    from demo.gateway import Gateway
+    app.wsgi_app = Gateway(app.wsgi_app)
     return app
