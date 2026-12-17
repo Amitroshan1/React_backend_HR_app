@@ -87,8 +87,7 @@ export const RequestCard = ({ request, onAction, isActing, onViewDetails, select
         </button>
       ) : (
         <span className="details-pill">
-          {request.status === "Pending" ? "Awaiting L1 approval"
-            : request.status === "L1 Approved" ? "Awaiting L2 approval"
+          {["Pending", "L1 Approved"].includes(request.status) ? "Awaiting manager approval"
             : request.status === "Greyed Out" ? "Locked"
             : "Processed"}
         </span>

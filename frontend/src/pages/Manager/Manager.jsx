@@ -169,6 +169,7 @@ export const Manager = () => {
     { label: "Reviews and attendance", tabs: TEAM_TABS.filter(({ key }) => key !== "attendance" || showTeamAttendance) },
   ];
   const currentTab = tabGroups.flatMap(({ tabs }) => tabs).find(({ key }) => key === activeTab) || APPROVAL_TABS[0];
+  const pendingCount = getCount(currentTab.countKey);
   const approvalCounts = [...APPROVAL_TABS.map(({ countKey }) => getCount(countKey)), getCount("attendance_changes")];
   const pendingApprovals = approvalCounts.every(Number.isFinite)
     ? approvalCounts.reduce((total, count) => total + count, 0)
@@ -304,7 +305,12 @@ export const Manager = () => {
                     aria-pressed={statusFilter === status}
                     onClick={() => setStatusFilter(status)}
                   >
-                    {status === "Pending" && currentTab.filters === TIME_OFF_FILTERS ? "Pending for me" : status}
+                    {status === "Pending" ? (
+                      <>
+                        {currentTab.filters === TIME_OFF_FILTERS ? "Pending for me" : "Pending"}
+                        <span className="manager-filter-count">{pendingCount ?? "—"}</span>
+                      </>
+                    ) : status}
                   </button>
                 ))}
               </div>

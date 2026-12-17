@@ -127,3 +127,16 @@ def test_filters_by_month_emp_type_circle_and_stage(app):
             month_bounds("October")
         with pytest.raises(ValueError):
             tracker_rows(stage="l3")
+
+
+def test_tracker_shows_actual_l3_decision(app):
+    from website.leave_approval_tracker import tracker_rows
+    from website.leave_two_step import record_request_decision
+
+    with app.app_context():
+        row = _wfh(3, date(2026, 10, 20), date(2026, 10, 20), "Approved")
+        record_request_decision(row, "Third manager", "approve", "L3")
+        db.session.commit()
+        result = tracker_rows()["rows"][0]
+        assert result["approved_by"] == {"name": "Third manager", "step": "L3", "status": "Approved"}
+        assert result["l1"]["status"] == result["l2"]["status"] == "Not required"

@@ -1,4 +1,4 @@
-"""Leave and work-from-home that L1 has approved: still waiting on L2, or fully approved."""
+"""Final manager decisions and legacy requests awaiting a final decision."""
 from __future__ import annotations
 
 import calendar
@@ -98,6 +98,16 @@ def _base_query(model, statuses, bounds, emp_type, circle):
 def _serialize(row, kind, names: _Lookup) -> dict:
     employee = row.admin
     l1, l2, stage = approval_levels(row, names.contact(employee), names)
+    decision = next((
+        event for event in reversed(row.decision_history or [])
+        if event.get("action") == "approve" and event.get("status") == STATUS_APPROVED
+    ), None) if row.status == STATUS_APPROVED else None
+    if decision:
+        for label, level in (("L1", l1), ("L2", l2)):
+            if decision.get("step") == label:
+                level.update(name=decision.get("name"), status=STATUS_APPROVED)
+            else:
+                level["status"] = "Not required"
     days = (row.end_date - row.start_date).days + 1 if row.start_date and row.end_date else None
     paid = getattr(row, "deducted_days", None)
     lwp = getattr(row, "extra_days", None)
@@ -118,6 +128,9 @@ def _serialize(row, kind, names: _Lookup) -> dict:
         "lwp_days": float(lwp) if lwp is not None and kind == "leave" else None,
         "status": row.status,
         "stage": stage,
+        "approved_by": {
+            "name": decision.get("name"), "step": decision.get("step"), "status": STATUS_APPROVED,
+        } if decision else None,
         "l1": l1,
         "l2": l2,
         "applied_at": isoformat_api(row.created_at),

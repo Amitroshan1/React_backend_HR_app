@@ -179,6 +179,33 @@ def test_manager_pages_visible_requests_in_bounded_queries(app, endpoint, model,
     assert all("LIMIT" in statement and params[-2] <= 6 for statement, params in list_queries)
 
 
+@pytest.mark.parametrize(("endpoint", "model", "fields"), [
+    ("leave-requests", LeaveApplication, {"leave_type": "Casual Leave"}),
+    ("wfh-requests", WorkFromHomeApplication, {}),
+])
+def test_pending_first_per_start_month_across_pages(app, endpoint, model, fields):
+    january = date(TODAY.year + 1, 1, 2)
+    december = date(TODAY.year, 12, 30)
+    for row_id, day, status in [
+        (201, january, "Pending"), (202, january, "Approved"),
+        (203, january, "Rejected"), (204, january, "L1 Approved"),
+        (205, january, "Approved"), (206, december, "Pending"),
+        (207, december, "Approved"),
+    ]:
+        db.session.add(model(id=row_id, admin_id=2, start_date=day, end_date=day,
+                             reason="Test request", status=status, **fields))
+    db.session.commit()
+    client = app.test_client()
+    headers = _mgr(app, 1)
+    url = f"/api/manager/{endpoint}?status=All"
+    first = client.get(url + "&limit=4", headers=headers).get_json()
+    assert [row["id"] for row in first["requests"]] == [204, 201, 205, 203]
+    second = client.get(url + "&limit=5&before=" + first["next_cursor"], headers=headers).get_json()
+    combined = first["requests"] + second["requests"]
+    assert [row["id"] for row in combined if row["id"] >= 201] == [204, 201, 205, 203, 202, 206, 207]
+    assert combined == client.get(url, headers=headers).get_json()["requests"]
+
+
 def test_performance_pages_keep_submission_order_and_badge_count(app):
     for row_id, day in [(1, 5), (2, 4), (3, 3), (4, 3), (5, 3), (6, 2), (7, 7)]:
         db.session.add(EmployeePerformance(
@@ -203,22 +230,26 @@ def test_performance_pages_keep_submission_order_and_badge_count(app):
     assert last["next_cursor"] is None
 
 
-def test_manager_open_counts_and_actions_follow_approval_stage(app, monkeypatch):
+@pytest.mark.parametrize("decider,action", [(3, "approve"), (2, "reject"), (1, "approve")])
+def test_any_assigned_manager_can_finalize_wfh(app, monkeypatch, decider, action):
     monkeypatch.setattr("website.manager.send_wfh_decision_email", lambda *args: None)
-    db.session.add(Admin(id=5, tenant_id=1, email="second@x.com", emp_id="M2",
-                         first_name="Second", emp_type="Manager", circle="NHQ", is_active=True))
-    db.session.flush()
-    db.session.get(ManagerContact, 1).l2_admin_id = 5
+    managers = {1: _mgr(app, 1)}
+    contact = db.session.get(ManagerContact, 1)
+    for level in (2, 3):
+        email = f"manager{level}@x.com"
+        db.session.add(Admin(id=level + 3, tenant_id=1, email=email, emp_id=f"M{level}",
+                             first_name=f"Manager {level}", emp_type="Manager", circle="NHQ", is_active=True))
+        db.session.flush()
+        setattr(contact, f"l{level}_admin_id", level + 3)
+        managers[level] = {"Authorization": "Bearer " + create_access_token(
+            identity=str(level + 3), additional_claims={"tenant_id": 1, "email": email, "emp_type": "Manager"},
+        )}
     for aid in (2, 2, 2, 4):
         db.session.add(WorkFromHomeApplication(
             admin_id=aid, status="Pending", reason="Test", start_date=TODAY, end_date=TODAY,
         ))
     db.session.commit()
     client = app.test_client()
-    first = _mgr(app, 1)
-    second = {"Authorization": "Bearer " + create_access_token(
-        identity="5", additional_claims={"tenant_id": 1, "email": "second@x.com", "emp_type": "Manager"},
-    )}
 
     def counts(headers):
         return client.get("/api/manager/pending-counts", headers=headers).get_json()
@@ -226,24 +257,24 @@ def test_manager_open_counts_and_actions_follow_approval_stage(app, monkeypatch)
     def requests(headers, status):
         return client.get("/api/manager/wfh-requests?status=" + status, headers=headers).get_json()["requests"]
 
-    assert counts(second)["open_counts"] == {"leave": 1, "wfh": 3}
-    assert counts(second)["counts"]["leave"] == counts(second)["counts"]["wfh"] == 0
-    assert requests(second, "Pending") == []
-    visible = requests(second, "All")
-    assert len(visible) == 3
-    assert all(not row["can_act"] and row["waiting_on"] == "l1" for row in visible)
-    assert counts(first)["counts"]["wfh"] == len(requests(first, "Pending")) == 3
-    url = f"/api/manager/wfh-requests/{visible[0]['id']}/action"
-    blocked = client.post(url, headers=second, json={"action": "approve"})
-    assert blocked.status_code == 409 and "L1" in blocked.get_json()["message"]
-    assert client.post(url, headers=first, json={"action": "approve"}).get_json()["status"] == "L1 Approved"
-    assert counts(first)["counts"]["wfh"] == 2
-    assert counts(second)["counts"]["wfh"] == 1
-    pending = requests(second, "Pending")
-    assert len(pending) == 1 and pending[0]["can_act"] and pending[0]["waiting_on"] == "l2"
-    assert client.post(url, headers=second, json={"action": "reject"}).get_json()["status"] == "Rejected"
-    assert counts(first)["open_counts"]["wfh"] == 2
-    assert counts(second)["counts"]["wfh"] == 0
+    for headers in managers.values():
+        data = counts(headers)
+        assert data["counts"]["leave"] == 1
+        assert data["counts"]["wfh"] == 3
+        visible = requests(headers, "Pending")
+        assert len(visible) == 3
+        assert all(row["can_act"] and row["waiting_on"] == "manager" for row in visible)
+    row_id = visible[0]["id"]
+    url = f"/api/manager/wfh-requests/{row_id}/action"
+    result = client.post(url, headers=managers[decider], json={"action": action})
+    expected = "Approved" if action == "approve" else "Rejected"
+    assert result.get_json()["status"] == expected
+    other = managers[decider % 3 + 1]
+    assert client.post(url, headers=other, json={"action": "reject"}).status_code == 409
+    assert db.session.get(WorkFromHomeApplication, row_id).decision_history[-1]["step"] == f"L{decider}"
+    for headers in managers.values():
+        assert counts(headers)["counts"]["wfh"] == len(requests(headers, "Pending")) == 2
+        assert requests(headers, expected)[0]["can_act"] is False
 
 
 def test_manager_cannot_act_on_other_tenant_leave(app):

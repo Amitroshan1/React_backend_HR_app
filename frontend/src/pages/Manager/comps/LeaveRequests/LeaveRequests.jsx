@@ -41,7 +41,6 @@ export const LeaveRequests = ({ statusFilter = "Pending", onRequestUpdated }) =>
         compOffWarning: isCompOff ? r.compoff_warning || null : null,
         compOffApprovalOk: isCompOff ? r.compoff_approval_ok : null,
         canAct: r.can_act === true,
-        waitingOn: r.waiting_on || "",
       };
     });
     return { ...result, items: mapped };
@@ -51,15 +50,14 @@ export const LeaveRequests = ({ statusFilter = "Pending", onRequestUpdated }) =>
   const handleAction = async (id, action) => {
     try {
       setActingId(id);
-      const result = await actOnManagerRequest("leave", id, action);
+      await actOnManagerRequest("leave", id, action);
       if (onRequestUpdated) {
         await onRequestUpdated();
       }
-      const newStatus = result.status || (action === "approve" ? "Approved" : "Rejected");
       if ((statusFilter || "").toLowerCase() === "pending") {
         setRequests((prev) => prev.filter((r) => r.id !== id));
       } else {
-        setRequests((prev) => prev.map((r) => (r.id === id ? { ...r, status: newStatus, canAct: false } : r)));
+        await page.reload();
       }
     } catch (e) {
       setError(e.message || "Unable to update leave request");
@@ -69,7 +67,7 @@ export const LeaveRequests = ({ statusFilter = "Pending", onRequestUpdated }) =>
   };
 
   const greyed = (statusFilter || "").toLowerCase() === "greyed out";
-  const consentIds = requests.filter((row) => row.canAct && row.waitingOn === "l2").map((row) => row.id);
+  const consentIds = requests.filter((row) => row.canAct && row.status === "L1 Approved").map((row) => row.id);
   const batchIds = greyed ? requests.map((row) => row.id) : consentIds;
 
   const toggle = (id) => {
@@ -86,7 +84,8 @@ export const LeaveRequests = ({ statusFilter = "Pending", onRequestUpdated }) =>
       } else {
         await submitApprovalConsent({ leaveIds: selected });
         setBatchNote("Consent recorded. HR and L1 have been emailed when a mailbox is configured.");
-        setRequests((prev) => prev.filter((row) => !selected.includes(row.id)));
+        if (statusFilter === "All") await page.reload();
+        else setRequests((prev) => prev.filter((row) => !selected.includes(row.id)));
         if (onRequestUpdated) await onRequestUpdated();
       }
       setSelected([]);

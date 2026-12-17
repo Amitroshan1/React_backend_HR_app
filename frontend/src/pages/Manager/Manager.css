@@ -297,6 +297,16 @@
   cursor: pointer;
 }
 
+.manager-filter-count {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 1px 6px;
+  border-radius: 10px;
+  background: #d8eee9;
+  color: #075650;
+  font-variant-numeric: tabular-nums;
+}
+
 .manager-status-filters button:hover { border-color: #b3c8cf; }
 
 .manager-status-filters button[aria-pressed="true"] {

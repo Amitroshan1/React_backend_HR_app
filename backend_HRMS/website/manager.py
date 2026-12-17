@@ -4,7 +4,7 @@ from collections import defaultdict
 
 from flask import Blueprint, jsonify, request, current_app, url_for, send_file, send_from_directory
 from flask_jwt_extended import jwt_required, get_jwt, get_jwt_identity
-from sqlalchemy import func, or_
+from sqlalchemy import case, extract, func, or_
 from sqlalchemy.orm import joinedload
 from datetime import date, datetime
 
@@ -324,6 +324,22 @@ def _validate_action_payload():
     return action, data, None
 
 
+def _time_off_group(model, status):
+    """Newest start month first, with open requests ahead of closed ones in each month."""
+    if status.lower() not in ("all", "pending"):
+        return None
+    from .leave_two_step import OPEN_STATUSES
+
+    month = extract("year", model.start_date) * 100 + extract("month", model.start_date)
+    priority = case((model.status.in_(OPEN_STATUSES), 1), else_=0)
+
+    def cursor_group(row):
+        month_key = row.start_date.year * 100 + row.start_date.month
+        return month_key * 2 + int(row.status in OPEN_STATUSES)
+
+    return month * 2 + priority, cursor_group
+
+
 @manager.route("/leave-requests", methods=["GET"])
 @jwt_required()
 def list_leave_requests():
@@ -347,6 +363,7 @@ def list_leave_requests():
     managed, page = manager_page(
         query, LeaveApplication.id, visible,
         (LeaveApplication.created_at.desc(), LeaveApplication.id.desc()),
+        descending_group=_time_off_group(LeaveApplication, status),
     )
 
     # Comp Off: FIFO credit preview so manager sees expiry / earned dates per request
@@ -414,7 +431,7 @@ def list_leave_requests():
             "end_date": _serialize_date(row.end_date),
             "status": row.status,
             "can_act": True if actionable_only else _leave_can_act(admin, row),
-            "waiting_on": "l1" if row.status == "Pending" else "l2" if row.status == "L1 Approved" else "",
+            "waiting_on": "manager" if row.status in ("Pending", "L1 Approved") else "",
             "deducted_days": row.deducted_days,
             "extra_days": row.extra_days,
             "requested_deducted_days": getattr(row, "requested_deducted_days", 0.0),
@@ -498,7 +515,7 @@ def act_on_leave_request(leave_id):
     if source_has_open_change("leave", leave_obj.id):
         return jsonify(success=False, message="Decide the linked Attendance Changes request first."), 409
     try:
-        outcome = decide_request(leave_obj, approver, action)
+        decide_request(leave_obj, approver, action)
     except ApprovalError as exc:
         return jsonify({"success": False, "message": str(exc)}), 409
 
@@ -518,7 +535,6 @@ def act_on_leave_request(leave_id):
     db.session.commit()
 
     # Fire-and-forget email notification; never break API on failure.
-    # L1 approval is not final, so the employee is told only when the request closes.
     try:
         if new_status in ("Approved", "Rejected"):
             send_leave_decision_email(leave_obj, approver, action)
@@ -556,6 +572,7 @@ def list_wfh_requests():
         lambda row: _is_manager_for_target(admin, row.admin)
         and (not actionable_only or _leave_can_act(admin, row)),
         (WorkFromHomeApplication.created_at.desc(), WorkFromHomeApplication.id.desc()),
+        descending_group=_time_off_group(WorkFromHomeApplication, status),
     )
     items = []
     for row in rows:
@@ -571,7 +588,7 @@ def list_wfh_requests():
             "reason": row.reason,
             "status": row.status,
             "can_act": True if actionable_only else _leave_can_act(admin, row),
-            "waiting_on": "l1" if row.status == "Pending" else "l2" if row.status == "L1 Approved" else "",
+            "waiting_on": "manager" if row.status in ("Pending", "L1 Approved") else "",
             "created_at": _serialize_date(row.created_at),
         })
 
@@ -632,7 +649,7 @@ def act_on_wfh_request(wfh_id):
 @manager.route("/approval-consent", methods=["POST"])
 @jwt_required()
 def give_approval_consent():
-    """L2 accepts several L1-approved requests in one step."""
+    """Batch approval for legacy L1-approved requests."""
     approver, err = _ensure_manager_user()
     if err:
         return err
@@ -664,9 +681,7 @@ def give_approval_consent():
                 raise ApprovalError("Leave request was not found.")
             if row.status != "L1 Approved":
                 raise ApprovalError("Consent is only for requests L1 has already approved.")
-            outcome = decide_request(row, approver, "approve")
-            if outcome != "approved":
-                raise ApprovalError("This request still needs L1.")
+            decide_request(row, approver, "approve")
             balance_err = _apply_approved_leave_balance(row)
             if balance_err:
                 return balance_err
@@ -677,9 +692,7 @@ def give_approval_consent():
                 raise ApprovalError("Work-from-home request was not found.")
             if row.status != "L1 Approved":
                 raise ApprovalError("Consent is only for requests L1 has already approved.")
-            outcome = decide_request(row, approver, "approve")
-            if outcome != "approved":
-                raise ApprovalError("This request still needs L1.")
+            decide_request(row, approver, "approve")
             approved.append(("Work from home", row))
         db.session.commit()
     except ApprovalError as exc:

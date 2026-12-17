@@ -13,8 +13,11 @@ def scan_manager_rows(query, id_column):
         batch = query.filter(id_column < batch[-1].id).limit(50).all()
 
 
-def manager_page(query, id_column, visible, legacy_order=None, *, sort_date=None, ascending=False, page_size=None):
+def manager_page(query, id_column, visible, legacy_order=None, *, sort_date=None, ascending=False, page_size=None, descending_group=None):
     """Read bounded batches while applying the existing manager visibility rules."""
+    if descending_group is not None:
+        group_column, group_value = descending_group
+        legacy_order = (group_column.desc(), id_column.desc())
     if page_size is None and "limit" not in request.args:
         rows = query.order_by(None).order_by(*(legacy_order or (id_column.desc(),))).all()
         return [row for row in rows if visible(row)], {}
@@ -22,11 +25,15 @@ def manager_page(query, id_column, visible, legacy_order=None, *, sort_date=None
     limit = page_size or (5 if request.args.get("limit") == "5" else 4)
     before = request.args.get("before")
     order = [id_column.asc() if ascending else id_column.desc()]
-    if sort_date is not None:
+    if descending_group is not None:
+        order = legacy_order
+    elif sort_date is not None:
         date_order = sort_date.asc() if ascending else sort_date.desc()
         order = [sort_date.is_(None).asc(), date_order, *order]
 
     def row_cursor(row):
+        if descending_group is not None:
+            return f"{group_value(row)}|{row.id}"
         if sort_date is None:
             return row.id
         value = getattr(row, sort_date.key)
@@ -34,6 +41,9 @@ def manager_page(query, id_column, visible, legacy_order=None, *, sort_date=None
 
     def after(cursor):
         try:
+            if descending_group is not None:
+                group, row_id = map(int, str(cursor).split("|"))
+                return or_(group_column < group, and_(group_column == group, id_column < row_id))
             if sort_date is None:
                 return id_column < int(cursor)
             raw_date, raw_id = str(cursor).split("|")

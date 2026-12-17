@@ -14,7 +14,7 @@ const TYPE_OPTIONS = [
 
 const STAGE_TABS = [
   { key: "all", label: "All" },
-  { key: "l2_pending", label: "L1 approved · L2 pending" },
+  { key: "l2_pending", label: "Awaiting final decision" },
   { key: "approved", label: "Fully approved" },
 ];
 
@@ -112,7 +112,7 @@ export function HRApprovedLeaves({ empTypeOptions = [], circleOptions = [] }) {
         <span className="lob-icon ap-icon"><BadgeCheck size={20} /></span>
         <div className="lob-copy">
           <h3>Approved leaves</h3>
-          <p>Leave and work-from-home that the L1 manager has approved, and whether L2 has approved it yet.</p>
+          <p>Approved leave and work-from-home requests, including older requests awaiting a final decision.</p>
         </div>
       </div>
 
@@ -218,9 +218,17 @@ export function HRApprovedLeaves({ empTypeOptions = [], circleOptions = [] }) {
                 </div>
 
                 <div className="ap-flow">
-                  <Level label="L1" level={row.l1} />
-                  <span className="ap-flow-line" aria-hidden />
-                  <Level label="L2" level={row.l2} />
+                  {row.approved_by ? (
+                    <Level label={row.approved_by.step || "Manager"} level={row.approved_by} />
+                  ) : row.stage === "l2_pending" ? (
+                    <Level label="Manager" level={{ name: "Any assigned manager", status: "Pending" }} />
+                  ) : (
+                    <>
+                      <Level label="L1" level={row.l1} />
+                      <span className="ap-flow-line" aria-hidden />
+                      <Level label="L2" level={row.l2} />
+                    </>
+                  )}
                 </div>
               </li>
             );

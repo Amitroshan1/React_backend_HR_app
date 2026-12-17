@@ -1,9 +1,4 @@
-"""Two-step L1 then L2 approval for leave and work-from-home.
-
-A request stays open after L1. Balance and paid attendance apply only when it
-is finally approved. A request whose end month has closed is greyed out until
-Admin releases it.
-"""
+"""Any assigned manager can finalize leave or WFH, including legacy L1 approvals."""
 from __future__ import annotations
 
 import calendar
@@ -14,7 +9,8 @@ from flask import current_app
 
 from . import db
 from .datetime_utils import utc_now
-from .manager_utils import resolve_manager_contact_for_employee
+from .manager_utils import resolve_manager_contact_for_employee, is_manager_in_contact
+from .tenant_context import tenant_id_for_admin
 
 STATUS_PENDING = "Pending"
 STATUS_L1 = "L1 Approved"
@@ -32,28 +28,18 @@ def _contact(employee):
     return resolve_manager_contact_for_employee(employee)
 
 
-def approver_levels(approver, employee) -> set[str]:
-    """Which approval steps this person holds for the employee."""
-    if not approver or not employee:
-        return set()
-    if approver.id == employee.id:
-        return set()
-    contact = _contact(employee)
-    if not contact:
-        return set()
-    levels = set()
-    if contact.l1_admin_id == approver.id:
-        levels.add("l1")
-    if contact.l2_admin_id == approver.id:
-        levels.add("l2")
-    return levels
+MANAGER_LEVELS = ("l3", "l2", "l1")
 
 
-def has_distinct_l2(employee) -> bool:
+def approver_levels(approver, employee):
+    if not approver or not employee or approver.id == employee.id:
+        return ()
+    if tenant_id_for_admin(approver) != tenant_id_for_admin(employee):
+        return ()
     contact = _contact(employee)
-    if not contact or not contact.l2_admin_id:
-        return False
-    return contact.l2_admin_id != contact.l1_admin_id
+    if not is_manager_in_contact(contact, approver):
+        return ()
+    return tuple(level for level in MANAGER_LEVELS if getattr(contact, f"{level}_admin_id") == approver.id)
 
 
 def l1_admin_id(employee):
@@ -61,20 +47,8 @@ def l1_admin_id(employee):
     return getattr(contact, "l1_admin_id", None) if contact else None
 
 
-def l2_admin_id(employee):
-    contact = _contact(employee)
-    return getattr(contact, "l2_admin_id", None) if contact else None
-
-
 def can_act(approver, row) -> bool:
-    if (row.status or "") == STATUS_GREY:
-        return False
-    levels = approver_levels(approver, row.admin)
-    if row.status == STATUS_PENDING:
-        return "l1" in levels
-    if row.status == STATUS_L1:
-        return "l2" in levels
-    return False
+    return row.status in OPEN_STATUSES and bool(approver_levels(approver, row.admin))
 
 
 def can_release(approver, row) -> bool:
@@ -84,10 +58,7 @@ def can_release(approver, row) -> bool:
 
 
 def decide_request(row, approver, action: str) -> str:
-    """Move one leave or WFH request. Returns approved, rejected, or l1_approved.
-
-    Does not commit and does not change leave balance.
-    """
+    """Finalize one open request. The caller locks the row and applies balances."""
     action = (action or "").strip().lower()
     if action not in ("approve", "reject"):
         raise ApprovalError("action must be approve or reject")
@@ -97,14 +68,13 @@ def decide_request(row, approver, action: str) -> str:
     if status not in OPEN_STATUSES:
         raise ApprovalError("Only open requests can be updated.")
 
-    level = "l1" if status == STATUS_PENDING else "l2"
-    if level not in approver_levels(approver, row.admin):
-        raise ApprovalError(f"Waiting for the {level.upper()} manager.")
+    levels = approver_levels(approver, row.admin)
+    if not levels:
+        raise ApprovalError("Only an assigned manager can decide this request.")
+    level = levels[0]
 
     if action == "reject":
         row.status, outcome = STATUS_REJECTED, "rejected"
-    elif level == "l1" and has_distinct_l2(row.admin):
-        row.status, outcome = STATUS_L1, "l1_approved"
     else:
         row.status, outcome = STATUS_APPROVED, "approved"
         row.final_approved_at = utc_now()
@@ -174,6 +144,8 @@ def pending_reminder_buckets(tenant_id: int) -> dict[int, list]:
     from .tenant_context import tenant_admin_ids
 
     admin_ids = tenant_admin_ids(tenant_id)
+    from .models.Admin_models import Admin
+
     buckets: dict[int, list] = {}
     for model, kind in ((LeaveApplication, "Leave"), (WorkFromHomeApplication, "Work from home")):
         rows = model.query.filter(
@@ -181,10 +153,16 @@ def pending_reminder_buckets(tenant_id: int) -> dict[int, list]:
             model.status.in_(OPEN_STATUSES),
         ).all()
         for row in rows:
-            owner_id = l1_admin_id(row.admin) if row.status == STATUS_PENDING else l2_admin_id(row.admin)
-            if not owner_id:
-                continue
-            buckets.setdefault(owner_id, []).append((kind, row))
+            contact = _contact(row.admin)
+            seen = set()
+            for level in MANAGER_LEVELS:
+                owner_id = getattr(contact, f"{level}_admin_id", None)
+                if not owner_id or owner_id in seen or owner_id == row.admin_id:
+                    continue
+                seen.add(owner_id)
+                owner = db.session.get(Admin, owner_id)
+                if owner and tenant_id_for_admin(owner) == tenant_id and is_manager_in_contact(contact, owner):
+                    buckets.setdefault(owner_id, []).append((kind, row))
     return buckets
 
 
@@ -238,7 +216,7 @@ def _send_reminder_email(recipient, name, items) -> bool:
 
 
 def send_consent_email(approver, approved_rows) -> None:
-    """Tell HR and each L1 which requests L2 accepted together."""
+    """Tell HR and each L1 which legacy requests a manager accepted together."""
     from .company_mailbox import company_mailbox
     from .email import send_email_via_zeptomail
     from .models.Admin_models import Admin
@@ -255,7 +233,7 @@ def send_consent_email(approver, approved_rows) -> None:
         owner = l1_admin_id(row.admin)
         if owner:
             l1_ids.add(owner)
-    decider = getattr(approver, "first_name", None) or getattr(approver, "email", None) or "L2"
+    decider = getattr(approver, "first_name", None) or getattr(approver, "email", None) or "Manager"
     body = (
         f"{decider} gave consent and approved these requests:\n\n"
         + "\n".join(lines)

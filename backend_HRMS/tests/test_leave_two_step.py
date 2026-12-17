@@ -1,4 +1,4 @@
-"""L1 then L2 leave approval, month-end lock, and late extra payment."""
+"""Shared manager leave approval, month-end lock, and late extra payment."""
 import importlib
 import pkgutil
 from datetime import date, datetime
@@ -66,21 +66,18 @@ def _leave(start, end, status="Pending", deducted=1):
     return row
 
 
-def test_l1_then_l2_and_l2_reject_closes_the_request(app):
-    from website.leave_two_step import ApprovalError, decide_request
+@pytest.mark.parametrize("manager_id,action", [(1, "approve"), (2, "approve"), (2, "reject")])
+def test_first_manager_decision_closes_leave(app, manager_id, action):
+    from website.leave_two_step import ApprovalError, decide_request, pending_reminder_buckets
 
     with app.app_context():
         row = _leave(date(2026, 10, 20), date(2026, 10, 20))
-        l1 = db.session.get(Admin, 1)
-        l2 = db.session.get(Admin, 2)
+        assert set(pending_reminder_buckets(1)) == {1, 2}
+        assert decide_request(row, db.session.get(Admin, manager_id), action) == ("approved" if action == "approve" else "rejected")
+        assert row.decision_history[-1]["step"] == f"L{manager_id}"
+        assert not pending_reminder_buckets(1)
         with pytest.raises(ApprovalError):
-            decide_request(row, l2, "approve")
-        assert decide_request(row, l1, "approve") == "l1_approved"
-        assert row.status == "L1 Approved"
-        balance = LeaveBalance.query.filter_by(admin_id=3).one()
-        assert float(balance.casual_leave_balance or 0) == 6
-        assert decide_request(row, l2, "reject") == "rejected"
-        assert row.status == "Rejected"
+            decide_request(row, db.session.get(Admin, 3 - manager_id), "reject")
 
 
 def test_l1_approval_is_final_when_there_is_no_l2(app):
@@ -129,7 +126,7 @@ def test_late_approval_stays_unpaid_in_september_and_pays_in_october(app):
         assert extra_payment_lines(3, 2026, 9) == []
 
 
-def test_wfh_follows_the_same_two_steps(app):
+def test_legacy_wfh_can_be_finalized_by_l1(app):
     from website.leave_two_step import decide_request
 
     with app.app_context():
@@ -139,8 +136,8 @@ def test_wfh_follows_the_same_two_steps(app):
         )
         db.session.add(row)
         db.session.commit()
-        assert decide_request(row, db.session.get(Admin, 1), "approve") == "l1_approved"
-        assert decide_request(row, db.session.get(Admin, 2), "approve") == "approved"
+        row.status = "L1 Approved"
+        assert decide_request(row, db.session.get(Admin, 1), "approve") == "approved"
 
 
 def test_reminder_uses_the_28th_when_february_has_no_29th():
