@@ -579,6 +579,53 @@ def test_finance_stale_ctc_and_missing_decision(workflow):
 
 
 
+def test_finance_settlement_filters_and_pdf(workflow):
+    from io import BytesIO
+    from pypdf import PdfReader
+    from website.models.fnf_settlement import FnfSettlement
+    from website.models.finance_event import FinanceEvent
+    app, accounts, finance = workflow
+    client = app.test_client()
+    with app.app_context():
+        db.session.add(Tenant(id=2, name="Other", slug="other", plan="enterprise", status="active"))
+        db.session.add(Admin(id=4, tenant_id=2, emp_id="EMP4", first_name="Other", email="other@example.test"))
+        for i in range(1, 18):
+            day = date(2026, 3 if i == 16 else 4, 1)
+            db.session.add(FnfSettlement(
+                id=i, admin_id=4 if i == 17 else 3, last_working_day=day, separation_date=day,
+                status={12:"draft", 13:"paid", 14:"superseded"}.get(i, "finalized"),
+                net_payable=0 if i in (1, 15) else 100,
+                snapshot={"earnings": {"total": 0 if i == 1 else 100, "pending_salary": 0 if i == 1 else 80,
+                                       "leave_encashment": {"total_encashment": 0 if i == 1 else 20}},
+                          "deductions": {"total": 150 if i == 15 else 0, "loan_recovery": 150 if i == 15 else 0}}))
+        db.session.add(FinanceEvent(kind="settlement", record_id=13, tenant_id=1, actor_id=2,
+                                    action="paid", reference="REF123", payment_date=date(2026,4,2)))
+        db.session.commit()
+    def listing(queue, **filters):
+        res = client.get("/api/finance/fnf", headers=finance,
+                         query_string=dict(queue=queue, financial_year="2026-2027", **filters))
+        assert res.status_code == 200, res.get_json()
+        return res.get_json()
+
+    first = listing("pending", q="engine")
+    assert first["has_more"] and [r["id"] for r in first["settlements"]] == list(range(11, 1, -1))
+    second = listing("pending", page=2, q="EMP3")
+    assert not second["has_more"] and [r["id"] for r in second["settlements"]] == [1]
+    assert listing("pending", q="%")["settlements"] == []
+    assert [r["id"] for r in listing("drafts")["settlements"]] == [12]
+    assert [r["recovery"] for r in listing("recovery")["settlements"]] == [50]
+    assert listing("history")["settlements"][0]["payment"]["reference"] == "REF123"
+    assert client.get("/api/finance/fnf/13/pdf", headers=finance).data.startswith(b"%PDF")
+    pdf = client.get("/api/finance/fnf/15/pdf", headers=finance)
+    text = PdfReader(BytesIO(pdf.data)).pages[0].extract_text()
+    for label in ("Pending salary", "80.00", "Leave encashment", "20.00", "Loan recovery", "Recovery due: Rs. 50.00"):
+        assert label in text
+    assert client.get("/api/finance/fnf/17/pdf", headers=finance).status_code == 404
+    assert client.get("/api/finance/fnf/13/pdf").status_code == 401
+    assert client.get("/api/finance/fnf?queue=bad", headers=finance).status_code == 400
+    assert client.get("/api/finance/fnf?financial_year=bad", headers=finance).status_code == 400
+
+
 def test_finance_settlement_preview_integrity_and_duplicate_exit(workflow):
     app, accounts, finance = workflow
     client = app.test_client()

@@ -1,0 +1,42 @@
+.hr-notice {
+  grid-column: 1 / -1;
+  margin: 14px 0;
+  padding: 14px 16px;
+  border: 1px solid #dde2fa;
+  border-radius: 12px;
+  background: #f8f9ff;
+  color: #253451;
+  font: 500 14px/1.5 Inter, system-ui, sans-serif;
+}
+.hr-notice-line, .hr-notice-options, .hr-notice-line span, .hr-notice-line label,
+.hr-notice .hr-notice-line button {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.hr-notice .hr-notice-line span { font-weight: 650; margin-right: auto; }
+.hr-notice-line strong { font-size: 16px; }
+.hr-notice-line:last-child { margin-top: 6px; }
+.hr-notice-line small { color: #51617b; font-size: 13px; }
+.hr-notice-line small + small { border-left: 1px solid #ccd3ed; padding-left: 8px; }
+.hr-notice .hr-notice-line input { width: 90px; border: 1px solid #b8c4e8; border-radius: 8px; padding: 7px; margin: 0; }
+.hr-notice .hr-notice-line button, .hr-notice .hr-notice-options button {
+  background: transparent;
+  border: 0;
+  border-radius: 7px;
+  color: #4338ca;
+  padding: 5px 8px;
+  width: auto;
+  font: 600 13px/1.5 Inter, system-ui, sans-serif;
+  cursor: pointer;
+}
+.hr-notice .hr-notice-options button { background: white; border: 1px solid #d4dafa; }
+.hr-notice-options { margin-top: 10px; }
+.hr-notice .hr-notice-options button[aria-pressed=true], .hr-notice .hr-notice-line button:hover {
+  background: #e2e6ff;
+}
+@media (max-width: 540px) {
+  .hr-notice .hr-notice-line span { width: 100%; }
+  .hr-notice { padding: 12px; }
+}

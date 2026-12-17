@@ -203,6 +203,49 @@ def test_performance_pages_keep_submission_order_and_badge_count(app):
     assert last["next_cursor"] is None
 
 
+def test_manager_open_counts_and_actions_follow_approval_stage(app, monkeypatch):
+    monkeypatch.setattr("website.manager.send_wfh_decision_email", lambda *args: None)
+    db.session.add(Admin(id=5, tenant_id=1, email="second@x.com", emp_id="M2",
+                         first_name="Second", emp_type="Manager", circle="NHQ", is_active=True))
+    db.session.flush()
+    db.session.get(ManagerContact, 1).l2_admin_id = 5
+    for aid in (2, 2, 2, 4):
+        db.session.add(WorkFromHomeApplication(
+            admin_id=aid, status="Pending", reason="Test", start_date=TODAY, end_date=TODAY,
+        ))
+    db.session.commit()
+    client = app.test_client()
+    first = _mgr(app, 1)
+    second = {"Authorization": "Bearer " + create_access_token(
+        identity="5", additional_claims={"tenant_id": 1, "email": "second@x.com", "emp_type": "Manager"},
+    )}
+
+    def counts(headers):
+        return client.get("/api/manager/pending-counts", headers=headers).get_json()
+
+    def requests(headers, status):
+        return client.get("/api/manager/wfh-requests?status=" + status, headers=headers).get_json()["requests"]
+
+    assert counts(second)["open_counts"] == {"leave": 1, "wfh": 3}
+    assert counts(second)["counts"]["leave"] == counts(second)["counts"]["wfh"] == 0
+    assert requests(second, "Pending") == []
+    visible = requests(second, "All")
+    assert len(visible) == 3
+    assert all(not row["can_act"] and row["waiting_on"] == "l1" for row in visible)
+    assert counts(first)["counts"]["wfh"] == len(requests(first, "Pending")) == 3
+    url = f"/api/manager/wfh-requests/{visible[0]['id']}/action"
+    blocked = client.post(url, headers=second, json={"action": "approve"})
+    assert blocked.status_code == 409 and "L1" in blocked.get_json()["message"]
+    assert client.post(url, headers=first, json={"action": "approve"}).get_json()["status"] == "L1 Approved"
+    assert counts(first)["counts"]["wfh"] == 2
+    assert counts(second)["counts"]["wfh"] == 1
+    pending = requests(second, "Pending")
+    assert len(pending) == 1 and pending[0]["can_act"] and pending[0]["waiting_on"] == "l2"
+    assert client.post(url, headers=second, json={"action": "reject"}).get_json()["status"] == "Rejected"
+    assert counts(first)["open_counts"]["wfh"] == 2
+    assert counts(second)["counts"]["wfh"] == 0
+
+
 def test_manager_cannot_act_on_other_tenant_leave(app):
     c = app.test_client()
     resp = c.post("/api/manager/leave-requests/40/action", json={"action": "approve"}, headers=_mgr(app, 1))

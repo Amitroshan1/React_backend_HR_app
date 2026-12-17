@@ -757,7 +757,7 @@ export const Account = ()  => {
         );
         const data = await res.json();
         if (cancelled) return;
-        const pending = data.success ? (data.declarations || []).length : 0;
+        const pending = data.success ? (data.total ?? data.declarations?.length ?? 0) : 0;
         setTaxDeclSummary({ pending, loading: false });
       } catch {
         if (!cancelled) {

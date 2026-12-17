@@ -82,22 +82,44 @@ export const Manager = () => {
     }
   }, [location.state, setActiveTab]);
 
+  const reviewRequest = useRef(0);
+  const reloadReviews = useCallback(() => {
+    const requestId = ++reviewRequest.current;
+    const refresh = async (fetchCount, setCount, setLoaded) => {
+      try {
+        const count = await fetchCount();
+        if (requestId === reviewRequest.current) setCount(count);
+      } catch (error) {
+        console.error("Review count error", error);
+      } finally {
+        if (requestId === reviewRequest.current) setLoaded(true);
+      }
+    };
+    void refresh(fetchPendingPerformanceReviewsCount, setPendingPerformanceCount, setPerformanceCountLoaded);
+    void refresh(fetchPendingProbationReviewsCount, setProbationCount, setProbationCountLoaded);
+  }, []);
+
   useRefreshOnNavigate(() => {
+    reloadReviews();
     reloadCounts();
   }, []);
 
   useEffect(() => {
     const refreshVisibleCounts = () => {
-      if (document.visibilityState === "visible") void reloadCounts();
+      if (document.visibilityState === "visible") {
+        void reloadCounts();
+        reloadReviews();
+      }
     };
     const timer = window.setInterval(refreshVisibleCounts, 30000);
     document.addEventListener("visibilitychange", refreshVisibleCounts);
     return () => {
+      reviewRequest.current += 1;
       countsRequest.current += 1;
       window.clearInterval(timer);
       document.removeEventListener("visibilitychange", refreshVisibleCounts);
     };
-  }, [reloadCounts]);
+  }, [reloadCounts, reloadReviews]);
 
   useRefreshOnNavigate(() => {
     (async () => {
@@ -120,51 +142,6 @@ export const Manager = () => {
       setActiveTab("leave");
     }
   }, [profileLoading, showTeamAttendance, activeTab, setActiveTab]);
-
-  useEffect(() => {
-    let isMounted = true;
-    let timerId = null;
-    const load = async () => {
-      if (typeof document !== "undefined" && document.visibilityState !== "visible") return;
-      try {
-        const count = await fetchPendingPerformanceReviewsCount();
-        if (isMounted) {
-          setPendingPerformanceCount(count);
-          setPerformanceCountLoaded(true);
-        }
-      } catch (error) {
-        console.error("Pending performance count error:", error);
-        if (isMounted) setPerformanceCountLoaded(true);
-      }
-    };
-    load();
-    timerId = window.setInterval(load, 30000);
-    const onVisibility = () => {
-      if (document.visibilityState === "visible") load();
-    };
-    document.addEventListener("visibilitychange", onVisibility);
-    return () => {
-      isMounted = false;
-      if (timerId) window.clearInterval(timerId);
-      document.removeEventListener("visibilitychange", onVisibility);
-    };
-  }, []);
-
-  useEffect(() => {
-    let isMounted = true;
-    const loadProbation = async () => {
-      try {
-        const count = await fetchPendingProbationReviewsCount();
-        if (isMounted) setProbationCount(count);
-      } catch (error) {
-        console.error("Probation count error:", error);
-      } finally {
-        if (isMounted) setProbationCountLoaded(true);
-      }
-    };
-    loadProbation();
-    return () => { isMounted = false; };
-  }, []);
 
   useEffect(() => {
     if (!countsLoaded || !performanceCountLoaded || !probationCountLoaded || defaultTabApplied.current) return;
@@ -240,9 +217,9 @@ export const Manager = () => {
       case "purchase":
         return <PurchaseRequests {...panelProps} />;
       case "performance":
-        return <ManagerPerformanceReviews />;
+        return <ManagerPerformanceReviews onReviewed={reloadReviews} />;
       case "probation":
-        return <ManagerProbationReviews />;
+        return <ManagerProbationReviews onReviewed={reloadReviews} />;
       case "attendance-changes":
         return <AttendanceChanges manager statusFilter={statusFilter} updateSignal={updateSignal} onUpdated={reloadCounts} />;
       case "attendance":
@@ -283,6 +260,9 @@ export const Manager = () => {
               {tabs.map(({ key, label: tabLabel, countKey, icon: Icon }) => {
                 const selected = currentTab.key === key;
                 const count = getCount(countKey);
+                const open = counts.openCounts?.[countKey];
+                const split = open > count;
+                const summary = split ? open + " open, " + count + " for you" : count + " pending";
                 return (
                   <button
                     key={key}
@@ -291,16 +271,18 @@ export const Manager = () => {
                     role="tab"
                     aria-selected={selected}
                     aria-controls="manager-queue-panel"
-                    aria-label={countKey && count != null ? tabLabel + ", " + count + " pending" : undefined}
+                    aria-label={countKey && count != null ? tabLabel + ", " + summary : undefined}
                     tabIndex={selected ? 0 : -1}
                     className={selected ? "manager-tab active" : "manager-tab"}
                     onClick={() => selectTab(key)}
                   >
                     <Icon size={17} aria-hidden="true" />
-                    <span className="manager-tab-label">{tabLabel}</span>
+                    <span className="manager-tab-label">{tabLabel}
+                      {split && <small className="manager-team-count">{open} open</small>}
+                    </span>
                     {countKey && (
                       <span className={count > 0 ? "manager-tab-badge has-pending" : "manager-tab-badge"} aria-hidden="true">
-                        {count ?? "—"}
+                        {split ? count + " for you" : count ?? "—"}
                       </span>
                     )}
                   </button>
@@ -322,7 +304,7 @@ export const Manager = () => {
                     aria-pressed={statusFilter === status}
                     onClick={() => setStatusFilter(status)}
                   >
-                    {status}
+                    {status === "Pending" && currentTab.filters === TIME_OFF_FILTERS ? "Pending for me" : status}
                   </button>
                 ))}
               </div>

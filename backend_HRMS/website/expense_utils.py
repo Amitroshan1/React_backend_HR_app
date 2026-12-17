@@ -26,11 +26,24 @@ def claim_attach_storage_name(basename):
     files, ``expenses/<name>`` for legacy ones (a bare legacy name gets ``expenses/``).
     """
     base = (basename or "").replace("\\", "/").strip().lstrip("/")
+    for prefix in ("static/uploads/", "uploads/"):
+        if base.startswith(prefix):
+            base = base[len(prefix):]
+            break
     if not base:
         return None
     if base.startswith((f"{CLAIM_EXPENSES_SUBDIR}/", "tenants/")):
         return base
     return f"{CLAIM_EXPENSES_SUBDIR}/{base}"
+
+
+def claim_attachment_keys(rel):
+    """Exact historical DB spellings of one receipt key, retaining any tenant prefix."""
+    keys = {rel, f"uploads/{rel}", f"static/uploads/{rel}"}
+    if rel.startswith("expenses/") and rel.count("/") == 1:
+        keys.add(rel.split("/", 1)[1])
+    paths = keys | {"/" + key for key in keys}
+    return paths | {path.replace("/", "\\") for path in paths}
 
 
 def generate_expense_claim_excel(header, line_items, *, circle=None, emp_type=None, claim_status=None):

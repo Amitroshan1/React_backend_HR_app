@@ -251,6 +251,12 @@
   font-variant-numeric: tabular-nums;
 }
 
+.manager-team-count {
+  display: block;
+  font-weight: 500;
+  color: var(--manager-muted);
+}
+
 .manager-tab-badge.has-pending {
   background: #d8eee9;
   color: #075650;

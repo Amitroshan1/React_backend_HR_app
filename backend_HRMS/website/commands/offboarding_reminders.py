@@ -88,7 +88,7 @@ def _lwd_targets_for_offset(run_date, days_before: int, tenant_id=None) -> list[
             continue
         from ..notice_settings import notice_period_days_for
 
-        notice_end = res.resignation_date + timedelta(days=notice_period_days_for(admin))
+        notice_end = res.resignation_date + timedelta(days=res.notice_period_days or notice_period_days_for(admin))
         if notice_end != target_lwd:
             continue
         seen.add(admin.id)

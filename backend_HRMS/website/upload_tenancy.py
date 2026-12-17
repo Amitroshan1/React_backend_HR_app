@@ -126,10 +126,13 @@ def _record_owner_tenant(rel: str) -> Optional[int]:
 
     if rel.startswith("expenses/"):
         from .models.expense import ExpenseClaimHeader, ExpenseLineItem
+        from .expense_utils import claim_attachment_keys
 
-        item = ExpenseLineItem.query.filter(ExpenseLineItem.Attach_file.in_([rel, base])).first()
-        header = db.session.get(ExpenseClaimHeader, item.claim_id) if item else None
-        return _admin_tenant(header.admin_id) if header else None
+        owners = db.session.query(ExpenseClaimHeader.admin_id).join(ExpenseLineItem).filter(
+            ExpenseLineItem.Attach_file.in_(claim_attachment_keys(rel))
+        ).distinct().all()
+        tenants = {_admin_tenant(owner) for owner, in owners}
+        return (_single_tenant(tenants) or NO_TENANT) if owners else None
 
     if rel.startswith("queries/"):
         from .models.query import Query

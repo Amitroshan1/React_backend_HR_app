@@ -40,6 +40,7 @@ def build_offer_letter_payload(candidate_id: int) -> dict:
             "emp_type": (req.emp_type if req else None) or "—",
         },
         "offer": {
+            "notice_period_days": offer.notice_period_days,
             "annual_ctc": float(offer.annual_ctc) if offer.annual_ctc is not None else None,
             "joining_date": joining.isoformat(),
             "status": offer.status,
@@ -90,6 +91,8 @@ def generate_offer_letter_pdf(candidate_id: int) -> BytesIO:
     if offer.get("annual_ctc") is not None:
         line(f"Annual CTC: ₹ {offer['annual_ctc']:,.0f}", bold=True, size=11)
     line(f"Date of joining: {offer.get('joining_date')}", size=11)
+    if offer.get("notice_period_days"):
+        line(f"Resignation notice period: {offer['notice_period_days']} days", size=11)
     if offer.get("notes"):
         line(f"Notes: {offer['notes']}", size=10, gap=8)
     y -= 8

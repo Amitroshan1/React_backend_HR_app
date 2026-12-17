@@ -1,18 +1,14 @@
-.loan-sign,.loan-pool summary{color:#0f766e;font-weight:700;cursor:pointer;display:inline-block}
+.loan-sign{color:#0f766e;font-weight:700;cursor:pointer;display:inline-block}
 .loan-sign{position:relative;overflow:hidden;vertical-align:middle;margin:8px 0}
 .loan-sign input{position:absolute;inset:0;width:100%;opacity:0;cursor:pointer}
 .loan-sign:focus-within{outline:2px solid #2563eb}
-.loan-pool,.loan-receive{padding:16px;color:#173144;background:white;border:1px solid #dbe5f0;border-radius:14px;text-align:left;white-space:normal}
-.loan-pool{margin-bottom:16px}
-.loan-pool summary::before{content:"+ "}
-.loan-pool[open] summary::before{content:"− "}
+.loan-receive{padding:16px;color:#173144;background:white;border:1px solid #dbe5f0;border-radius:14px;text-align:left;white-space:normal}
 .loan-receive{margin:auto;width:min(440px,90vw);max-height:85vh;overflow:auto;box-shadow:0 12px 40px #0f172a22}
 .loan-receive::backdrop{background:#0f172a66}
-.loan-receive label,.loan-pool label{display:block;margin:12px 0;font-weight:600}
-.loan-receive select,.loan-receive textarea,.loan-pool input[type=search]{display:block;width:100%;padding:10px;border:1px solid #ccd9e6;border-radius:8px;margin-top:6px;color:inherit;background:white}
-.loan-receive button,.loan-pool button{padding:9px 14px;border:1px solid #dae4ef;background:#f5f9fb;color:#16324a;border-radius:8px;margin:6px 4px;cursor:pointer}
+.loan-receive label{display:block;margin:12px 0;font-weight:600}
+.loan-receive select,.loan-receive textarea{display:block;width:100%;padding:10px;border:1px solid #ccd9e6;border-radius:8px;margin-top:6px;color:inherit;background:white}
+.loan-receive button{padding:9px 14px;border:1px solid #dae4ef;background:#f5f9fb;color:#16324a;border-radius:8px;margin:6px 4px;cursor:pointer}
 .loan-receive button[type=submit]{background:#0f766e;color:white}
-.loan-pool button:disabled,.loan-receive button:disabled{opacity:.5;cursor:default}
 .loan-detail{display:block;font-size:12px;max-width:260px;white-space:normal;overflow-wrap:anywhere;margin:5px 0}
 .loan-policy,.lc-card{display:grid;gap:12px;background:white;border:1px solid #dbe5f0;border-radius:12px;padding:16px;color:#193450}
 .loan-policy{grid-template-columns:repeat(auto-fit,minmax(min(300px,100%),1fr))}

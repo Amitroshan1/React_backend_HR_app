@@ -749,7 +749,7 @@ def _tax_capabilities(admin, row=None) -> dict:
 
 def _latest_history_comment(row, actions):
     wanted = {str(a).lower() for a in actions}
-    for entry in row.approval_history.order_by(TaxDeclarationApprovalHistory.created_at.desc()):
+    for entry in row.approval_history.order_by(None).order_by(TaxDeclarationApprovalHistory.id.desc()):
         if (entry.action or "").lower() in wanted and (entry.comment or "").strip():
             return entry.comment.strip()
     return None
@@ -1526,26 +1526,50 @@ def list_tax_declarations_review():
 
     status = (request.args.get("status") or "all").strip().lower()
     fy = request.args.get("financial_year")
+    page = max(1, request.args.get("page", 1, type=int))
+    page_size = 10
+    offset = (page - 1) * page_size
+
+    def review_page(query):
+        total = query.order_by(None).count()
+        return query.offset(offset).limit(page_size).all(), {
+            "total": total, "page_size": page_size, "has_more": offset + page_size < total,
+        }
+
     q = EmployeeTaxDeclaration.query.filter(
         EmployeeTaxDeclaration.admin_id.in_(tenant_admin_ids())
     )
+    # A duplicate can span different statuses and both stored spellings of a year.
+    duplicates = set()
+    if fy or status in ("missing", "conflicts"):
+        fy = normalize_financial_year(fy)
+        q = q.filter(EmployeeTaxDeclaration.financial_year.in_(year_keys(fy)))
+        duplicates = {key for key, in q.with_entities(EmployeeTaxDeclaration.admin_id)
+                      .group_by(EmployeeTaxDeclaration.admin_id).having(db.func.count() > 1)}
     if status == "missing":
         from .commands.tds_logic import fy_start_end
-        start, end = fy_start_end(normalize_financial_year(fy))
-        submitted_ids = q.filter(EmployeeTaxDeclaration.financial_year.in_(year_keys(fy))).with_entities(
-            EmployeeTaxDeclaration.admin_id)
-        employees = (Admin.query.filter(Admin.id.in_(tenant_admin_ids()), ~Admin.id.in_(submitted_ids),
+        start, end = fy_start_end(fy)
+        submitted_ids = q.with_entities(EmployeeTaxDeclaration.admin_id)
+        employees, paging = review_page(Admin.query.filter(Admin.id.in_(tenant_admin_ids()), ~Admin.id.in_(submitted_ids),
                                         Admin.id.in_(db.select(CTCBreakup.admin_id).where(
                                             db.or_(CTCBreakup.effective_from.is_(None), CTCBreakup.effective_from <= end))),
                                         db.or_(Admin.doj.is_(None), Admin.doj <= end),
                                         db.or_(Admin.exit_date.is_(None), Admin.exit_date >= start))
-                     .order_by(Admin.id).offset((page - 1) * 50).limit(51).all())
-        return jsonify(success=True, has_more=len(employees) > 50, conflict_count=len(duplicates),
+                     .order_by(Admin.id))
+        return jsonify(success=True, **paging, conflict_count=len(duplicates),
                        declarations=[dict(admin_id=emp.id, financial_year=_fy_display(fy), status="missing",
                                           employee={"employee_name": emp.first_name, "employee_id": emp.emp_id,
-                                                    "department": emp.emp_type}) for emp in employees[:50]])
+                                                    "department": emp.emp_type}) for emp in employees])
     if status == "conflicts":
         q = q.filter(EmployeeTaxDeclaration.admin_id.in_(duplicates))
+    elif status in ("returned_to_employee", "returned_to_accounts"):
+        # A returned proof leaves the initial declaration approved.
+        proof_status = "rejected" if status == "returned_to_employee" else "returned"
+        q = q.filter(db.or_(
+            EmployeeTaxDeclaration.status == status,
+            db.and_(EmployeeTaxDeclaration.status == "approved",
+                    EmployeeTaxDeclaration.final_proof_status == proof_status),
+        ))
     elif status == "reconciliation":
         q = q.filter(EmployeeTaxDeclaration.status == "approved",
                      db.func.coalesce(EmployeeTaxDeclaration.final_proof_status, "") != "approved")
@@ -1566,21 +1590,13 @@ def list_tax_declarations_review():
         )
     elif status and status != "all":
         q = q.filter(EmployeeTaxDeclaration.status == status)
-    if fy:
-        q = q.filter(EmployeeTaxDeclaration.financial_year.in_(year_keys(fy)))
-
-    page = max(1, request.args.get("page", 1, type=int))
-    duplicates = set()
-    if fy:
-        duplicates = {key for key, in q.filter(EmployeeTaxDeclaration.financial_year.in_(year_keys(fy))).with_entities(
-            EmployeeTaxDeclaration.admin_id).group_by(EmployeeTaxDeclaration.admin_id).having(db.func.count() > 1)}
-    rows = q.order_by(
+    rows, paging = review_page(q.order_by(
         EmployeeTaxDeclaration.submitted_at.desc(),
         EmployeeTaxDeclaration.id.desc(),
-    ).offset((page - 1) * 50).limit(51).all()
+    ))
 
     out = []
-    for row in rows[:50]:
+    for row in rows:
         admin = Admin.query.get(row.admin_id)
         payload = row.to_dict()
         payload["employee"] = _employee_info(admin) if admin else {}
@@ -1589,7 +1605,7 @@ def list_tax_declarations_review():
         payload["payroll_basis"] = "Duplicate year - reconcile before payroll" if row.admin_id in duplicates else _payroll_label(row)
         out.append(payload)
 
-    return jsonify({"success": True, "declarations": out, "has_more": len(rows) > 50,
+    return jsonify({"success": True, "declarations": out, **paging,
                     "conflict_count": len(duplicates)}), 200
 
 
@@ -1721,6 +1737,8 @@ def amend_tax_declaration(decl_id: int):
         }), 400
 
     row = _declaration_in_tenant_or_404(decl_id)
+    if row.admin_id == viewer.id:
+        return jsonify(success=False, message="You cannot unlock your own declaration."), 403
     if (row.status or "").lower() != "approved":
         return jsonify({
             "success": False,

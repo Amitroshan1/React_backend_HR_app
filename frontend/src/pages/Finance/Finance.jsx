@@ -1,11 +1,19 @@
 import {LoanReviews} from "../IT/LoanCases";
 import { OpeningBalances } from "./OpeningBalances";
+import { ReportHeader, ReportEmpty, ReportPages } from "./FinanceReport";
 import { SettlementQueue } from "./SettlementQueue";
+import { PurchaseView } from "./PurchaseView";
 import { useCallback, useEffect, useState } from "react";
 import {
   ArrowLeft,
+  Download,
+  Search,
+  ArrowRight,
+  RefreshCw,
+  X,
   ArrowUpRight,
   BadgeIndianRupee,
+  CalendarCheck,
   BookOpen,
   FileSpreadsheet,
   Receipt,
@@ -254,18 +262,22 @@ function FinanceHome({ summary, onOpen }) {
 
 function CtcApprovalsView() {
   const [review, setReview] = useState(null);
+  const [loading, setLoading] = useState(true);
   const [items, setItems] = useState([]);
   const [error, setError] = useState("");
   const [busyId, setBusyId] = useState(null);
   const [reason, setReason] = useState("");
 
   const load = useCallback(async () => {
+    setLoading(true);
     try {
       const data = await readJson(await fetch(`${API}/ctc-approvals`, { headers: authHeaders() }));
       setItems(data.items || []);
       setError("");
     } catch (err) {
       setError(err.message || "Could not load CTC queue");
+    } finally {
+      setLoading(false);
     }
   }, []);
 
@@ -293,15 +305,23 @@ function CtcApprovalsView() {
   };
 
   return (
-    <div className="finx-panel">
-      <h2>CTC approval queue</h2>
-      <button type="button" className="finx-btn" disabled={busyId !== null} onClick={() => {setReview(null); setReason(""); load();}}>Refresh queue</button>
-      <p className="finx-queue-hint">
-        Approving publishes live CTC for payroll, annexure PDF, and TDS. Rejecting leaves the last approved structure in place.
-      </p>
-      {error ? <p className="finx-error">{error}</p> : null}
-      {review && <section className="fin-review">
-        <h3>{review.employee_name || review.pack_id} · {review.emp_id || "Company policy"}</h3>
+    <div className="finx-panel ctc-queue">
+      <div className="ctc-heading">
+        <span className="ctc-icon"><ShieldCheck size={23} aria-hidden="true" /></span>
+        <h2>CTC approval queue</h2>
+        <button type="button" className="finx-btn ctc-refresh" disabled={loading || busyId !== null}
+          onClick={() => { setReview(null); setReason(""); load(); }}>
+          <RefreshCw size={16} aria-hidden="true" /> {loading ? "Refreshing…" : "Refresh queue"}
+        </button>
+      </div>
+      <p className="ctc-hint">Approval updates payroll, the CTC annexure PDF and TDS. Rejection keeps the last approved structure.</p>
+      {error && <p className="finx-error" role="alert">{error}</p>}
+      {review && <section className="fin-review" id="ctc-review" aria-label="Review CTC">
+        <div className="ctc-heading">
+          <h3>{review.employee_name || review.pack_id} · {review.emp_id || "Company policy"}</h3>
+          <button type="button" className="finx-btn ctc-close" aria-label="Close review" disabled={busyId !== null}
+            onClick={() => { setReview(null); setReason(""); setError(""); }}><X size={17} /></button>
+        </div>
         <p>Effective {review.effective_from || "on approval"} · Submitted by #{review.submitted_by_admin_id}</p>
         <p>{review.note || "No revision note"}</p>
         <div className="fin-metrics">
@@ -315,34 +335,41 @@ function CtcApprovalsView() {
         </div>
         <Decision busy={busyId !== null} reason={reason} setReason={setReason} onDecision={action => decide(review.id, action)} />
       </section>}
-      <table className="finx-table">
+      <table className="finx-table" aria-label="CTC requests" aria-busy={loading}>
         <thead>
           <tr>
             <th>Subject</th>
-            <th>Kind</th>
+            <th>Request type</th>
             <th>Status</th>
-            <th>Old CTC</th>
-            <th>New CTC</th>
-            <th></th>
+            <th>Current CTC</th>
+            <th>Proposed CTC</th>
+            <th>Action</th>
           </tr>
         </thead>
         <tbody>
           {items.length === 0 ? (
-            <tr><td colSpan={6}>No CTC drafts waiting.</td></tr>
+            <tr><td className="ctc-empty" colSpan={6} role="status">{loading ? "Loading requests…" : error ? "Queue unavailable" : "No CTC requests awaiting review."}</td></tr>
           ) : items.map((row) => (
-            <tr key={row.id}>
-              <td>
+            <tr key={row.id} className={review?.id === row.id ? "ctc-selected" : ""}>
+              <td className="ctc-subject">
                 {row.kind === "statutory_adopt"
                   ? `Adopt ${row.pack_id || "pack"}${row.recalc_count ? ` + ${row.recalc_count} recalc` : ""}`
                   : `${row.employee_name || "Employee"} ${row.emp_id ? `(${row.emp_id})` : ""}`}
               </td>
-              <td>{String(row.kind || "").replaceAll("_", " ")}</td>
-              <td>{String(row.status || "").replaceAll("_", " ")}</td>
-              <td>{row.old_annual_ctc ? inr(row.old_annual_ctc) : "—"}</td>
-              <td>{row.new_annual_ctc ? inr(row.new_annual_ctc) : "—"}</td>
+              <td data-label="Request type">{row.kind === "statutory_adopt" ? "Statutory update" : row.kind === "employee_ctc" ? "Employee CTC" : String(row.kind || "").replaceAll("_", " ")}</td>
+              <td data-label="Status"><span className="ctc-status">{row.status === "pending_finance" ? "Pending Finance" : String(row.status || "").replaceAll("_", " ")}</span></td>
+              <td data-label="Current CTC">{row.old_annual_ctc != null ? inr(row.old_annual_ctc) : "—"}</td>
+              <td data-label="Proposed CTC">{row.new_annual_ctc != null ? inr(row.new_annual_ctc) : "—"}</td>
               <td>
                 {row.status === "pending_finance" ? (
-                  <button type="button" className="finx-btn" disabled={busyId !== null} onClick={() => { setReview(row); setReason(""); setError(""); }}>Review</button>
+                  <button type="button" className="finx-btn ctc-open" disabled={loading || busyId !== null}
+                    aria-expanded={review?.id === row.id} aria-controls={review ? "ctc-review" : undefined}
+                    onClick={() => {
+                      if (review?.id !== row.id) { setReview(row); setReason(""); setError(""); }
+                      requestAnimationFrame(() => document.getElementById("ctc-review")?.scrollIntoView({ block: "nearest" }));
+                    }}>
+                    Review <ArrowRight size={16} aria-hidden="true" />
+                  </button>
                 ) : (
                   <span>Waiting on {String(row.status || "").replaceAll("_", " ")}</span>
                 )}
@@ -357,6 +384,7 @@ function CtcApprovalsView() {
 
 function PayrollBatchQueue() {
   const [acknowledged,setAcknowledged] = useState(false);
+  const [loading, setLoading] = useState(true);
   const [items, setItems] = useState([]);
   const [detail, setDetail] = useState(null);
   const [error, setError] = useState("");
@@ -364,12 +392,15 @@ function PayrollBatchQueue() {
   const [reason, setReason] = useState("");
 
   const load = useCallback(async () => {
+    setLoading(true);
     try {
       const data = await readJson(await fetch(`${API}/payroll-batches`, { headers: authHeaders() }));
       setItems(data.items || []);
       setError("");
     } catch (err) {
       setError(err.message || "Could not load payroll queue");
+    } finally {
+      setLoading(false);
     }
   }, []);
 
@@ -413,39 +444,47 @@ function PayrollBatchQueue() {
   };
 
   return (
-    <div className="finx-panel">
-      <h2>Payroll approval queue</h2>
-      <button type="button" className="finx-btn" disabled={busyId !== null} onClick={() => {setDetail(null); setReason(""); load();}}>Refresh queue</button>
-      <p className="finx-queue-hint">
-        Approve or reject a circle and department batch. The notice mail does not include employee names or amounts.
-      </p>
-      {error ? <p className="finx-error">{error}</p> : null}
-      <table className="finx-table">
+    <div className="prq fin-report payroll-queue">
+      <ReportHeader icon={<FileSpreadsheet />} title="Payroll approval queue" action={
+        <button type="button" disabled={loading || busyId !== null} onClick={() => {setDetail(null); setReason(""); load();}}>
+          <RefreshCw size={16} /> Refresh queue
+        </button>
+      }>
+        Review payroll batches by circle and department. Email notifications omit employee names and amounts.
+      </ReportHeader>
+      {error && <p role="alert">{error}</p>}
+      {loading ? <p role="status">Loading payroll batches…</p> : items.length === 0 ? (
+        !error && <ReportEmpty icon={<FileSpreadsheet />}>No payroll batches waiting.</ReportEmpty>
+      ) : (
+      <div className="fin-scroll">
+      <table className="finx-table payroll-batches report-cards">
         <thead>
           <tr>
             <th>Circle</th>
             <th>Department</th>
             <th>Month</th>
             <th>Employees</th>
-            <th></th>
+            <th>Action</th>
           </tr>
         </thead>
         <tbody>
-          {items.length === 0 ? (
-            <tr><td colSpan={5}>No payroll batches waiting.</td></tr>
-          ) : items.map((row) => (
-            <tr key={row.id}>
-              <td>{row.circle}</td>
-              <td>{row.emp_type}</td>
-              <td>{row.month} {row.year}</td>
-              <td>{row.member_count}</td>
+          {items.map((row) => (
+            <tr key={row.id} className={detail?.batch?.id === row.id ? "batch-selected" : ""}>
+              <td data-label="Circle"><strong>{row.circle}</strong></td>
+              <td data-label="Department">{row.emp_type}</td>
+              <td data-label="Month">{row.month} {row.year}</td>
+              <td data-label="Employees">{row.member_count}</td>
               <td>
-                <button type="button" className="finx-btn" disabled={busyId !== null} onClick={() => openDetail(row.id)}>Review</button>
+                <button type="button" disabled={busyId !== null} onClick={() => openDetail(row.id)}>
+                  {busyId === row.id && !detail ? "Loading…" : "Review"} <ArrowRight size={16} />
+                </button>
               </td>
             </tr>
           ))}
         </tbody>
       </table>
+      </div>
+      )}
       {detail?.batch && <section className="fin-review">
         <h3>{detail.batch.circle} · {detail.batch.emp_type} · {detail.batch.month} {detail.batch.year}</h3>
         <div className="fin-metrics">
@@ -487,8 +526,8 @@ function flags(row) {
 function Decision({busy, reason, setReason, onDecision, manual=false, acknowledged=false}) {
   return <div className="fin-decision">
     <input aria-label="Decision reason" maxLength={500} placeholder={manual ? "Enter review reason or evidence reference" : "Reason required for rejection"} value={reason} onChange={event => setReason(event.target.value)} />
-    <button type="button" className="finx-btn finx-btn--no" disabled={busy || !reason.trim()} onClick={() => onDecision("reject")}>Reject</button>
-    <button type="button" className="finx-btn finx-btn--ok" disabled={busy || (manual && (!acknowledged || !reason.trim()))} onClick={() => onDecision("approve")}>Approve reviewed amounts</button>
+    <button type="button" className="finx-btn finx-btn--no decline" disabled={busy || !reason.trim()} onClick={() => onDecision("reject")}>Reject</button>
+    <button type="button" className="finx-btn finx-btn--ok approve" disabled={busy || (manual && (!acknowledged || !reason.trim()))} onClick={() => onDecision("approve")}>Approve reviewed amounts</button>
   </div>;
 }
 
@@ -509,22 +548,27 @@ function Reconciliation() {
   },[period,page]);
   const columns = {payroll_tds:"Payroll TDS",computed:"Calculated",taxable_income:"Taxable income",deductions:"Exemptions & deductions",
     annual_tax:"Annual tax",ytd_tds:"Credited TDS",previous_tds:"Earlier employer",remaining_tax:"Remaining",excess_withheld:"Excess"};
-  return <section className="finx-panel">
-    <h2>TDS reconciliation</h2>
-    <label className="fin-decision">Payroll month<input type="month" value={period} onChange={e => {setPeriod(e.target.value);setPage(1);}} /></label>
-    <p>Payroll TDS and calculated TDS are saved monthly amounts. Annual figures use the latest approved inputs and all credited payroll for that tax year.</p>
-    {error && <p role="alert" className="finx-error">{error}</p>}
+  return <section className="prq fin-report">
+    <ReportHeader icon={<Receipt />} title="TDS reconciliation" action={
+      <label>Payroll month<input type="month" value={period} onChange={e => {setPeriod(e.target.value);setPage(1);}} /></label>
+    }>
+      Payroll TDS and calculated TDS are saved monthly amounts. Annual figures use the latest approved inputs and all credited payroll for that tax year.
+    </ReportHeader>
+    {!period && <p>Select a payroll month to see the reconciliation.</p>}
+    {error && <p role="alert">{error}</p>}
     {period && !error && !data && <p>Calculating…</p>}
-    {data && <><div className="fin-scroll"><table className="finx-table"><thead><tr><th>Employee</th><th>Basis / proof</th>
+    {data && <>{data.items.length ? <div className="fin-scroll"><table className="finx-table report-tds"><thead><tr><th>Employee</th><th>Basis / proof</th>
       {Object.values(columns).map(name => <th key={name}>{name}</th>)}</tr></thead>
-      <tbody>{data.items.map(row => <tr key={row.id}><td>{row.employee} · {row.emp_id}<br />{row.credited ? "Credited" : "Unpaid"}
-        {Math.abs(Number(row.payroll_tds)-Number(row.computed)) > .005 && <strong> · Override</strong>}</td>
+      <tbody>{data.items.map(row => <tr key={row.id}><td><strong>{row.employee}</strong> · {row.emp_id}
+        <div className="prq-tags">
+          <span className={row.credited ? "received" : "pending_manager"}>{row.credited ? "Credited" : "Unpaid"}</span>
+          {Math.abs(Number(row.payroll_tds)-Number(row.computed)) > .005 && <span>Override</span>}
+        </div></td>
         <td>{row.warning || [row.basis,row.proof].filter(Boolean).join(" / ")}</td>
         {Object.keys(columns).map(key => <td key={key}>{row[key] == null ? "—" : inr(row[key])}</td>)}</tr>)}</tbody>
     </table></div>
-    {!data.items.length && <p>No saved payroll for this month.</p>}
-    <div className="fin-decision"><button className="finx-btn" disabled={page===1} onClick={()=>setPage(page-1)}>Previous</button>
-    Page {page}<button className="finx-btn" disabled={!data.has_more} onClick={()=>setPage(page+1)}>Next</button></div></>}
+    : <ReportEmpty icon={<Receipt />}>No saved payroll for this month.</ReportEmpty>}
+    <ReportPages page={page} setPage={setPage} hasMore={data.has_more} /></>}
   </section>;
 }
 
@@ -544,36 +588,42 @@ function FinanceHistory() {
       .catch(err => { if (active) setError(err.message); });
     return () => { active = false; };
   }, [page,kind,ref]);
-  return <section className="finx-panel">
-    <h2>Decision & payment history</h2>
-    <form className="fin-decision" onSubmit={event => { event.preventDefault(); setRef(event.currentTarget.elements.reference.value.trim()); setPage(1); }}>
+  return <section className="prq fin-report">
+    <ReportHeader icon={<ScrollText />} title="Decision & payment history">
+      Filter decisions by record type or search for an exact payment reference.
+    </ReportHeader>
+    <form className="prq-filters" onSubmit={event => { event.preventDefault(); setRef(event.currentTarget.elements.reference.value.trim()); setPage(1); }}>
+      <label>Record type
       <select aria-label="Record type" value={kind} onChange={e => {setKind(e.target.value); setPage(1);}}>
         <option value="">All records</option><option value="opening">Opening balances</option><option value="ctc">CTC</option><option value="payroll">Payroll</option><option value="settlement">Settlements</option><option value="claim">Claims</option><option value="purchase">Purchases</option>
-      </select>
-      <input name="reference" aria-label="Payment reference" placeholder="Exact payment reference" />
-      <button className="finx-btn">Search</button>
+      </select></label>
+      <label>Payment reference
+        <input name="reference" type="search" placeholder="Exact payment reference" />
+      </label>
+      <button className="approve"><Search size={16} /> Search</button>
     </form>
-    {error && <p role="alert" className="finx-error">{error}</p>}
+    {error && <p role="alert">{error}</p>}
     {!result && !error && <p>Loading history…</p>}
-    {result && <><div className="fin-scroll"><table className="finx-table"><thead><tr>
+    {result && <>{result.items.length ? <div className="fin-scroll"><table className="finx-table"><thead><tr>
       {["Recorded","Record","Decision","User ID","Payment date","Reference","Reason"].map(x => <th key={x}>{x}</th>)}
     </tr></thead><tbody>{result.items.map((row,i) => <tr key={i}>
       <td>{new Date(row.created_at).toLocaleString("en-IN")}</td><td>{row.kind} #{row.record_id}</td><td>{row.action}</td><td>{row.actor_id}</td>
       <td>{row.payment_date || "—"}</td><td>{row.reference || "—"}</td><td>{row.reason || "—"}</td>
     </tr>)}</tbody></table></div>
-    {!result.items.length && <p>No matching records.</p>}
-    <div className="fin-decision"><button className="finx-btn" disabled={page === 1} onClick={() => setPage(page-1)}>Previous</button>Page {page}
-    <button className="finx-btn" disabled={!result.has_more} onClick={() => setPage(page+1)}>Next</button></div></>}
+    : <ReportEmpty icon={<ScrollText />}>No matching records.</ReportEmpty>}
+    <ReportPages page={page} setPage={setPage} hasMore={result.has_more} /></>}
   </section>;
 }
 
 function PayrollView() {
+  const [loading, setLoading] = useState(true);
   const [rows, setRows] = useState([]);
   const [extras, setExtras] = useState([]);
   const [label, setLabel] = useState("");
   const [error, setError] = useState("");
 
   const load = useCallback(async () => {
+    setLoading(true);
     try {
       const payroll = await readJson(await fetch(`${API}/payroll`, { headers: authHeaders() }));
       const extra = await readJson(await fetch(`${API}/extra-payments`, { headers: authHeaders() }));
@@ -583,61 +633,77 @@ function PayrollView() {
       setError("");
     } catch (err) {
       setError(err.message || "Could not load payroll");
+    } finally {
+      setLoading(false);
     }
   }, []);
 
   useRefreshOnNavigate(load);
 
   return (
-    <div className="finx-panel">
-      <h2>Payroll cost {label}</h2>
-      {error ? <p className="finx-error">{error}</p> : null}
-      <table className="finx-table">
-        <thead>
-          <tr>
-            <th>Department</th>
-            <th>Employees on payroll</th>
-            <th>Gross</th>
-            <th>Net</th>
-          </tr>
-        </thead>
-        <tbody>
-          {rows.length === 0 ? (
-            <tr><td colSpan={4}>No payroll rows for this month yet.</td></tr>
-          ) : rows.map((row) => (
-            <tr key={row.department}>
-              <td>{row.department}</td>
-              <td>{row.employees}</td>
-              <td>{inr(row.gross)}</td>
-              <td>{inr(row.net)}</td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
-      <h3>Extra approval payment</h3>
-      <table className="finx-table">
-        <thead>
-          <tr>
-            <th>Employee</th>
-            <th>Dates</th>
-            <th>Days</th>
-            <th>Approved on</th>
-          </tr>
-        </thead>
-        <tbody>
-          {extras.length === 0 ? (
-            <tr><td colSpan={4}>No late leave approvals this month.</td></tr>
-          ) : extras.map((row) => (
-            <tr key={row.id}>
-              <td>{row.employee_name} {row.emp_id ? `(${row.emp_id})` : ""}</td>
-              <td>{row.start_date} to {row.end_date}</td>
-              <td>{row.days}</td>
-              <td>{row.approved_on}</td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
-    </div>
+    <section className="prq fin-report payroll-cost">
+      <ReportHeader icon={<BadgeIndianRupee />} title={`Payroll cost ${label}`.trim()} action={
+        <button type="button" onClick={load} disabled={loading}>
+          <RefreshCw size={16} /> Refresh
+        </button>
+      }>
+        Review employee counts, gross pay and net pay by department.
+      </ReportHeader>
+      {loading ? <p role="status">Loading payroll costs…</p> : error ? <p role="alert">{error}</p> : (
+        <>
+          {rows.length ? (
+            <div className="fin-scroll">
+              <table className="finx-table report-cards cost-departments">
+                <thead>
+                  <tr>
+                    <th>Department</th>
+                    <th>Employees on payroll</th>
+                    <th>Gross</th>
+                    <th>Net</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {rows.map((row) => (
+                    <tr key={row.department}>
+                      <td data-label="Department">{row.department}</td>
+                      <td data-label="Employees on payroll">{row.employees}</td>
+                      <td data-label="Gross">{inr(row.gross)}</td>
+                      <td data-label="Net">{inr(row.net)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          ) : <ReportEmpty icon={<BadgeIndianRupee />}>No payroll rows for this month yet.</ReportEmpty>}
+
+          <h3 className="cost-subtitle">Extra approval payment</h3>
+          {extras.length ? (
+            <div className="fin-scroll">
+              <table className="finx-table report-cards cost-approvals">
+                <thead>
+                  <tr>
+                    <th>Employee</th>
+                    <th>Dates</th>
+                    <th>Days</th>
+                    <th>Approved on</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {extras.map((row) => (
+                    <tr key={row.id}>
+                      <td data-label="Employee">{row.employee_name} {row.emp_id ? `(${row.emp_id})` : ""}</td>
+                      <td data-label="Dates">{row.start_date} to {row.end_date}</td>
+                      <td data-label="Days">{row.days}</td>
+                      <td data-label="Approved on">{row.approved_on}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          ) : <ReportEmpty icon={<CalendarCheck />}>No late leave approvals this month.</ReportEmpty>}
+        </>
+      )}
+    </section>
   );
 }
 
@@ -717,98 +783,6 @@ function ExpenseView() {
   );
 }
 
-function PurchaseView() {
-  const [rows, setRows] = useState([]);
-  const [error, setError] = useState("");
-  const [busyId, setBusyId] = useState(null);
-  const [remarks, setRemarks] = useState({});
-  const [inbox, setInbox] = useState("pending");
-
-  const load = useCallback(async () => {
-    try {
-      const status = inbox === "pending" ? "pending_finance" : inbox === "manager" ? "pending_manager" : "";
-      const query = status ? `?inbox=finance&status=${status}` : "?inbox=finance";
-      const data = await readJson(await fetch(`/api/inventory-purchase${query}`, { headers: authHeaders() }));
-      setRows(data.requests || []);
-      setError("");
-    } catch (err) {
-      setError(err.message || "Could not load purchase requests");
-    }
-  }, [inbox]);
-
-  useRefreshOnNavigate(load, [inbox]);
-
-  const act = async (id, action) => {
-    try {
-      setBusyId(id);
-      await readJson(await fetch(`/api/inventory-purchase/${id}/finance-action`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json", ...authHeaders() },
-        body: JSON.stringify({ action, remarks: remarks[id] || "" }),
-      }));
-      await load();
-    } catch (err) {
-      setError(err.message || "Could not update this request");
-    } finally {
-      setBusyId(null);
-    }
-  };
-
-  return (
-    <div className="finx-panel">
-      <h2>Purchase requests</h2>
-      <p>IT and Inventory raise the same queue. You can see manager-pending items, but budget approval is only after the manager confirms.</p>
-      {error ? <p className="finx-error">{error}</p> : null}
-      <div className="finx-form" style={{ marginBottom: 16 }}>
-        <label>
-          Queue
-          <select value={inbox} onChange={(e) => setInbox(e.target.value)}>
-            <option value="pending">Waiting on finance</option>
-            <option value="manager">Waiting on manager</option>
-            <option value="all">All visible</option>
-          </select>
-        </label>
-      </div>
-      {rows.length === 0 ? <p>No purchase requests in this queue.</p> : null}
-      <ul className="finx-list">
-        {rows.map((row) => (
-          <li key={row.id}>
-            <div>
-              <strong>{row.request_no} · {row.title}</strong>
-              <span>{row.source_label || "Inventory"} · {row.requested_by_name} · {row.item_name || row.category} · Qty {[row.quantity, row.unit].filter((part) => part != null && part !== "").join(" ")}</span>
-              <span>{row.estimated_amount != null ? inr(row.estimated_amount) : "No estimate"} · {row.status_label}</span>
-              <span>{row.justification}</span>
-              {row.attachments?.length ? (
-                <span>
-                  {row.attachments.map((file) => (
-                    <a key={file.url || file.name} href={file.url} target="_blank" rel="noreferrer" style={{ marginRight: 8 }}>{file.name}</a>
-                  ))}
-                </span>
-              ) : null}
-              {row.status === "pending_finance" ? (
-                <textarea
-                  placeholder="Remark (required to reject)"
-                  value={remarks[row.id] || ""}
-                  onChange={(e) => setRemarks((current) => ({ ...current, [row.id]: e.target.value }))}
-                  rows={2}
-                />
-              ) : null}
-            </div>
-            <div className="finx-list-side">
-              {row.status === "pending_finance" ? (
-                <>
-                  <button type="button" disabled={busyId === row.id} onClick={() => act(row.id, "approve")}>Approve budget</button>
-                  <button type="button" disabled={busyId === row.id} onClick={() => act(row.id, "reject")}>Reject</button>
-                </>
-              ) : null}
-            </div>
-          </li>
-        ))}
-      </ul>
-    </div>
-  );
-}
-
 function ClientView() {
   const [departments, setDepartments] = useState([]);
   const [circles, setCircles] = useState([]);
@@ -874,11 +848,12 @@ function ClientView() {
   };
 
   return (
-    <div className="finx-panel">
-      <h2>Client attendance sheet</h2>
-      <p>This is the same sheet Accounts and HR download. Days that were not fully approved stay unpaid.</p>
-      {error ? <p className="finx-error">{error}</p> : null}
-      <div className="finx-form finx-form--client">
+    <div className="prq fin-report">
+      <ReportHeader icon={<FileSpreadsheet />} title="Client attendance sheet">
+        This is the same sheet Accounts and HR download. Days that were not fully approved stay unpaid.
+      </ReportHeader>
+      {error && <p role="alert">{error}</p>}
+      <div className="prq-filters">
         <label>
           Circle
           <select value={circle} onChange={(e) => setCircle(e.target.value)}>
@@ -901,7 +876,7 @@ function ClientView() {
           Month
           <input type="month" value={month} onChange={(e) => setMonth(e.target.value)} />
         </label>
-        <button type="button" disabled={busy} onClick={download}>{busy ? "Downloading…" : "Download"}</button>
+        <button className="approve" type="button" disabled={busy} onClick={download}><Download size={16} />{busy ? "Downloading…" : "Download"}</button>
       </div>
     </div>
   );

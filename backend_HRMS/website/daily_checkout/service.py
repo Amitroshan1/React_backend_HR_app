@@ -1141,6 +1141,57 @@ def pool_summary(unit):
     }
 
 
+def pool_members():
+    rows = it_query(ITAssetUnit).outerjoin(
+        DailyUnitHold, DailyUnitHold.asset_unit_id == ITAssetUnit.id
+    ).filter(ITAssetUnit.is_daily_pool.is_(True)).with_entities(
+        ITAssetUnit.id, ITAssetUnit.asset_name, ITAssetUnit.hw_type, ITAssetUnit.unit_code,
+        ITAssetUnit.serial_number, ITAssetUnit.is_daily_pool, ITAssetUnit.status,
+        ITAssetUnit.assigned_to_admin_id, ITAssetUnit.category, DailyUnitHold.request_id,
+    ).order_by(ITAssetUnit.asset_name, ITAssetUnit.id)
+    return [dict(pool_summary(row), state=(
+        "On loan" if row.request_id else "Available" if _pool_available(row) else "Unavailable"
+    )) for row in rows]
+
+
+def _pool_available(unit):
+    return ((unit.category or "Hardware").strip().lower() == "hardware"
+            and (unit.status or "").lower() == "available"
+            and unit.assigned_to_admin_id is None)
+
+
+def update_pool(data, actor_id):
+    from sqlalchemy.orm import defer
+    from ..itam.transition_service import record_transition
+
+    if not isinstance(data, dict):
+        raise DailyCheckoutError("Invalid pool changes")
+    add, remove = data.get("add", []), data.get("remove", [])
+    if not isinstance(add, list) or not isinstance(remove, list):
+        raise DailyCheckoutError("Expected lists of device IDs")
+    ids = add + remove
+    if (not ids or any(type(uid) is not int or not 0 < uid <= 2147483647 for uid in ids)
+            or len(set(ids)) != len(ids)):
+        raise DailyCheckoutError("Choose distinct devices")
+    units = it_query(ITAssetUnit).options(
+        defer(ITAssetUnit.photos_json), defer(ITAssetUnit.assignment_photos_json), defer(ITAssetUnit.custody_json)
+    ).filter(ITAssetUnit.id.in_(ids)).order_by(ITAssetUnit.id).with_for_update().all()
+    if len(units) != len(ids):
+        raise DailyCheckoutError("Device not found. Refresh the pool.", 404)
+    held = {row.asset_unit_id for row in DailyUnitHold.query.filter(
+        DailyUnitHold.asset_unit_id.in_(ids)).with_for_update()}
+    additions = set(add)
+    for unit in units:
+        if (unit.id in held or not _pool_available(unit)
+                or bool(unit.is_daily_pool) == (unit.id in additions)):
+            raise DailyCheckoutError(f"Device {unit.unit_code or unit.id} changed. Refresh the pool.", 409)
+    for unit in units:
+        unit.is_daily_pool = unit.id in additions
+        record_transition(action_code="LOAN_POOL", actor_admin_id=actor_id, asset_unit_id=unit.id,
+                          remark="Added to loan pool" if unit.is_daily_pool else "Removed from loan pool")
+    db.session.commit()
+
+
 def set_daily_pool(unit_id, enabled):
     from sqlalchemy.orm import load_only
 

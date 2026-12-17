@@ -1,5 +1,5 @@
 import { PaymentConfirmation } from "./PaymentConfirmation";
-import { useCallback, useState, useRef } from "react";
+import { useCallback, useEffect, useState, useRef } from "react";
 import {
   Building2,
   CalendarDays,
@@ -70,7 +70,19 @@ export function FinanceClaims() {
   const [loading, setLoading] = useState(true);
   const [busyId, setBusyId] = useState(null);
   const [excelId, setExcelId] = useState(null);
+  const [opening, setOpening] = useState(null);
+  const [bill, setBill] = useState(null);
+  const dialog = useRef(null);
 
+  useEffect(() => {
+    if (!bill) return;
+    const url = URL.createObjectURL(bill.blob);
+    const modal = dialog.current;
+    modal.querySelector("a").href = url;
+    modal.querySelector("iframe, img").src = url;
+    modal.showModal();
+    return () => URL.revokeObjectURL(url);
+  }, [bill]);
 
   const load = useCallback(async () => {
     const current = ++sequence.current;
@@ -149,20 +161,41 @@ export function FinanceClaims() {
     }
   };
 
-  const downloadFile = async (filePath) => {
+  const viewBill = async (filePath) => {
+    setError("");
+    setOpening(filePath);
     try {
-      const normalized = String(filePath || "").replace(/^\/+/, "");
-      const response = await fetch(`${API}/file/${normalized}`, { headers: authHeaders() });
-      if (!response.ok) throw new Error("Could not download the attachment");
+      const parts = filePath.replaceAll("\\", "/").split("/").filter(Boolean);
+      const name = parts.at(-1);
+      const response = await fetch(API + "/file/" + parts.map(encodeURIComponent).join("/"), { headers: authHeaders() });
+      if (!response.ok) {
+        const messages = {
+          401: "Your session has expired. Sign in again to view this bill.",
+          403: "You don’t have permission to view this bill.",
+          404: "This bill is unavailable. Ask the claimant to provide another copy.",
+        };
+        setError(messages[response.status] || "Could not open this bill. Please try again.");
+        return;
+      }
       const blob = await response.blob();
+      if (!blob.size || /^(text\/html|application\/json)/i.test(blob.type)) {
+        setError("The server did not return a bill. Refresh the page and try again.");
+        return;
+      }
+      if (/^(application\/pdf|image\/(png|jpeg|gif|webp|bmp))$/i.test(blob.type)) {
+        setBill({ blob, name });
+        return;
+      }
       const url = window.URL.createObjectURL(blob);
       const link = document.createElement("a");
       link.href = url;
-      link.download = normalized.split("/").pop() || "attachment";
+      link.download = name;
       link.click();
-      window.URL.revokeObjectURL(url);
-    } catch (err) {
-      setError(err.message || "Could not download the attachment");
+      setTimeout(() => URL.revokeObjectURL(url), 30000);
+    } catch {
+      setError("Could not open this bill. Check your connection and try again.");
+    } finally {
+      setOpening(null);
     }
   };
 
@@ -172,6 +205,18 @@ export function FinanceClaims() {
 
   return (
     <div className="fc">
+      {bill && (
+        <dialog ref={dialog} className="fc-bill" aria-label="Bill preview" onClose={() => setBill(null)}>
+          <header>
+            <strong title={bill.name}>{bill.name}</strong>
+            <a className="fc-btn" download={bill.name}>Download</a>
+            <button type="button" className="fc-link" aria-label="Close preview" onClick={() => dialog.current.close()}>
+              <X size={18} />
+            </button>
+          </header>
+          {bill.blob.type === "application/pdf" ? <iframe title="Bill PDF" /> : <img alt="Claim bill" />}
+        </dialog>
+      )}
       <header className="fc-head">
         <div>
           <h2>Claims</h2>
@@ -342,8 +387,8 @@ export function FinanceClaims() {
                               <td><span className={`fc-badge ${statusClass(item.status)}`}>{item.status || "Pending"}</span></td>
                               <td>
                                 {item.file_path ? (
-                                  <button type="button" className="fc-link" onClick={() => downloadFile(item.file_path)}>
-                                    <Paperclip size={14} /> View
+                                  <button type="button" className="fc-link" disabled={!!opening} onClick={() => viewBill(item.file_path)}>
+                                    <Paperclip size={14} /> {opening === item.file_path ? "Opening…" : "View"}
                                   </button>
                                 ) : <span className="fc-dash">—</span>}
                               </td>

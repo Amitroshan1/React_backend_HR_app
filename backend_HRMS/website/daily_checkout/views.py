@@ -370,6 +370,19 @@ def daily_pool(unit_id):
     return _handle(_run)
 
 
+@daily_checkout_bp.route("/pool", methods=["GET", "PATCH"])
+@jwt_required()
+def manage_pool():
+    if request.method == "GET":
+        return _ok({"units": svc.pool_members()})
+
+    def _run():
+        svc.update_pool(request.get_json(silent=True), _current_admin().id)
+        return _ok(message="Loan pool saved")
+
+    return _handle(_run)
+
+
 @daily_checkout_bp.route("/pool-units", methods=["GET"])
 @jwt_required()
 def pool_units():
@@ -382,8 +395,14 @@ def pool_units():
         db.func.lower(db.func.coalesce(ITAssetUnit.status, "")) == "available",
     )
     term = (request.args.get("q") or "").strip()
+    candidates = request.args.get("candidates") == "1"
+    if candidates:
+        if len(term) < 2:
+            return _ok({"units": [], "has_more": False})
+        q = q.filter(ITAssetUnit.is_daily_pool.isnot(True))
+        term = term.replace("!", "!!").replace("%", "!%").replace("_", "!_")
     if term:
-        q = q.filter(db.or_(*(column.ilike(f"%{term}%") for column in
+        q = q.filter(db.or_(*(column.ilike(f"%{term}%", escape="!" if candidates else None) for column in
                     (ITAssetUnit.asset_name, ITAssetUnit.unit_code, ITAssetUnit.serial_number, ITAssetUnit.hw_type))))
     page = max(1, request.args.get("page", 1, type=int))
     # Sorting full rows with photo JSON can exhaust MySQL's sort buffer (1038).

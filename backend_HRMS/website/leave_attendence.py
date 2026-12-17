@@ -323,7 +323,7 @@ def _resolve_admin_from_jwt():
 
 def _serialize_notice(resignation, admin=None):
     admin = admin or getattr(resignation, "admin", None)
-    notice_period_days = _notice_period_days(admin)
+    notice_period_days = getattr(resignation, "notice_period_days", None) or _notice_period_days(admin)
     if not resignation or not resignation.resignation_date:
         return {
             "notice_active": False,
@@ -1669,10 +1669,15 @@ def _create_separation_request(data):
                 "message": "Resignation can only be submitted for today's date.",
             }), 400
     resignation_date_obj = today
+    notice_days = _notice_period_days(admin)
+    if data.get("expected_notice_days", notice_days) != notice_days:
+        return jsonify(success=False, notice=_serialize_notice(None, admin),
+                       message="Your notice period changed. Review the updated dates before submitting."), 409
 
     resignation = Resignation(
         admin_id=admin.id,
         resignation_date=resignation_date_obj,
+        notice_period_days=notice_days,
         reason=reason,
         status="Pending",
     )
@@ -1697,6 +1702,7 @@ def _create_separation_request(data):
     return jsonify({
         "success": True,
         "resignation_id": resignation.id,
+        "notice": _serialize_notice(resignation, admin),
         "email_sent": bool(email_sent),
         "separation_email_sent": bool(email_sent),
         "separation_email_message": email_message or None,
@@ -1774,12 +1780,11 @@ def get_resignation_status():
         if resignation:
             applied_on = getattr(resignation, 'applied_on', None)
             created_at_str = isoformat_api(applied_on) if applied_on else None
-            notice_info = _serialize_notice(resignation)
-
             # Consider "already_submitted" only for active resignations (pending/approved).
             # After revoke/reject, the UI can reopen the form while still showing history.
             status = (resignation.status or "").strip()
             is_active = _is_active_resignation_status(status)
+            notice_info = _serialize_notice(resignation if is_active else None, admin)
 
             return jsonify({
                 "success": True,

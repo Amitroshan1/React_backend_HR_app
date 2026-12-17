@@ -10,6 +10,7 @@ class Resignation(db.Model):
     admin_id = db.Column(db.Integer, db.ForeignKey('admins.id'), nullable=False)
     admin = db.relationship('Admin', back_populates='resignations')
 
+    notice_period_days = db.Column(db.Integer, nullable=True)
     resignation_date = db.Column(db.Date, nullable=False)
     reason = db.Column(db.Text, nullable=False)
     status = db.Column(db.String(20), default='Pending')  # Pending, Approved, Rejected

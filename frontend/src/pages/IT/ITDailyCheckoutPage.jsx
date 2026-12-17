@@ -1,5 +1,5 @@
 import {LoanCases} from "./LoanCases";
-import { OfficerSignature, LoanPool, ReturnInspection } from "./LoanControls";
+import { OfficerSignature, ReturnInspection } from "./LoanControls";
 import { usePagedList } from "../../hooks/usePagedList";
 import React, { useState } from "react";
 import { useNavigate } from "react-router-dom";
@@ -105,6 +105,7 @@ export default function ITDailyCheckoutPage({ inventory = false }) {
               </>
             )}
           </p>
+          <button type="button" className="da-btn da-btn--primary" onClick={() => navigate(root + "/daily-checkout/pool")}>Manage loan pool</button>
         </header>
 
         <p className="da-sub">
@@ -112,7 +113,6 @@ export default function ITDailyCheckoutPage({ inventory = false }) {
         </p>
 
         <OfficerSignature />
-        <LoanPool />
         <div className="da-toolbar">
           <button type="button" className="da-btn da-btn--ghost" disabled={loading} onClick={() => loadInbox()}>Refresh</button>
           <div className="da-filters">

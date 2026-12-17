@@ -88,6 +88,7 @@ def _public_payload(offer: Offer, *, already_accepted: bool) -> dict:
         "candidate_name": cand.full_name if cand else None,
         "role_title": req.title if req else None,
         "circle": req.circle if req else None,
+        "notice_period_days": offer.notice_period_days,
         "annual_ctc": offer.annual_ctc,
         "joining_date": offer.joining_date.isoformat() if offer.joining_date else None,
         "accepted_at": isoformat_api(offer.accepted_at) if offer.accepted_at else None,

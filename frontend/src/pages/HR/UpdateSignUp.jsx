@@ -1,9 +1,8 @@
 import React, { useState, useCallback, useRef } from 'react';
-import { ArrowLeft, Search } from 'lucide-react';
-import { useRefreshOnNavigate } from '../../hooks/useRefreshOnNavigate';
+import { ArrowLeft, ArrowRight, Search, SearchX, Users } from 'lucide-react';
+import { useLocation } from 'react-router-dom';
 import './UpdateSignUp.css';
 import { getAccessToken } from "../../utils/authSession";
-import { notifyWarning } from "../../utils/notify";
 import { fetchWithTimeout } from "../../utils/networkStatus";
 
 const API_BASE = '/api/HumanResource';
@@ -20,19 +19,16 @@ export const UpdateSignUp = ({
   onPersistSearch,
   listRefreshKey = 0,
 }) => {
-  const hasSearchedRef = useRef(Boolean(persistedSearch?.employees?.length));
+  const { pathname, search } = useLocation();
+  const activeSearch = useRef(null);
+  const timer = useRef(null);
   const [filters, setFilters] = useState(() => ({
-    emp_type: persistedSearch?.filters?.emp_type ?? empTypeOptions[0] ?? EMP_TYPE_OPTIONS[0],
-    circle: persistedSearch?.filters?.circle ?? circleOptions[0] ?? CIRCLE_OPTIONS[0],
+    emp_type: persistedSearch?.filters?.emp_type ?? empTypeOptions[0] ?? '',
+    circle: persistedSearch?.filters?.circle ?? circleOptions[0] ?? '',
   }));
   const [employees, setEmployees] = useState(() => persistedSearch?.employees ?? []);
-  const [searchLoading, setSearchLoading] = useState(false);
+  const [searchLoading, setSearchLoading] = useState(true);
   const [searchError, setSearchError] = useState('');
-  const [emptyMessage, setEmptyMessage] = useState(() => persistedSearch?.emptyMessage || '');
-  const [hasSearched, setHasSearched] = useState(() => (
-    Boolean(persistedSearch?.emptyMessage)
-    || Array.isArray(persistedSearch?.employees)
-  ));
   const [detailLoadingEmail, setDetailLoadingEmail] = useState(null); // email of row being loaded
   const [detailError, setDetailError] = useState('');
 
@@ -41,91 +37,62 @@ export const UpdateSignUp = ({
     return token ? { Authorization: `Bearer ${token}` } : {};
   }, []);
 
-  const noEmployeeMessage = (empType, circle, apiMessage) => {
-    const fromApi = typeof apiMessage === "string" ? apiMessage.trim() : "";
-    if (fromApi) return fromApi;
-    return `No employee exists for ${empType} in ${circle}. Select a different department or circle and search again.`;
-  };
-
   const handleSearch = useCallback(async () => {
-    if (!filters.emp_type || !filters.circle) {
-      setSearchError("Select both department and circle to search.");
-      return;
-    }
-    setSearchError("");
-    setEmptyMessage("");
+    window.clearTimeout(timer.current);
+    activeSearch.current?.abort();
+    const controller = new AbortController();
+    activeSearch.current = controller;
+    setDetailError('');
+    setSearchError('');
     setSearchLoading(true);
     try {
-      const params = new URLSearchParams({
-        emp_type: filters.emp_type,
-        circle: filters.circle,
-      });
-      const res = await fetchWithTimeout(`${API_BASE}/employee/search?${params}`, {
+      const params = new URLSearchParams({ emp_type: filters.emp_type, circle: filters.circle });
+      const res = await fetchWithTimeout(API_BASE + '/employee/search?' + params, {
         headers: getAuthHeaders(),
+        signal: controller.signal,
       }, 15000);
-      const data = await res.json().catch(() => ({}));
-      const list = Array.isArray(data.employees) ? data.employees : [];
-      setEmployees(list);
-      setHasSearched(true);
-      hasSearchedRef.current = true;
-
-      if (list.length > 0) {
-        if (onPersistSearch) {
-          onPersistSearch({
-            filters: { emp_type: filters.emp_type, circle: filters.circle },
-            employees: list,
-            emptyMessage: "",
-          });
-        }
+      const data = await res.json();
+      if (controller.signal.aborted) return;
+      if (!res.ok || data.success === false || !Array.isArray(data.employees)) {
+        setSearchError(data.message || 'Search failed. Please try again.');
         return;
       }
-
-      const emptyMsg = noEmployeeMessage(filters.emp_type, filters.circle, data.message);
-      if (res.status === 401 || res.status === 403) {
-        setSearchError(data.message || "Please log in again to search employees.");
-      } else if (res.status >= 500) {
-        setSearchError(data.message || "Search failed. Please try again.");
-      } else {
-        setEmptyMessage(emptyMsg);
-        notifyWarning(emptyMsg);
-      }
-      if (onPersistSearch) {
-        onPersistSearch({
-          filters: { emp_type: filters.emp_type, circle: filters.circle },
-          employees: [],
-          emptyMessage: emptyMsg,
-        });
-      }
+      setEmployees(data.employees);
+      onPersistSearch?.({ filters: { emp_type: filters.emp_type, circle: filters.circle }, employees: data.employees });
     } catch (err) {
-      setEmployees([]);
-      setHasSearched(true);
-      hasSearchedRef.current = true;
-      setSearchError(err?.message || "Network error. Please try again.");
+      if (!controller.signal.aborted) {
+        setSearchError(err instanceof SyntaxError ? 'Search failed. Please try again.' : err?.message || 'Network error. Please try again.');
+      }
     } finally {
-      setSearchLoading(false);
+      if (!controller.signal.aborted) setSearchLoading(false);
     }
   }, [filters.emp_type, filters.circle, getAuthHeaders, onPersistSearch]);
 
-  useRefreshOnNavigate(() => {
-    if (hasSearchedRef.current || (persistedSearch?.employees?.length ?? 0) > 0) {
-      handleSearch();
-    }
-  }, [listRefreshKey]);
-
   React.useEffect(() => {
+    if (!empTypeOptions.length || !circleOptions.length) return;
     setFilters((prev) => ({
-      emp_type: prev.emp_type || empTypeOptions[0] || '',
-      circle: prev.circle || circleOptions[0] || '',
+      emp_type: empTypeOptions.includes(prev.emp_type) ? prev.emp_type : empTypeOptions[0] || '',
+      circle: circleOptions.includes(prev.circle) ? prev.circle : circleOptions[0] || '',
     }));
   }, [empTypeOptions, circleOptions]);
 
   React.useEffect(() => {
     if (!filters.emp_type || !filters.circle) return undefined;
-    const timer = window.setTimeout(() => {
-      handleSearch();
-    }, 250);
-    return () => window.clearTimeout(timer);
-  }, [filters.emp_type, filters.circle, handleSearch]);
+    const timeout = window.setTimeout(handleSearch, 250);
+    timer.current = timeout;
+    return () => {
+      window.clearTimeout(timeout);
+      activeSearch.current?.abort();
+    };
+  }, [filters.emp_type, filters.circle, handleSearch, pathname, search, listRefreshKey]);
+
+  function changeFilter(key, value) {
+    if (filters[key] === value) return;
+    setSearchLoading(true);
+    setSearchError('');
+    setDetailError('');
+    setFilters(prev => ({ ...prev, [key]: value }));
+  }
 
   const handleViewDetails = useCallback(async (emp) => {
     setDetailError('');
@@ -143,6 +110,7 @@ export const UpdateSignUp = ({
       const e = data.employee;
       if (onOpenSignupForEmployee) {
         onOpenSignupForEmployee({
+          notice_period_days: e.notice_period_days,
           user_name: e.user_name || '',
           first_name: e.first_name || '',
           email: e.email || '',
@@ -165,122 +133,71 @@ export const UpdateSignUp = ({
     }
   }, [getAuthHeaders, onOpenSignupForEmployee]);
 
-  // --- SEARCH VIEW ---
+  const ready = Boolean(filters.emp_type && filters.circle);
   return (
     <div className="update-signup-page">
-      <div className="content-container">
-        <button type="button" className="btn-back-nav" onClick={onBack}>
-          <ArrowLeft size={18} /> Back to Updates
+      <div className="us-shell">
+        <button type="button" className="us-back" onClick={onBack}>
+          <ArrowLeft size={17} /> Back to Updates
         </button>
-
-        <div className="search-filter-card">
-          <div className="search-card-header">
-            <h3>Search Employee</h3>
-            <p>Select filters to find employees</p>
+        <section className="us-card" aria-labelledby="us-heading">
+          <div className="us-heading">
+            <span className="us-icon"><Users size={23} /></span>
+            <div>
+              <h2 id="us-heading">Find an employee</h2>
+              <p>Choose a department and circle to view or update employee details.</p>
+            </div>
           </div>
-          <div className="filter-row">
-            <div className="filter-group">
-              <label>Department</label>
-              <select
-                value={filters.emp_type}
-                onChange={(e) => setFilters((f) => ({ ...f, emp_type: e.target.value }))}
-              >
-                {empTypeOptions.map((t) => (
-                  <option key={t} value={t}>{t}</option>
-                ))}
+          <div className="us-filters">
+            <label>Department
+              <select value={filters.emp_type} onChange={e => changeFilter('emp_type', e.target.value)}>
+                {empTypeOptions.map(t => <option key={t}>{t}</option>)}
               </select>
-            </div>
-            <div className="filter-group">
-              <label>Circle</label>
-              <select
-                value={filters.circle}
-                onChange={(e) => setFilters((f) => ({ ...f, circle: e.target.value }))}
-              >
-                {circleOptions.map((c) => (
-                  <option key={c} value={c}>{c}</option>
-                ))}
+            </label>
+            <label>Circle
+              <select value={filters.circle} onChange={e => changeFilter('circle', e.target.value)}>
+                {circleOptions.map(c => <option key={c}>{c}</option>)}
               </select>
-            </div>
-            <button
-              type="button"
-              className="btn-search-blue"
-              onClick={handleSearch}
-              disabled={searchLoading}
-            >
-              <Search size={18} /> {searchLoading ? 'Searching...' : 'Search'}
+            </label>
+            <button type="button" className="us-search" onClick={handleSearch} disabled={!ready || searchLoading}>
+              <Search size={18} /> {searchLoading && ready ? 'Searching…' : 'Search'}
             </button>
           </div>
-        </div>
-
-        {(searchError || detailError) && (
-          <div className="update-signup-banner update-signup-banner--error" role="alert">
-            {searchError || detailError}
+          <div className="us-results">
+            {!ready ? <p className="us-state">Select a department and circle.</p>
+              : searchLoading ? <p className="us-state" role="status">Finding employees…</p>
+              : searchError ? <p className="us-error" role="alert">{searchError}</p>
+              : employees.length === 0 ? (
+                <div className="us-state" role="status">
+                  <span className="us-icon"><SearchX size={25} /></span>
+                  <strong>No employees found</strong>
+                  <p>Try a different department or circle.</p>
+                </div>
+              ) : (
+                <>
+                  <h3 role="status">{employees.length} {employees.length === 1 ? 'employee' : 'employees'} found</h3>
+                  {detailError && <p className="us-error" role="alert">{detailError}</p>}
+                  <table aria-label="Matching employees">
+                    <thead><tr><th>Employee ID</th><th>First name</th><th>Action</th></tr></thead>
+                    <tbody>
+                      {employees.map(emp => (
+                        <tr key={emp.email}>
+                          <td>{emp.emp_id || '—'}</td>
+                          <td>{emp.first_name || '—'}</td>
+                          <td>
+                            <button type="button" className="us-view" onClick={() => handleViewDetails(emp)}
+                              disabled={detailLoadingEmail !== null}>
+                              {detailLoadingEmail === emp.email ? 'Opening…' : 'View details'} <ArrowRight size={15} />
+                            </button>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </>
+              )}
           </div>
-        )}
-
-        {hasSearched && employees.length === 0 && !searchLoading && !searchError && (
-          <div className="update-signup-banner update-signup-banner--empty" role="status">
-            {emptyMessage
-              || `No employee exists for ${filters.emp_type} in ${filters.circle}. Select a different department or circle and search again.`}
-          </div>
-        )}
-
-        {employees.length > 0 && (
-          <div className="results-card">
-            <div className="results-header">
-              <h3>Search Results</h3>
-              <p>{filters.emp_type} employees in {filters.circle}</p>
-            </div>
-            <div className="table-wrapper">
-              <table className="custom-table">
-                <thead>
-                  <tr>
-                    <th>Employee ID</th>
-                    <th>First Name</th>
-                    <th>Action</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {employees.map((emp) => (
-                    <tr key={emp.email}>
-                      <td>{emp.emp_id || '-'}</td>
-                      <td className="wrap-long">{emp.first_name || '-'}</td>
-                      <td>
-                        <button
-                          type="button"
-                          className="btn-view-details"
-                          onClick={() => handleViewDetails(emp)}
-                          disabled={detailLoadingEmail !== null}
-                        >
-                          {detailLoadingEmail === emp.email ? 'Opening...' : 'View Details'}
-                        </button>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          </div>
-        )}
-
-        {hasSearched && employees.length === 0 && !searchLoading && (
-          <div className="results-card results-card--empty" role="status">
-            <div className="results-header">
-              <h3>Search Results</h3>
-              <p>{filters.emp_type} employees in {filters.circle}</p>
-            </div>
-            <p className="results-empty-copy">
-              {emptyMessage
-                || `No employee exists for ${filters.emp_type} in ${filters.circle}. Select a different department or circle and search again.`}
-            </p>
-          </div>
-        )}
-
-        {!hasSearched && employees.length === 0 && !searchLoading && searchError === '' && (
-          <div className="search-hint">
-            <p>Select department and circle, then click Search to see results.</p>
-          </div>
-        )}
+        </section>
       </div>
     </div>
   );

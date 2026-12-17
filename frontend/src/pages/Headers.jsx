@@ -526,6 +526,8 @@ const defaultAvatar = `https://ui-avatars.com/api/?name=${username}&background=2
                 <div className="header-right">
                     <NavLink
                         to="/notifications"
+                        replace={pathLower === "/notifications"}
+                        state={pathLower === "/notifications" ? location.state : { fromNotificationBell: true }}
                         className="notification-shortcut"
                         aria-label={notificationUnreadCount ? `Notifications, ${notificationUnreadCount} unread` : "Notifications"}
                         title="Notifications"

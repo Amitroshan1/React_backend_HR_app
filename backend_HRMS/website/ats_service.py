@@ -206,6 +206,18 @@ def create_or_update_offer(candidate_id: int, data: dict) -> Offer:
     if not offer:
         offer = Offer(candidate_id=candidate_id)
         db.session.add(offer)
+    from .notice_settings import hiring_policy, validate_days
+    if "notice_period_days" in data:
+        days = validate_days(data["notice_period_days"])
+        if data.get("notice_source") in ("circle", "default"):
+            policy = hiring_policy(getattr(row.requisition, "circle", None), row.tenant_id)
+            if policy["days"] != days:
+                raise ValueError("Notice policy changed. Refresh and review the new notice period.")
+        if (offer.accepted_at or offer.acceptance_token_hash) and days != offer.notice_period_days:
+            raise ValueError("The notice period on an issued offer cannot be changed.")
+        offer.notice_period_days = days
+    elif not offer.notice_period_days and not (offer.accepted_at or offer.acceptance_token_hash):
+        offer.notice_period_days = hiring_policy(getattr(row.requisition, "circle", None), row.tenant_id)["days"]
     if "annual_ctc" in data:
         new_ctc = float(data["annual_ctc"]) if data.get("annual_ctc") is not None else None
         if new_ctc is not None:
@@ -291,6 +303,8 @@ def candidate_signup_payload(candidate_id: int) -> dict:
     return {
         "candidate_id": row.id,
         "signup": {
+            "notice_period_days": offer.notice_period_days if offer else None,
+            "notice_locked": bool(offer and offer.notice_period_days and (offer.accepted_at or offer.acceptance_token_hash)),
             "user_name": user_name,
             "first_name": row.full_name,
             "email": row.email,

@@ -100,6 +100,7 @@ export default function OfferAcceptPublic() {
                   <dd>₹ {Number(offer.annual_ctc).toLocaleString('en-IN')}</dd>
                 </>
               ) : null}
+              {offer.notice_period_days && <><dt>Notice period</dt><dd>{offer.notice_period_days} days</dd></>}
               {offer.joining_date ? (
                 <>
                   <dt>Joining date</dt>

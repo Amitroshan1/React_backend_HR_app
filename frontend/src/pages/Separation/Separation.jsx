@@ -1,6 +1,8 @@
 import React, { useState, useEffect } from 'react';
 import { useUser } from '../../components/layout/UserContext';
 import { Toast } from '../Wfh/ui/Toast';
+import { Link } from 'react-router-dom';
+import { ArrowLeft, CalendarCheck, CalendarDays, Clock3, Send, CheckCircle2 } from 'lucide-react';
 import './Separation.css';
 import { useRefreshOnNavigate } from '../../hooks/useRefreshOnNavigate';
 import { formatDate } from '../../utils/dateFormat';
@@ -8,7 +10,7 @@ import { getAccessToken } from "../../utils/authSession";
 
 const API_BASE_URL = '/api/leave';
 const SUBMIT_ENABLE_CHARS = 10;
-const NOTICE_CHARS = 500;
+
 
 function todayIsoIST() {
   return new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
@@ -24,7 +26,7 @@ function addDaysIso(isoDate, days) {
 
 const EMPTY_NOTICE = {
   notice_active: false,
-  notice_period_days: 30,
+  notice_period_days: null,
   notice_start_date: null,
   notice_end_date: null,
   days_left: 0,
@@ -152,7 +154,7 @@ export const Separation = () => {
       let json = {};
       try {
         json = text ? JSON.parse(text) : {};
-      } catch (e) {
+      } catch {
         throw new Error('The server could not complete this request. Please try again.');
       }
 
@@ -182,6 +184,7 @@ export const Separation = () => {
         if (updateStep) setStep('resignation');
       }
     } catch (err) {
+      if (updateStep) setStep('resignation');
       console.error('Error fetching resignation status:', err);
     } finally {
       if (updateStep) setLoading(false);
@@ -229,12 +232,14 @@ export const Separation = () => {
           'Content-Type': 'application/json',
         },
         body: JSON.stringify({
-          resignation_date: todayIsoIST(),
+          resignation_date: data.resignationDate,
+          expected_notice_days: notice.notice_period_days,
           reason: data.reason.trim(),
         }),
       });
       const json = await res.json().catch(() => ({}));
       if (!res.ok || !json.success) {
+        if (res.status === 409 && json.notice) setNotice(json.notice);
         throw new Error(json.message || 'Failed to submit separation');
       }
       setToast({
@@ -242,6 +247,8 @@ export const Separation = () => {
         message: json.message || 'Separation submitted successfully.',
         type: 'success',
       });
+      if (json.notice) setNotice(json.notice);
+      setResignation({ resignation_date: data.resignationDate, reason: data.reason.trim(), status: 'Pending' });
       await fetchResignationStatus(false);
       setStep('success');
     } catch (err) {
@@ -281,7 +288,7 @@ export const Separation = () => {
       let json = {};
       try {
         json = text ? JSON.parse(text) : {};
-      } catch (e) {
+      } catch {
         throw new Error(
           res.ok
             ? 'Resignation may have been revoked, but the server returned an empty response. Please refresh.'
@@ -301,7 +308,6 @@ export const Separation = () => {
       }
       window.dispatchEvent(new CustomEvent('resignation-revoked', { detail: json }));
       await fetchResignationStatus(false);
-      setFormData({});
       setStep('resignation');
     } catch (err) {
       setToast({
@@ -314,14 +320,6 @@ export const Separation = () => {
       setRevoking(false);
     }
   };
-
-  if (loading) {
-    return (
-      <div className="separation-page-wrapper">
-        <div className="separation-loading">Loading...</div>
-      </div>
-    );
-  }
 
   return (
     <div className="separation-page-wrapper">
@@ -336,6 +334,10 @@ export const Separation = () => {
       )}
 
       <div className="separation-card-container">
+        <Link className="separation-back" to="/dashboard">
+          <ArrowLeft size={17} aria-hidden="true" /> Back to dashboard
+        </Link>
+        {loading ? <div className="separation-loading" role="status">Loading…</div> : <>
         {step === 'policy' && (
           <div className="card slide-in warning">
             <h2>Resignation Policy</h2>
@@ -344,13 +346,15 @@ export const Separation = () => {
           </div>
         )}
 
-        {step === 'resignation' && (
+        {step === 'resignation' && !notice?.notice_period_days && <div className="resign-panel" role="alert">
+          Could not load your notice period. <button className="resign-button" onClick={() => fetchResignationStatus()}>Retry</button>
+        </div>}
+        {step === 'resignation' && notice?.notice_period_days && (
           <>
             <ResignationFormCard
               userName={userName}
               userEmail={userEmail}
               userDoj={userDoj}
-              userCircle={user?.circle || ''}
               noticePeriodDays={notice?.notice_period_days}
               onSubmit={handleApplySeparation}
               submitting={submitting}
@@ -384,47 +388,16 @@ export const Separation = () => {
         )}
 
         {step === 'success' && (
-          <div className="card slide-in success">
-            <h2>Request Submitted</h2>
-            <p>Your resignation has been successfully submitted. Manager and HR have been notified.</p>
-            {resignation && (
-              <div className="success-details">
-                <div className="detail-row">
-                  <span className="label">Submitted on:</span>
-                  <span className="value">{formatDate(resignation.resignation_date)}</span>
-                </div>
-                {notice?.notice_end_date && (
-                  <div className="detail-row">
-                    <span className="label">You will work until:</span>
-                    <span className="value">{formatDate(notice.notice_end_date)}</span>
-                  </div>
-                )}
-                <div className="detail-row">
-                  <span className="label">Reason:</span>
-                  <span className="value">{resignation.reason}</span>
-                </div>
-                <div className="detail-row">
-                  <span className="label">Submitted On:</span>
-                  <span className="value">{formatDate(resignation.created_at)}</span>
-                </div>
-                <div className="detail-row">
-                  <span className="label">Status:</span>
-                  <span className="value">{resignation.status || 'Pending'}</span>
-                </div>
-                {notice?.notice_active && (
-                  <>
-                    <div className="detail-row">
-                      <span className="label">Notice End:</span>
-                      <span className="value">{formatDate(notice.notice_end_date)}</span>
-                    </div>
-                    <div className="detail-row">
-                      <span className="label">Days Left:</span>
-                      <span className="value">{notice.days_left} day(s)</span>
-                    </div>
-                  </>
-                )}
-              </div>
-            )}
+          <div className="resign-panel">
+            <h1><CheckCircle2 size={25} /> Resignation submitted</h1>
+            {resignation && <>
+              <p className="resign-description">Request status · {resignation.status || 'Pending'}</p>
+              <NoticeSummary start={resignation.resignation_date} days={notice.notice_period_days}
+                end={notice.notice_end_date} finalDate={employeeOffboarding?.is_exited && employeeOffboarding.exit_date} />
+              {notice.notice_active && <p className="resign-description">{notice.days_left} {notice.days_left === 1 ? 'day' : 'days'} remaining</p>}
+              <h3>Reason for resignation</h3>
+              <p className="resign-reason">{resignation.reason}</p>
+            </>}
             {notice?.notice_active && notice?.can_revoke && (
               <div className="revoke-section">
                 <Button variant="danger" onClick={handleRevokeResignation} disabled={revoking}>
@@ -463,85 +436,78 @@ export const Separation = () => {
             )}
           </div>
         )}
+        </>}
       </div>
     </div>
   );
 };
 
-function ResignationFormCard({ userName, userEmail, userDoj, userCircle, noticePeriodDays, onSubmit, submitting }) {
-  const applyDate = todayIsoIST();
+const dateLabel = new Intl.DateTimeFormat('en-GB', {
+  day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC',
+});
+
+function NoticeSummary({ start, days, end, finalDate }) {
+  const lastDay = finalDate || end;
+  return (
+    <dl className="resign-dates" aria-label="Resignation dates">
+      <div>
+        <dt><CalendarDays /> Submission date</dt>
+        <dd><time dateTime={start}>{dateLabel.format(new Date(start))}</time></dd>
+      </div>
+      <div>
+        <dt><Clock3 /> Notice period</dt>
+        <dd>{days} {days === 1 ? 'day' : 'days'}</dd>
+      </div>
+      <div>
+        <dt><CalendarCheck /> Last working day</dt>
+        <dd>{lastDay ? <time dateTime={lastDay}>{dateLabel.format(new Date(lastDay))}</time> : 'Pending'}</dd>
+      </div>
+    </dl>
+  );
+}
+
+function ResignationFormCard({ userName, userEmail, userDoj, noticePeriodDays, onSubmit, submitting }) {
   const [reason, setReason] = useState('');
-  const [canSubmit, setCanSubmit] = useState(false);
-  const noticeDays =
-    noticePeriodDays || (String(userCircle).trim().toUpperCase() === 'NHQ' ? 90 : 30);
-  const lastWorkingDay = addDaysIso(applyDate, noticeDays);
+  const [applyDate, setApplyDate] = useState(todayIsoIST);
+  const lastWorkingDay = addDaysIso(applyDate, noticePeriodDays);
+  const count = reason.trim().length;
+  const initials = userName.trim().split(/\s+/).slice(0, 2).map(word => word[0]).join('').toUpperCase();
 
   useEffect(() => {
-    setCanSubmit(reason.trim().length >= SUBMIT_ENABLE_CHARS);
-  }, [reason]);
-
-  const handleSubmit = () => {
-    if (!canSubmit) return;
-    onSubmit({ resignationDate: applyDate, reason });
-  };
+    const refresh = () => setApplyDate(todayIsoIST());
+    const timer = window.setInterval(refresh, 30000);
+    window.addEventListener('focus', refresh);
+    return () => {
+      window.clearInterval(timer);
+      window.removeEventListener('focus', refresh);
+    };
+  }, []);
 
   return (
-    <div className="card slide-in large-form">
-      <div className="card-header">
-        <h3>Submit Resignation</h3>
-        <p>Complete this form. Nothing is saved until you confirm the resignation request.</p>
+    <section className="resign-panel" aria-labelledby="resign-title">
+      <h1 id="resign-title">Submit resignation</h1>
+      <p className="resign-description">Review your notice period and last working day before submitting your request.</p>
+      <div className="resign-profile">
+        <span className="resign-avatar" aria-hidden="true">{initials}</span>
+        <div><strong>{userName}</strong><span>{userEmail}</span></div>
+        <span className="resign-joined">Joined {userDoj}</span>
       </div>
-
-      <div className="info-pills">
-        <span className="pill">👤 {userName}</span>
-        <span className="pill">✉️ {userEmail}</span>
-        <span className="pill">📅 Joined: {userDoj}</span>
+      <NoticeSummary start={applyDate} days={noticePeriodDays} end={lastWorkingDay} />
+      <p className="resign-caption">Your last working day is calculated from today using your agreed notice period in calendar days.</p>
+      <label htmlFor="resign-reason">Reason for resignation <span aria-hidden="true">*</span></label>
+      <textarea id="resign-reason" rows={5} required disabled={submitting} aria-describedby="resign-help"
+        placeholder="Share your reason for leaving…" value={reason} onChange={event => setReason(event.target.value)} />
+      <div id="resign-help" className="resign-help">
+        <span>Minimum {SUBMIT_ENABLE_CHARS} characters</span>
+        <span>{count} {count === 1 ? 'character' : 'characters'}</span>
       </div>
-
-      <div className="statement-box">
-        I, <strong>{userName}</strong>, with the registered Email ID
-        <strong> {userEmail}</strong>, hereby formally submit my resignation and express my
-        intention to separate from this organization.
-      </div>
-
-      <label>Resignation submitted on</label>
-      <input
-        type="date"
-        className="noc-date-readonly"
-        value={applyDate}
-        readOnly
-        disabled
-        min={applyDate}
-        max={applyDate}
-      />
-      <p className="section-hint subtle">This is today. A future or past date cannot be selected.</p>
-
-      <label>You will work until</label>
-      <input type="date" className="noc-date-readonly" value={lastWorkingDay} readOnly disabled />
-      <p className="section-hint subtle">
-        Last working day is today plus your notice period ({noticeDays} days). This is shown for you
-        only — it is not a date you pick.
-      </p>
-
-      <label>Reason for Resignation *</label>
-      <textarea
-        rows="8"
-        placeholder="Explain your reason clearly and professionally..."
-        value={reason}
-        onChange={(e) => setReason(e.target.value)}
-      />
-
-      <div className={`char-count ${reason.length < NOTICE_CHARS ? 'error' : 'success'}`}>
-        {reason.length}/{NOTICE_CHARS} characters
-      </div>
-
-      <p className="section-hint">
-        Notice period: <strong>{noticeDays} days</strong>
-        {String(userCircle).trim().toUpperCase() === 'NHQ' ? ' for NHQ' : ' for your circle'}.
-      </p>
-      <Button onClick={handleSubmit} disabled={!canSubmit || submitting}>
-        {submitting ? 'Submitting…' : 'Apply for separation'}
-      </Button>
-    </div>
+      <footer className="resign-footer">
+        <p>Submitting this request formally notifies your manager and HR of your resignation.</p>
+        <button type="button" className="resign-button" disabled={count < SUBMIT_ENABLE_CHARS || submitting}
+          onClick={() => onSubmit({ resignationDate: applyDate, reason })}>
+          <Send size={16} /> {submitting ? 'Submitting…' : 'Submit resignation'}
+        </button>
+      </footer>
+    </section>
   );
 }

@@ -92,6 +92,16 @@ def private_uploads_root() -> str:
 
 def _upload_lookup_keys(rel: str) -> list[str]:
     """Stored keys plus common profile/tenant prefixes used by older rows."""
+    from .upload_tenancy import split_tenant_rel
+
+    prefix, inner = split_tenant_rel(rel)
+    if inner.startswith("expenses/"):
+        # Never substitute a same-named profile document for a missing receipt.
+        if prefix is not None:
+            return [rel]
+        from .upload_tenancy import tenant_upload_rel
+        return [rel, tenant_upload_rel(rel)]
+
     keys = [rel]
     base = rel.rsplit("/", 1)[-1]
     if "/" not in rel:
@@ -149,6 +159,10 @@ def resolve_upload_abs_path(rel: str) -> Optional[str]:
             continue
         if os.path.isfile(abs_path):
             return abs_path
+
+    from .upload_tenancy import split_tenant_rel
+    if split_tenant_rel(rel)[1].startswith("expenses/"):
+        return None
 
     # Last resort: find the stored filename under this tenant's upload folders.
     found = _find_upload_by_basename(rel.rsplit("/", 1)[-1], priv, static_root)
@@ -387,12 +401,12 @@ def authorize_upload_access(admin: Admin, rel: str, claims: Optional[dict] = Non
 
     if rel.lower().startswith("expenses/"):
         from .models.expense import ExpenseClaimHeader, ExpenseLineItem
-        from .tenant_context import tenant_admin_ids
-        names = [full_rel]
-        if full_rel == rel:
-            names.append(rel.split("/", 1)[1])
+        from .expense_utils import claim_attachment_keys
+        from .tenant_context import tenant_admin_ids, tenant_id_for_admin
+        names = claim_attachment_keys(full_rel)
         owners = ExpenseClaimHeader.query.join(ExpenseLineItem).filter(
-            ExpenseLineItem.Attach_file.in_(names), ExpenseClaimHeader.admin_id.in_(tenant_admin_ids())
+            ExpenseLineItem.Attach_file.in_(names),
+            ExpenseClaimHeader.admin_id.in_(tenant_admin_ids(tenant_id_for_admin(admin))),
         ).all()
         if not owners:
             return False, "Receipt not found"

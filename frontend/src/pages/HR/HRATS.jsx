@@ -5,6 +5,8 @@ import { formatDateDDMMYYYY } from '../../utils/dateFormat';
 import './OffboardingDashboard.css';
 import './HrUpdatesShared.css';
 import './HRATS.css';
+import { NoticePeriod } from './NoticePeriod';
+import { useNoticePeriod } from './useNoticePeriod';
 import { getAccessToken } from "../../utils/authSession";
 
 const HR_API_BASE = '/api/HumanResource';
@@ -24,6 +26,12 @@ export const HRATS = ({ onBack, onConvertToSignup, circleOptions = [], empTypeOp
   const [reqForm, setReqForm] = useState({ title: '', circle: '', emp_type: '', headcount: 1, description: '' });
   const [candForm, setCandForm] = useState({ full_name: '', email: '', mobile: '', requisition_id: '', notes: '' });
   const [offerForm, setOfferForm] = useState({ candidate_id: '', annual_ctc: '', joining_date: '', notes: '' });
+  const candidate = candidates.find(c => String(c.id) === offerForm.candidate_id);
+  const issued = Boolean(candidate?.offer?.accepted_at || candidate?.offer?.acceptance_pending);
+  const offerNotice = useNoticePeriod({
+    enabled: !!candidate, circle: candidate?.requisition_circle, allowNoCircle: true,
+    saved: candidate?.offer?.notice_period_days, choice: issued ? null : offerForm.noticeChoice,
+  });
   const [hireProgress, setHireProgress] = useState(null);
 
   const getAuthHeaders = useCallback(() => {
@@ -158,7 +166,8 @@ export const HRATS = ({ onBack, onConvertToSignup, circleOptions = [], empTypeOp
           annual_ctc: offerForm.annual_ctc ? Number(offerForm.annual_ctc) : null,
           joining_date: offerForm.joining_date || null,
           notes: offerForm.notes || null,
-          status: 'draft',
+          ...(!issued && { notice_period_days: offerNotice.days, notice_source: offerNotice.source }),
+          status: issued ? candidate.offer.status : 'draft',
         }),
       });
       const data = await res.json();
@@ -173,7 +182,15 @@ export const HRATS = ({ onBack, onConvertToSignup, circleOptions = [], empTypeOp
     }
   };
 
+  const unsavedNotice = id => {
+    if (String(id) !== offerForm.candidate_id || issued || offerForm.noticeChoice == null) return false;
+    if (offerNotice.days === candidate?.offer?.notice_period_days) return false;
+    setError('Save the changed notice period before continuing.');
+    return true;
+  };
+
   const downloadOfferLetter = async (candidateId) => {
+    if (unsavedNotice(candidateId)) return;
     try {
       const res = await fetch(`${HR_API_BASE}/ats/candidates/${candidateId}/offer-letter/pdf`, {
         headers: getAuthHeaders(),
@@ -196,6 +213,7 @@ export const HRATS = ({ onBack, onConvertToSignup, circleOptions = [], empTypeOp
   };
 
   const sendOfferEmail = async (candidateId) => {
+    if (unsavedNotice(candidateId)) return;
     try {
       const res = await fetch(`${HR_API_BASE}/ats/candidates/${candidateId}/offer/send`, {
         method: 'POST',
@@ -214,6 +232,7 @@ export const HRATS = ({ onBack, onConvertToSignup, circleOptions = [], empTypeOp
   };
 
   const convertToSignup = async (candidateId) => {
+    if (unsavedNotice(candidateId)) return;
     try {
       const res = await fetch(`${HR_API_BASE}/ats/candidates/${candidateId}/signup-payload`, {
         headers: getAuthHeaders(),
@@ -371,7 +390,7 @@ export const HRATS = ({ onBack, onConvertToSignup, circleOptions = [], empTypeOp
                         <td>{c.requisition_title || '—'}</td>
                         <td className="hr-ats-actions">
                           <button type="button" onClick={() => sendAssessment(c.id)} title="Send assessment"><Send size={14} /></button>
-                          <button type="button" onClick={() => setOfferForm((f) => ({ ...f, candidate_id: String(c.id), annual_ctc: c.offer?.annual_ctc || '', joining_date: c.offer?.joining_date || '' }))} title="Offer">₹</button>
+                          <button type="button" onClick={() => setOfferForm(() => ({ notes: c.offer?.notes || "", candidate_id: String(c.id), annual_ctc: c.offer?.annual_ctc || '', joining_date: c.offer?.joining_date || '' }))} title="Offer">₹</button>
                           {c.offer ? (
                             <>
                               <button type="button" onClick={() => downloadOfferLetter(c.id)} title="Download offer letter"><FileDown size={14} /></button>
@@ -396,9 +415,12 @@ export const HRATS = ({ onBack, onConvertToSignup, circleOptions = [], empTypeOp
             <h4>Offer for candidate #{offerForm.candidate_id}</h4>
             <input type="number" placeholder="Annual CTC" value={offerForm.annual_ctc} onChange={(e) => setOfferForm((f) => ({ ...f, annual_ctc: e.target.value }))} />
             <input type="date" value={offerForm.joining_date} onChange={(e) => setOfferForm((f) => ({ ...f, joining_date: e.target.value }))} />
+            {issued && !candidate?.offer?.notice_period_days ? <p>Issued before notice periods were recorded.</p> :
+              <NoticePeriod notice={offerNotice} savedLabel="Saved offer" locked={issued}
+                onChange={noticeChoice => setOfferForm(prev => ({ ...prev, noticeChoice }))} />}
             <textarea placeholder="Notes" value={offerForm.notes} onChange={(e) => setOfferForm((f) => ({ ...f, notes: e.target.value }))} rows={2} />
             <div className="hr-ats-offer-actions">
-              <button type="submit" className="hr-updates-primary" disabled={saving}>Save offer</button>
+              <button type="submit" className="hr-updates-primary" disabled={saving || !candidate || (!issued && !offerNotice.valid)}>Save offer</button>
               <button type="button" className="hr-updates-secondary" onClick={() => sendOfferEmail(Number(offerForm.candidate_id))}>Email offer</button>
               <button type="button" className="hr-updates-secondary" onClick={() => convertToSignup(Number(offerForm.candidate_id))}>
                 <UserPlus size={14} /> Sign Up

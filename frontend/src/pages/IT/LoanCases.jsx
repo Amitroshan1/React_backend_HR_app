@@ -1,7 +1,10 @@
-import React, {useEffect, useState} from "react";
+import {useEffect, useState} from "react";
+import {Check, ChevronDown, ChevronLeft, ChevronRight, ClipboardCheck, Download, Inbox, Laptop, RefreshCw, Search, Undo2} from "lucide-react";
+import {notifySuccess} from "../../utils/notify";
 import {getAccessToken} from "../../utils/authSession";
 import {formatDateTimeDDMMYYYY as time} from "../../utils/dateFormat";
 import "./LoanControls.css";
+import "../Finance/FinanceReview.css";
 
 const base="/api/it/daily-checkout";
 const reviews="/api/finance/loan-reviews";
@@ -26,14 +29,14 @@ async function api(url, body, file) {
   return data;
 }
 
-function CaseCard({item,staff,finance,reload,inventory}) {
+function CaseCard({item,staff,finance,reload,inventory,highlighted}) {
   const [action,setAction]=useState("");
   const [busy,setBusy]=useState(false);
   const [error,setError]=useState("");
   const extension=item.kind==="extension";
   const loss=["lost","stolen"].includes(item.kind);
   const url=(finance?reviews:base+"/cases")+"/"+item.id;
-  const actions=finance?{authorize:loss?"Authorize write-off":"Approve proposal",decline:"Return for investigation"}:
+  const actions=finance?{authorize:loss?"Authorize write-off":"Approve recovery",decline:"Return for investigation"}:
     !staff?(extension?{}:{respond:"Add response"}):
     extension && inventory?{}:extension?{approve:"Approve extension",reject:"Reject extension"}:
     item.status==="finance"?{}:{investigate:"Record investigation",resolve:"Resolve without recovery",
@@ -44,10 +47,63 @@ function CaseCard({item,staff,finance,reload,inventory}) {
     setBusy(true);setError("");
     try{
       await api(url,{...fields,action,version:item.version});
+      if(finance)notifySuccess(action==="decline"?"Case returned for investigation.":loss?"Write-off authorized.":"Recovery proposal approved.");
       setAction("");await reload();
     }catch(err){setError(err.message);}finally{setBusy(false);}
   }
   const download=(type,file)=>api(url+"/"+type,null,file).catch(err=>setError(err.message));
+  if(finance) return <article className="prq-row">
+    <div className="prq-line">
+      <div className="prq-tags">
+        <strong>{item.code}</strong>
+        <span className={loss?"loan-loss":"loan-recovery"}>{loss?"Write-off":"Recovery"}</span>
+        <span>{kinds[item.kind] || item.kind}</span>
+      </div>
+      <small>Reported {time(item.created_at)}</small>
+    </div>
+    <div className="prq-line prq-summary">
+      <div>
+        <h3>{item.employee || "Employee"}</h3>
+        <p>{[item.emp_id, "Case #"+item.id, item.unit_id && "Unit #"+item.unit_id].filter(Boolean).join(" · ")}</p>
+      </div>
+      <div className="prq-cost">
+        <small>Assessed amount</small>
+        <strong>{item.recovery==null?"Not provided":Number(item.recovery).toLocaleString("en-IN",{style:"currency",currency:"INR"})}</strong>
+      </div>
+    </div>
+    <details open={highlighted}>
+      <summary><ChevronDown size={16}/>Review case {item.evidence && <span>Photo attached</span>}</summary>
+      <div className="prq-detail">
+        <strong>Incident report</strong><p>{item.reason}</p>
+        {item.evidence ? <button type="button" onClick={()=>download("evidence","incident-"+item.id+".jpg")}><Download size={16}/>Download photo</button> :
+          <small>No photo attached</small>}
+        <ol className="loan-steps">
+          {item.history?.slice(1).map((entry,index)=><li key={index}>
+            <strong>{entry.status==="finance"?"Submitted to Finance":entry.status==="investigating"?"Investigation":entry.status.replaceAll("_"," ")}</strong>
+            <small>{time(entry.at)}</small><p>{entry.reason}</p>
+          </li>)}
+        </ol>
+        {!item.can_decide ? <p>An independent Finance reviewer must decide this case.</p> :
+          !action ? <div className="prq-buttons">
+            <button type="button" onClick={()=>setAction("decline")}><Undo2 size={16}/>{actions.decline}</button>
+            <button type="button" className="approve" onClick={()=>setAction("authorize")}><Check size={16}/>{actions.authorize}</button>
+          </div> :
+          <form className="prq-decision" onSubmit={decide}>
+            <h3>{actions[action]}</h3>
+            {action==="authorize" && loss && <label className="loan-confirm"><input required type="checkbox" name="accessories_confirmed" value="yes"/>
+              I confirm all accessories are accounted for. This decision retires the unit.</label>}
+            <label>Reason or supporting reference <small>4–600 characters</small>
+              <textarea name="reason" rows={3} required minLength={4} maxLength={600} disabled={busy}/>
+            </label>
+            <div className="prq-buttons">
+              <button type="button" disabled={busy} onClick={()=>{setAction("");setError("");}}>Cancel</button>
+              <button type="submit" className="approve" disabled={busy}>{busy?"Saving…":"Confirm decision"}</button>
+            </div>
+          </form>}
+        {error && <p role="alert">{error}</p>}
+      </div>
+    </details>
+  </article>;
   return <article className="lc-card">
     <strong>{kinds[item.kind]} #{item.id} · {item.status.replaceAll("_"," ")}</strong>
     {item.unit_id && <p>Unit #{item.unit_id}</p>}
@@ -62,7 +118,6 @@ function CaseCard({item,staff,finance,reload,inventory}) {
     {action && <form onSubmit={decide}>
       <strong>{actions[action]}</strong>
       {action==="propose" && <label>Assessed recovery (₹)<input name="amount" type="number" min="0" max="999999999" step="0.01" required/></label>}
-      {action==="authorize" && loss && <label><input required type="checkbox" name="accessories_confirmed" value="yes"/> I confirm that any accessories are accounted for and this unit will be retired.</label>}
       <label>Reason or supporting reference<textarea name="reason" minLength={4} maxLength={600} required/></label>
       <button type="button" disabled={busy} onClick={()=>setAction("")}>Cancel</button>
       <button type="submit" disabled={busy}>Confirm decision</button>
@@ -124,32 +179,103 @@ export function LoanCases({row,staff=false,inventory=false,reload,policy={},hist
   </div>;
 }
 
-export function LoanReviews(){
-  const [selected,setSelected]=useState(()=>Number(new URLSearchParams(window.location.search).get("loanReview")) || null);
-  const [page,setPage]=useState(1);
-  const [revision,setRevision]=useState(0);
-  const [data,setData]=useState(null);
-  const [error,setError]=useState("");
-  const reload=()=>setRevision(n=>n+1);
-  useEffect(()=>{
-    let active=true;
-    setData(null);setError("");
-    api(reviews+"?page="+page+(selected?"&case="+selected:"")).then(next=>{
-      if(!active)return;
-      if(!next.items.length && page>1)setPage(page-1);else setData(next);
-    }).catch(err=>{if(active)setError(err.message);});
-    return ()=>{active=false;};
-  },[page,revision,selected]);
-  return <section className="finx-panel lc">
-    <h2>Asset loan reviews</h2>
-    <p>Review the evidence and assessed amount. Decisions do not change payroll or settlement amounts.</p>
-    {selected && <button onClick={()=>setSelected(null)}>Show all proposals</button>}
-    <button onClick={reload}>Refresh</button>
-    <button disabled={page===1} onClick={()=>setPage(page-1)}>Previous</button>
-    Page {page} <button disabled={!data?.has_more} onClick={()=>setPage(page+1)}>Next</button>
-    {error && <p role="alert">{error}</p>}
-    {data && !data.items.length && <p>No outstanding proposals.</p>}
-    {data?.items.map(item=><div key={item.id}><h3>{item.code} · {item.employee} · {item.emp_id}</h3>
-      <CaseCard item={item} finance reload={reload}/></div>)}
+const groups = [["all","All proposals"],["writeoff","Write-offs"],["recovery","Recoveries"]];
+
+export function LoanReviews() {
+  const [selected, setSelected] = useState(() => Number(new URLSearchParams(window.location.search).get("loanReview")) || null);
+  const [page, setPage] = useState(1);
+  const [revision, setRevision] = useState(0);
+  const [group, setGroup] = useState("all");
+  const [photo, setPhoto] = useState("");
+  const [query, setQuery] = useState("");
+  const [search, setSearch] = useState("");
+  const [result, setResult] = useState(null);
+  const reload = () => setRevision(n => n + 1);
+  const params = new URLSearchParams({ page, group, photo, q: search });
+  if (selected) params.set("case", selected);
+  const url = reviews + "?" + params;
+  const current = result?.url === url && result.revision === revision ? result : null;
+  const data = current?.data;
+  const filtered = Boolean(query || photo || search);
+
+  useEffect(() => {
+    if (query.trim() === search) return;
+    const timer = setTimeout(() => { setSearch(query.trim()); setPage(1); }, 300);
+    return () => clearTimeout(timer);
+  }, [query, search]);
+
+  useEffect(() => {
+    let active = true;
+    api(url).then(next => {
+      if (!active) return;
+      if (!next.items.length && page > 1) setPage(Math.max(1, Math.ceil(next.total / next.page_size)));
+      else setResult({ url, revision, data: next });
+    }).catch(() => {
+      if (active) setResult({ url, revision, error: true });
+    });
+    return () => { active = false; };
+  }, [url, page, revision]);
+
+  const clear = () => { setQuery(""); setSearch(""); setPhoto(""); setPage(1); };
+  const changeGroup = key => { setGroup(key); setPage(1); };
+  const turn = next => {
+    setPage(next);
+    document.getElementById("loan-review-title")?.scrollIntoView({block:"start"});
+  };
+  return <section className="prq loan-review">
+    <header className="prq-line">
+      <div className="prq-title">
+        <span><Laptop size={24}/></span>
+        <div><h2 id="loan-review-title">Asset loan reviews</h2>
+          <p>Review proposed write-offs and recoveries. Decisions do not change payroll or final settlements.</p>
+        </div>
+      </div>
+      <button type="button" disabled={!current} onClick={reload}><RefreshCw size={16}/>Refresh</button>
+    </header>
+    {selected ? <div className="prq-line">
+      <strong>Case #{selected}</strong>
+      <button type="button" onClick={() => setSelected(null)}><ChevronLeft size={16}/>Show all proposals</button>
+    </div> : <>
+      <div className="prq-tabs" role="group" aria-label="Proposal type">
+        {groups.map(([key, label]) => <button key={key} type="button" aria-pressed={key === group}
+          onClick={() => changeGroup(key)}>{label}<span>{data?.counts?.[key] ?? "–"}</span></button>)}
+      </div>
+      <div className="prq-filters">
+        <label>Search proposals
+          <span><Search size={17}/><input type="search" value={query} onChange={e => setQuery(e.target.value)}
+            placeholder="Employee, loan, case or unit ID"/></span>
+        </label>
+        <label>Incident photo
+          <select value={photo} onChange={e => { setPhoto(e.target.value); setPage(1); }}>
+            <option value="">Any photo status</option>
+            <option value="yes">Photo attached</option>
+            <option value="no">No photo attached</option>
+          </select>
+        </label>
+        <button type="button" disabled={!filtered} onClick={clear}>Clear filters</button>
+      </div>
+    </>}
+    {!current ? <p role="status">Loading proposals…</p> : current.error ?
+      <div role="alert" className="prq-line">Could not load loan reviews. Please try again.<button type="button" onClick={reload}>Retry</button></div>
+      : !data.items.length ? <div className="prq-empty" role="status">
+        {filtered || selected ? <Inbox/> : <ClipboardCheck/>}
+        <h3>{selected ? "Case no longer in this queue" : filtered ? "No matching proposals" :
+          group === "writeoff" ? "No write-offs awaiting review" : group === "recovery" ? "No recoveries awaiting review" : "No proposals awaiting review"}</h3>
+        <p>{selected ? "This case may already have been reviewed." : filtered ? "Try another search or clear the photo filter." :
+          group === "writeoff" ? "Lost or stolen devices appear here when IT proposes retirement." :
+          group === "recovery" ? "Recovery proposals for damage, faults or disputes will appear here." :
+          "Cases appear here when IT or Inventory submits an assessment for Finance."}</p>
+        {filtered ? <button type="button" onClick={clear}>Show unfiltered results</button> :
+          group !== "all" && <button type="button" onClick={() => changeGroup("all")}>View all proposals<ChevronRight size={16}/></button>}
+      </div> : <>
+        <div className="prq-line"><strong>{data.total} {data.total === 1 ? "proposal" : "proposals"}</strong>
+          <small>Oldest cases first</small></div>
+        {data.items.map(item => <CaseCard key={item.id+"-"+item.version} item={item} finance reload={reload} highlighted={!!selected}/>)}
+        {(page > 1 || data.has_more) && <nav className="prq-line" aria-label="Loan review pages">
+          <button type="button" disabled={page === 1} onClick={() => turn(page - 1)}><ChevronLeft size={16}/>Previous</button>
+          Page {page} of {Math.ceil(data.total / data.page_size)}
+          <button type="button" disabled={!data.has_more} onClick={() => turn(page + 1)}>Next<ChevronRight size={16}/></button>
+        </nav>}
+      </>}
   </section>;
 }

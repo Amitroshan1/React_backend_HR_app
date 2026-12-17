@@ -197,6 +197,7 @@ export async function fetchPendingCounts() {
     throw new Error(result.message || "Failed to load pending counts");
   }
   return {
+    openCounts: result.open_counts || {},
     leave: Number(result.counts.leave || 0),
     wfh: Number(result.counts.wfh || 0),
     claim: Number(result.counts.claim || 0),

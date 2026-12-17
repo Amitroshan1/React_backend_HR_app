@@ -40,8 +40,9 @@ DECISION_KINDS = {
 LEAVE_REQUEST_TYPES = ("leave_update", "wfh_update", "leave_on_behalf")
 # These do not block profile/exit/rehire staging for the same employee.
 NON_BLOCKING_REQUEST_TYPES = LEAVE_REQUEST_TYPES + ("probation", "noc_application")
-GATED_FIELDS = ("emp_type", "circle", "designation", "employment_status")
+GATED_FIELDS = ("emp_type", "circle", "designation", "employment_status", "notice_period_days")
 FIELD_LABELS = {
+    "notice_period_days": "Notice period (days)",
     "emp_type": "Department",
     "circle": "Circle",
     "designation": "Designation",
@@ -134,6 +135,16 @@ def prepare_profile_change(admin, data: dict):
     direct = dict(source)
     changes = {}
 
+    if "notice_period_days" in source:
+        from .notice_settings import notice_period_days_for, validate_days
+        try:
+            proposed = validate_days(direct.pop("notice_period_days"))
+        except ValueError as exc:
+            return direct, None, str(exc)
+        current = notice_period_days_for(admin)
+        if proposed != current:
+            changes["notice_period_days"] = {"from": current, "to": proposed}
+
     if "emp_type" in source:
         proposed = _clean(source.get("emp_type"))
         current = _clean(admin.emp_type)
@@ -202,6 +213,8 @@ def prepare_profile_change(admin, data: dict):
     from .approval_settings import approval_required
 
     if not approval_required("profile_change"):
+        if "notice_period_days" in changes:
+            direct["notice_period_days"] = changes["notice_period_days"]["to"]
         # Switch off (or Admin): put gated fields back so HR update applies them now.
         if "emp_type" in changes:
             direct["emp_type"] = changes["emp_type"]["to"]
@@ -368,6 +381,8 @@ def stage_signup_request(payload: dict) -> EmployeeProfileChangeRequest:
         "designation": {"from": "", "to": payload.get("designation") or ""},
         "employment_status": {"from": "", "to": payload.get("employment_status") or "probation"},
     }
+    if payload.get("notice_period_days"):
+        summary["notice_period_days"] = {"to": payload["notice_period_days"], "source": payload.get("notice_source")}
     row = EmployeeProfileChangeRequest(
         tenant_id=request_tenant_id(),
         employee_admin_id=None,
@@ -548,6 +563,8 @@ def serialize_change_request(row) -> dict:
             "from": _display_value(key, item.get("from")) if item.get("from") else "—",
             "to": _display_value(key, item.get("to")),
         }
+        if key == "notice_period_days" and item.get("source"):
+            entry["to"] += f" ({item['source']})"
         if key == "circle" and item.get("effective_from"):
             entry["effective_from"] = item.get("effective_from")
             if item.get("notes"):
@@ -648,6 +665,13 @@ def _apply_changes(admin, changes: dict, decider_email: str, decider_name: str):
         _is_valid_profile_designation,
         _upsert_employee_designation_for_admin,
     )
+
+    if "notice_period_days" in changes:
+        from .notice_settings import change_employee_notice, notice_period_days_for
+        item = changes["notice_period_days"]
+        if notice_period_days_for(admin) != item["from"]:
+            raise ValueError("Notice period changed since this request. Review the employee again.")
+        change_employee_notice(admin, item["to"], decider_email or decider_name)
 
     if "emp_type" in changes:
         proposed = _clean(changes["emp_type"].get("to"))

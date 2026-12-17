@@ -86,8 +86,10 @@ def generate_fnf_settlement_pdf(settlement_id: int) -> BytesIO:
         ("gratuity", "Gratuity"),
         ("other_earnings", "Other earnings"),
     ):
-        block = earnings.get(key) if isinstance(earnings.get(key), dict) else {}
-        amt = block.get("amount") if isinstance(block, dict) else earnings.get(key)
+        block = earnings.get(key)
+        amt = block.get("amount") if isinstance(block, dict) else block
+        if isinstance(block, dict) and key == "leave_encashment":
+            amt = block.get("total_encashment", amt)
         if isinstance(amt, (int, float)) and float(amt) != 0:
             money_row(label, float(amt))
         elif key == "gratuity" and isinstance(block, dict) and block.get("gratuity_amount"):
@@ -101,14 +103,19 @@ def generate_fnf_settlement_pdf(settlement_id: int) -> BytesIO:
         ("loan_recovery", "Loan recovery"),
         ("other_deductions", "Other deductions"),
     ):
-        block = deductions.get(key) if isinstance(deductions.get(key), dict) else {}
-        amt = block.get("amount") if isinstance(block, dict) else deductions.get(key)
+        block = deductions.get(key)
+        amt = block.get("amount") if isinstance(block, dict) else block
         if isinstance(amt, (int, float)) and float(amt) != 0:
             money_row(label, float(amt))
     money_row("Total deductions", float(deductions.get("total") or 0))
 
     y -= 6
-    line(f"Net payable: Rs. {_fmt_money(row.net_payable)}", bold=True, size=11)
+    from .payroll_lifecycle_service import settlement_recovery
+    recovery = settlement_recovery(row)
+    if recovery:
+        line(f"Recovery due: Rs. {_fmt_money(recovery)}", bold=True, size=11)
+    else:
+        line(f"Net payable: Rs. {_fmt_money(row.net_payable)}", bold=True, size=11)
     if row.note:
         y -= 4
         line(f"Note: {row.note}", size=9)

@@ -60,6 +60,7 @@ class Admin(db.Model, UserMixin):
     employment_status_effective_from = db.Column(db.Date, nullable=True)
     probation_start_date = db.Column(db.Date, nullable=True)
     probation_end_date = db.Column(db.Date, nullable=True)
+    notice_period_days = db.Column(db.Integer, nullable=True)
     probation_duration_months = db.Column(db.Integer, nullable=True)
 
     password = db.Column(db.String(350), nullable=True)

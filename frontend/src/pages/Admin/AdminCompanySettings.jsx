@@ -180,7 +180,8 @@ export function AdminDepartmentMail() {
 export function AdminNoticePeriod() {
   const setting = useCompanySetting('/api/admin/notice-settings');
   const [circle, setCircle] = useState('');
-  const [days, setDays] = useState('90');
+  const [days, setDays] = useState('');
+  const [newDefault, setNewDefault] = useState(null);
   const { data, save, saving } = setting;
   const rules = data?.notice?.by_circle || {};
   const circles = [...new Set([...(data?.circles || []), ...Object.keys(rules), 'NHQ'])];
@@ -208,21 +209,32 @@ export function AdminNoticePeriod() {
           <>
             <div className="mbox-panel__head">
               <h2>Circle notice periods</h2>
-              <p>Employees without a circle rule use the company default of <strong>{data.notice.default_days} days</strong>.</p>
+              <p>New hires use the circle rule or the company default. Changes here preserve existing employee agreements.</p>
             </div>
+            <form className="mbox-notice-add" onSubmit={async event => {
+              event.preventDefault();
+              if (await save({ default_days: Number(newDefault) }, 'New hire default updated.')) setNewDefault(null);
+            }}>
+              <label>Company default (days)
+                <input type="number" min="1" max="365" required step="1" disabled={saving}
+                  value={newDefault ?? data.notice.default_days} onChange={e => setNewDefault(e.target.value)} />
+              </label>
+              <button type="submit" className="mbox-btn mbox-btn--primary"
+                disabled={saving || !newDefault || Number(newDefault) === data.notice.default_days}>Save default</button>
+            </form>
             <form className="mbox-notice-add" onSubmit={apply}>
               <label>Circle
                 <select value={circle} required disabled={saving} onChange={(event) => {
                   const selected = event.target.value;
                   setCircle(selected);
-                  setDays(String(rules[selected] ?? 90));
+                  setDays(String(rules[selected] ?? data.notice.default_days));
                 }}>
                   <option value="">Select a circle</option>
                   {circles.map((name) => <option key={name} value={name}>{name}</option>)}
                 </select>
               </label>
               <label>Notice days
-                <input type="number" min="1" max="365" step="1" required value={days} disabled={saving}
+                <input type="number" min="1" max="365" step="1" required value={circle ? days : data.notice.default_days} disabled={saving || !circle}
                   onChange={(event) => setDays(event.target.value)} />
               </label>
               <button type="submit" className="mbox-btn mbox-btn--primary" disabled={saving || !circle}>

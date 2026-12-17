@@ -72,6 +72,7 @@ class Candidate(db.Model):
         return {
             "id": self.id,
             "requisition_id": self.requisition_id,
+            "requisition_circle": req.circle if req else None,
             "requisition_title": req.title if req else None,
             "full_name": self.full_name,
             "email": self.email,
@@ -103,6 +104,7 @@ class Offer(db.Model):
     notes = db.Column(db.Text, nullable=True)
     acceptance_token_hash = db.Column(db.String(64), nullable=True, index=True)
     acceptance_expires_at = db.Column(db.DateTime, nullable=True)
+    notice_period_days = db.Column(db.Integer, nullable=True)
     accepted_at = db.Column(db.DateTime, nullable=True)
     accepted_by_name = db.Column(db.String(150), nullable=True)
     created_at = db.Column(db.DateTime, nullable=False, default=utc_now)
@@ -115,6 +117,7 @@ class Offer(db.Model):
             "joining_date": self.joining_date.isoformat() if self.joining_date else None,
             "status": self.status,
             "notes": self.notes,
+            "notice_period_days": self.notice_period_days,
             "accepted_at": isoformat_api(self.accepted_at) if self.accepted_at else None,
             "accepted_by_name": self.accepted_by_name,
             "acceptance_pending": bool(self.acceptance_token_hash and not self.accepted_at),

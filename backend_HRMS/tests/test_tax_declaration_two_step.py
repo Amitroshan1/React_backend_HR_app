@@ -88,6 +88,90 @@ def _review(client, app, decl_id, headers, action, comment=""):
         )
 
 
+@pytest.mark.parametrize("role", ["Finance", "Accounts"])
+def test_review_filters(app, role):
+    from website.models.ctc_breakup import CTCBreakup
+
+    client = app.test_client()
+    headers = (_headers(app, 22, "fin@one.com", role) if role == "Finance"
+               else _headers(app, 21, "acc@one.com", role))
+    statuses = [
+        ("submitted", None), ("verified", None), ("returned_to_accounts", None),
+        ("returned_to_employee", None), ("draft", None), ("approved", None),
+        ("approved", "submitted"), ("approved", "verified"), ("approved", "returned"),
+        ("approved", "approved"), ("approved", "rejected"),
+    ]
+    for i, (status, proof) in enumerate(statuses, 1):
+        db.session.add(Admin(id=30+i, tenant_id=1, email=f"e{i}@one.com", emp_id=f"E{30+i}",
+                             first_name=f"Test {i}", emp_type="IT", doj=date(2024, 1, 1)))
+        db.session.add(EmployeeTaxDeclaration(id=i, admin_id=30+i, financial_year="2026-27",
+                                              status=status, final_proof_status=proof))
+    db.session.add(EmployeeTaxDeclaration(id=12, admin_id=31, financial_year="2026-2027", status="draft"))
+    db.session.add(EmployeeTaxDeclaration(id=13, admin_id=32, financial_year="2025-26", status="verified"))
+    db.session.add(CTCBreakup(admin_id=20))
+    db.session.commit()
+    cases = {
+        "all": list(range(1, 13)), "accounts_open": [1, 3, 7, 9], "finance_open": [2, 8],
+        "submitted": [1], "verified": [2], "returned_to_employee": [4, 11],
+        "returned_to_accounts": [3, 9], "approved": [6, 7, 8, 9, 10, 11],
+        "final_proof_approved": [10], "reconciliation": [6, 7, 8, 9, 11],
+        "draft": [5, 12], "conflicts": [1, 12], "missing": [20],
+    }
+    for status, expected in cases.items():
+        res = client.get("/api/accounts/tax-declarations", headers=headers,
+                         query_string={"status": status, "financial_year": "2026-2027"})
+        assert res.status_code == 200, (status, res.get_json())
+        rows = res.json["declarations"]
+        assert res.json["total"] == len(expected)
+        assert len(rows) == min(10, len(expected))
+        assert res.json["has_more"] == (len(expected) > 10)
+        if res.json["has_more"]:
+            second = client.get("/api/accounts/tax-declarations", headers=headers,
+                                query_string={"status": status, "financial_year": "2026-2027", "page": 2})
+            assert second.json["has_more"] is False
+            rows.extend(second.json["declarations"])
+        assert sorted(r.get("id", r["admin_id"]) for r in rows) == expected, status
+        assert res.json["conflict_count"] == 1, status
+        for row in rows:
+            if row.get("id") == 2:
+                assert row["capabilities"]["can_approve"] == (role == "Finance")
+            if row.get("id") == 8:
+                assert row["capabilities"]["can_approve_final_proof"] == (role == "Finance")
+
+
+def test_missing_declarations_pagination(app):
+    from website.models.ctc_breakup import CTCBreakup
+
+    for i in range(30, 50):
+        db.session.add(Admin(id=i, tenant_id=1, email=f"emp{i}@one.com", emp_id=f"E{i}",
+                             first_name=f"Test {i}", emp_type="IT", doj=date(2024, 1, 1)))
+        db.session.add(CTCBreakup(admin_id=i))
+    db.session.commit()
+    client = app.test_client()
+    headers = _headers(app, 22, "fin@one.com", "Finance")
+    for page in (1, 2, 1, 3):
+        res = client.get("/api/accounts/tax-declarations", headers=headers,
+                         query_string={"status": "missing", "financial_year": "2026-2027", "page": page})
+        assert res.status_code == 200
+        assert res.json["total"] == 20
+        assert res.json["has_more"] == (page == 1)
+        assert [r["admin_id"] for r in res.json["declarations"]] == list(range(30, 50))[(page-1)*10:page*10]
+
+
+def test_finance_cannot_unlock_own_declaration(app):
+    row = EmployeeTaxDeclaration(admin_id=22, financial_year="2026-27", status="approved")
+    db.session.add(row)
+    db.session.commit()
+    client = app.test_client()
+    headers = _headers(app, 22, "fin@one.com", "Finance")
+    url = "/api/accounts/tax-declarations"
+    listing = client.get(url, headers=headers, query_string={"status": "approved"})
+    assert listing.json["declarations"][0]["capabilities"]["can_amend_unlock"] is False
+    response = client.post(f"{url}/{row.id}/amend", headers=headers, json={"comment": "Change"})
+    assert response.status_code == 403
+    assert db.session.get(EmployeeTaxDeclaration, row.id).status == "approved"
+
+
 def test_accounts_return_to_employee(app):
     client = app.test_client()
     decl_id = _seed(app)

@@ -497,6 +497,8 @@ def _apply_circle_transfer(admin, new_circle, effective_from, recorded_by, notes
     if getattr(admin, "doj", None) and effective_from < admin.doj:
         return False, "Effective date cannot be before date of joining."
 
+    from .notice_settings import notice_period_days_for
+    admin.notice_period_days = notice_period_days_for(admin)
     _close_open_circle_segment(admin.id, effective_from)
     db.session.add(
         EmployeeCircleHistory(
@@ -1212,6 +1214,14 @@ def delete_master_data(master_type, item_id):
     return jsonify({"success": True, "message": "Value deleted successfully"}), 200
 
 
+@hr.route("/notice-policy", methods=["GET"])
+@jwt_required()
+@hr_required
+def hr_notice_policy():
+    from .notice_settings import hiring_policy
+    return jsonify(success=True, **hiring_policy(request.args.get("circle"), get_current_tenant_id()))
+
+
 @hr.route("/signup", methods=["POST"])
 @jwt_required()
 @hr_required
@@ -1320,7 +1330,15 @@ def signup_api():
     if conflict:
         return jsonify({"success": False, "message": conflict}), 409
 
+    from .notice_settings import signup_notice
+    try:
+        notice_days, notice_source = signup_notice(data, circle, hr_tenant_id)
+    except (TypeError, ValueError) as exc:
+        return jsonify(success=False, message=str(exc)), 400
+
     signup_payload = {
+        "notice_period_days": notice_days,
+        "notice_source": notice_source,
         "email": email,
         "first_name": first_name,
         "user_name": user_name,
@@ -1504,6 +1522,9 @@ def materialize_employee_signup(data, performed_by):
             send_email=False,
         )
         _sync_probation_after_doj_change(admin)
+        from .notice_settings import legacy_days
+        # Pending requests created before this field existed keep the original policy.
+        admin.notice_period_days = data.get("notice_period_days") or legacy_days(circle, hr_tenant_id)
 
         candidate_id_raw = data.get("candidate_id")
         if candidate_id_raw not in (None, ""):
@@ -3720,8 +3741,10 @@ def get_employee_profile_hr(admin_id):
     def _date_iso(d):
         return d.isoformat() if d and hasattr(d, "isoformat") else (str(d) if d else None)
 
+    from .notice_settings import notice_period_days_for
     profile = {
         "admin": {
+            "notice_period_days": notice_period_days_for(admin),
             "id": admin.id,
             "first_name": admin.first_name,
             "user_name": admin.user_name,
@@ -8530,6 +8553,7 @@ def search_employee_api():
 @hr_required
 def get_employee_api(email_path):
     """Get Admin (employee) by email. Uses path so URL-encoded @ and dots are preserved."""
+    from .notice_settings import notice_period_days_for
     email = unquote(email_path).strip()
     admin = tenant_admin_query().filter(
         Admin.email == email,
@@ -8557,6 +8581,7 @@ def get_employee_api(email_path):
             "circle": admin.circle,
             "emp_type": admin.emp_type,
             "designation": emp_row.designation if emp_row else None,
+            "notice_period_days": notice_period_days_for(admin),
             **serialize_employment_fields(admin),
         }
     }), 200
@@ -8745,6 +8770,10 @@ def update_employee_api(email_path):
             }), 400
         if proposed_desig:
             _upsert_employee_designation_for_admin(admin, proposed_desig)
+
+    if "notice_period_days" in data:
+        from .notice_settings import change_employee_notice
+        change_employee_notice(admin, data["notice_period_days"], get_jwt().get("email"))
 
     if pending_changes:
         stage_profile_change(admin, pending_changes)

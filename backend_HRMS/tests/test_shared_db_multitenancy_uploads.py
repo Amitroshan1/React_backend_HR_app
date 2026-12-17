@@ -73,6 +73,7 @@ def app(tmp_path):
             Admin(id=3, tenant_id=2, email="acc@x.com", emp_id="A1", first_name="Two Acc", emp_type=ACCOUNTS, **common),
             Admin(id=4, tenant_id=2, email="beta@x.com", emp_id="E1", first_name="Beta", emp_type="Engineering", **common),
             Admin(id=5, tenant_id=2, email="hr@x.com", emp_id="H1", first_name="Two HR", emp_type=HR_TYPE, **common),
+            Admin(id=16, tenant_id=2, email="fin@x.com", emp_id="F1", first_name="Finance", emp_type="Finance", **common),
             Admin(id=7, tenant_id=1, email="hr@x.com", emp_id="H1", first_name="One HR", emp_type=HR_TYPE, **common),
         ])
         db.session.flush()
@@ -304,6 +305,7 @@ def test_query_attachments_are_saved_per_company_and_legacy_still_opens(app, tmp
 
 
 def test_signature_and_profile_document_writers_use_company_folder(app, tmp_path):
+    from PIL import Image
     from werkzeug.datastructures import FileStorage
 
     from website.auth import auth
@@ -312,7 +314,10 @@ def test_signature_and_profile_document_writers_use_company_folder(app, tmp_path
     app.root_path = str(tmp_path / "app_root")
     app.register_blueprint(auth, url_prefix="/api/auth")
     with app.app_context():
-        sig = upload_signature(db.session.get(Admin, 4), FileStorage(io.BytesIO(b"\x89PNG sig"), "sig.png"))
+        png = io.BytesIO()
+        Image.new("RGB", (80, 40), "white").save(png, "PNG")
+        png.seek(0)
+        sig = upload_signature(db.session.get(Admin, 4), FileStorage(png, "sig.png"))
         assert sig.file_path == "tenants/2/signatures/4/v1.png"
         assert os.path.isfile(tmp_path / "private" / sig.file_path)
     assert _allowed(app, 4, "tenants/2/signatures/4/v1.png") is True
@@ -363,3 +368,39 @@ def test_upload_path_columns_widen_is_safe_on_sqlite():
         "employees.photo_filename": False,
         "family_details.photo_filename": False,
     }
+
+
+@pytest.mark.parametrize("stored,location", [
+    ("taxi.pdf", "tenants/2/expenses/taxi.pdf"),
+    ("expenses/taxi.pdf", "expenses/taxi.pdf"),
+    ("tenants/2/expenses/taxi.pdf", "tenants/2/expenses/taxi.pdf"),
+    ("static/uploads/expenses/taxi.pdf", "expenses/taxi.pdf"),
+    (r"expenses\taxi.pdf", "expenses/taxi.pdf"),
+    ("tenants/2/expenses/bill.pdf", "static/uploads/tenants/2/expenses/bill.pdf"),
+])
+def test_accounts_receipt_from_claim_list(app, tmp_path, stored, location):
+    item = ExpenseLineItem.query.filter_by(claim_id=40).one()
+    item.Attach_file = stored
+    db.session.commit()
+    app.static_folder = str(tmp_path / "static")
+    path = (tmp_path if location.startswith("static/") else tmp_path / "private") / location
+    path.parent.mkdir(exist_ok=True, parents=True)
+    path.write_bytes(b"%PDF-test-bill")
+    client = app.test_client()
+    response = client.get("/api/accounts/expense-claims", headers=_acc(app, 2))
+    assert response.status_code == 200, response.json
+    key = response.json["claims"][0]["line_items"][0]["file_path"]
+    url = "/api/accounts/file/" + key
+    for headers in [_acc(app, 2), _headers(app, 4, 2, "Engineering", "beta@x.com"),
+                    _headers(app, 16, 2, "Finance", "fin@x.com")]:
+        receipt = client.get(url, headers=headers)
+        assert receipt.status_code == 200, receipt.get_json(silent=True)
+        assert receipt.data == b"%PDF-test-bill"
+        receipt.close()
+    assert client.get(url, headers=_acc(app, 1)).status_code in (403, 404)
+    assert client.get(url).status_code == 401
+    path.unlink()
+    profile = tmp_path / "private/tenants/2/profile/taxi.pdf"
+    profile.parent.mkdir(parents=True, exist_ok=True)
+    profile.write_bytes(b"unrelated document")
+    assert client.get(url, headers=_acc(app, 2)).status_code == 404

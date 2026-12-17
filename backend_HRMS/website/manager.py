@@ -129,10 +129,10 @@ def _append_self_approval_audit_if_needed(*, approver, target, entity_name, enti
         )
 
 
-def _team_member_admin_ids(manager_admin):
-    query = tenant_admin_query(tenant_id_for_admin(manager_admin)).filter(
-        func.coalesce(Admin.is_exited, False) == False
-    )
+def _team_member_admin_ids(manager_admin, *, include_exited=False):
+    query = tenant_admin_query(tenant_id_for_admin(manager_admin))
+    if not include_exited:
+        query = query.filter(func.coalesce(Admin.is_exited, False) == False)
     rows = scan_manager_rows(query, Admin.id)
     ids = []
     for row in rows:
@@ -990,31 +990,29 @@ def pending_request_counts():
     if err:
         return err
 
-    team_ids = list(_team_member_admin_ids(admin))
+    # Match request lists, which also show outstanding requests from former staff.
+    team_ids = _team_member_admin_ids(admin, include_exited=True)
     if _self_approval_allowed_for_admin(admin) and admin.id not in team_ids:
         team_ids.append(admin.id)
 
-    leave_count = 0
-    wfh_count = 0
+    from .leave_two_step import OPEN_STATUSES
+
+    def time_off_counts(model):
+        actionable = total = 0
+        if team_ids:
+            query = model.query.filter(model.status.in_(OPEN_STATUSES), model.admin_id.in_(team_ids))
+            for row in scan_manager_rows(query, model.id):
+                total += 1
+                if _leave_can_act(admin, row):
+                    actionable += 1
+        return actionable, total
+
+    leave_count, leave_open = time_off_counts(LeaveApplication)
+    wfh_count, wfh_open = time_off_counts(WorkFromHomeApplication)
     claim_count = 0
     resignation_count = 0
-    noc_count = 0
 
     if team_ids:
-        leave_query = LeaveApplication.query.filter(
-            LeaveApplication.status.in_(["Pending", "L1 Approved"]),
-            LeaveApplication.admin_id.in_(team_ids),
-        )
-        leave_count = sum(
-            1 for row in scan_manager_rows(leave_query, LeaveApplication.id) if _leave_can_act(admin, row)
-        )
-        wfh_query = WorkFromHomeApplication.query.filter(
-            WorkFromHomeApplication.status.in_(["Pending", "L1 Approved"]),
-            WorkFromHomeApplication.admin_id.in_(team_ids),
-        )
-        wfh_count = sum(
-            1 for row in scan_manager_rows(wfh_query, WorkFromHomeApplication.id) if _leave_can_act(admin, row)
-        )
         resignation_count = (
             Resignation.query.filter(
                 Resignation.status == "Pending",
@@ -1057,6 +1055,7 @@ def pending_request_counts():
 
     return jsonify({
         "success": True,
+        "open_counts": {"leave": leave_open, "wfh": wfh_open},
         "counts": {
             "leave": leave_count,
             "wfh": wfh_count,

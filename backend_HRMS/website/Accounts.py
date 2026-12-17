@@ -3719,6 +3719,10 @@ def serve_uploaded_file(relative_path):
         allowed, reason = authorize_upload_access(admin, normalized, get_jwt())
         if not allowed:
             return jsonify(success=False, message=reason), 403
+        if inner.startswith("expenses/"):
+            from .secure_file_service import send_resolved_upload
+
+            return send_resolved_upload(normalized)
 
     can_view_staff_files = _accounts_can_access_any_profile(admin) and operation_allowed("account", protected=True)
 

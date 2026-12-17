@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Bell, ArrowUpRight, RefreshCw, ChevronDown, Check, CalendarClock, MessageSquare, Mail, Package, FileText } from "lucide-react";
+import { Bell, ArrowLeft, ArrowUpRight, RefreshCw, ChevronDown, Check, CalendarClock, MessageSquare, Mail, Package, FileText } from "lucide-react";
 import { useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import { useUser } from "../../components/layout/UserContext";
 import { getAccessToken } from "../../utils/authSession";
@@ -94,6 +94,16 @@ function Inbox({ user }) {
   const actionRequest = useRef(null);
   const navigate = useNavigate();
   const location = useLocation();
+  const filterOptions = { replace: true, state: location.state };
+
+  function goBack() {
+    if (location.state?.fromNotificationBell && window.history.state?.idx > 0) {
+      navigate(-1);
+      return;
+    }
+    const admin = isPlatformSuperAdmin(user) || isCompanyAdmin(user);
+    navigate(admin ? "/admin" : "/dashboard", { replace: true });
+  }
 
   const load = useCallback(async (before = null) => {
     request.current?.abort();
@@ -155,6 +165,9 @@ function Inbox({ user }) {
 
   return (
     <section className="notification-inbox" aria-label="Notification inbox" aria-busy={loading}>
+      <button className="notification-inbox__back" type="button" onClick={goBack}>
+        <ArrowLeft size={17} aria-hidden="true" /> Back
+      </button>
       <header className="notification-inbox__header">
         <span className="notification-inbox__bell"><Bell aria-hidden="true" size={24} /></span>
         <h1>Notifications</h1>
@@ -164,8 +177,8 @@ function Inbox({ user }) {
       </header>
       <div className="notification-inbox__toolbar">
         <div className="notification-inbox__filters" role="group" aria-label="Filter notifications">
-          <button type="button" aria-pressed={!unreadOnly} disabled={busyId !== null} onClick={() => setParams({})}>All</button>
-          <button type="button" aria-pressed={unreadOnly} disabled={busyId !== null} onClick={() => setParams({ view: "unread" })}>Unread</button>
+          <button type="button" aria-pressed={!unreadOnly} disabled={busyId !== null} onClick={() => setParams({}, filterOptions)}>All</button>
+          <button type="button" aria-pressed={unreadOnly} disabled={busyId !== null} onClick={() => setParams({ view: "unread" }, filterOptions)}>Unread</button>
         </div>
         <span className="notification-inbox__count" role="status">
           {(!loading || rows.length > 0) && !listError &&

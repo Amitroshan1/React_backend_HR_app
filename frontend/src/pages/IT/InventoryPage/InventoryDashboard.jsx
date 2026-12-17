@@ -1,4 +1,5 @@
 // InventoryDashboard.jsx
+import LoanPoolPage from "../LoanPoolPage";
 import LoanInbox from "../ITDailyCheckoutPage";
 import LoanAssign from "../ITDailyCheckoutAssignPage";
 import { lazy, Suspense, useState, useRef, useEffect, useCallback, useMemo } from "react";
@@ -2961,6 +2962,7 @@ const InventoryDashboard = () => (
       <Route path="activity-log" element={<ActivityLogPage defaultScope="inventory" />} />
       <Route path="repair-bills" element={<RepairBills />} />
       <Route path="purchase"     element={<InventoryPurchase />} />
+      <Route path="daily-checkout/pool" element={<LoanPoolPage inventory />} />
       <Route path="daily-checkout" element={<LoanInbox inventory />} />
       <Route path="daily-checkout/assign/:requestId" element={<LoanAssign inventory />} />
       <Route path="noc-requests" element={<InventoryNocRequests />} />

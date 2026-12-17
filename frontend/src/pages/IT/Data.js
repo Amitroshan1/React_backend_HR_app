@@ -2331,11 +2331,8 @@ export const completeDayUseReturnAPI = async (requestId, { inspections, remarks,
 export const fetchDayUsePoolUnitsAPI = (params) => _itFetch(`${DC_BASE}/pool-units${_listQuery(params)}`);
 export const loanMeta = () => _itFetch(`${DC_BASE}/meta`);
 
-export const setDayUsePoolAPI = async (unitId, enabled) =>
-  _itFetch(`${DC_BASE}/units/${unitId}/daily-pool`, {
-    method: "PATCH",
-    body: { is_daily_pool: Boolean(enabled) },
-  });
+export const fetchLoanPool = () => _itFetch(DC_BASE + "/pool");
+export const saveLoanPool = (body) => _itFetch(DC_BASE + "/pool", { method: "PATCH", body });
 
 export const acknowledgeDayUseAcceptanceAPI = async (requestId) =>
   _itFetch(`${DC_BASE}/requests/${requestId}/acknowledge`, {

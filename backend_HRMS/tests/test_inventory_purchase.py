@@ -322,3 +322,34 @@ def test_finance_can_see_manager_pending(app):
         saved = db.session.get(InventoryPurchaseRequest, row["id"])
         assert saved.source == "inventory"
         assert saved.status == "pending_manager"
+
+
+def test_finance_filters_and_paging(app):
+    client = app.test_client()
+    for i in range(15):
+        db.session.add(InventoryPurchaseRequest(
+            tenant_id=2 if i == 14 else 1, request_no=f"PR-{i}", title="Desktop",
+            requested_by_name="Isha", requested_by_admin_id=12 if i == 0 else 10,
+            manager_admin_id=12 if i == 1 else 11, justification="Replacement",
+            source="inventory" if i == 11 else "it", vendor_hint="Acme",
+            status={12: "received", 13: "cancelled"}.get(i, "pending_finance")))
+    db.session.commit()
+
+    def listing(**filters):
+        response = client.get("/api/inventory-purchase", headers=_fin(app),
+                              query_string=dict(inbox="finance", **filters))
+        assert response.status_code == 200, response.json
+        return response.json
+
+    first = listing(status="pending_finance", q="isha")
+    assert first["counts"] == {"pending_finance": 12, "received": 1}
+    assert first["has_more"] and len(first["requests"]) == 10
+    assert all(row["can_decide"] for row in first["requests"])
+    last = listing(status="pending_finance", page=2)
+    assert not last["has_more"] and [r["request_no"] for r in last["requests"]] == ["PR-1", "PR-0"]
+    assert not any(row["can_decide"] for row in last["requests"])
+    assert listing(q="acme", source="inventory")["total"] == 1
+    assert listing(q="PR-11", source="it")["total"] == 0
+    assert listing(q="%")["total"] == 0
+    assert listing(status="received")["requests"][0]["can_decide"] is False
+    assert listing()["total"] == 13

@@ -1,0 +1,204 @@
+/* Shared Finance reviews and reports. */
+.prq {
+  --edge: #dce6ef;
+  --accent: #076d68;
+  color: #162e4a;
+  background: white;
+  border: 1px solid var(--edge);
+  border-radius: 18px;
+  box-shadow: 0 6px 26px #16365909;
+  padding: clamp(16px, 2vw, 28px);
+  font-size: 14px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  scroll-margin-top: 100px;
+}
+.prq * { box-sizing: border-box; }
+.prq :is(h2,h3,p,dd) { margin: 0; }
+.prq h2 { font-size: clamp(21px, 2vw, 26px); letter-spacing: -.03em; }
+.prq h3 { font-size: 18px; letter-spacing: -.015em; }
+.prq p, .prq small { font-size: 14px; line-height: 1.5; color: #566e87; }
+.prq small { font-size: 13px; }
+.prq-line, .prq-title, .prq-tags, .prq-buttons, .prq-filters {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.prq-line { justify-content: space-between; }
+.prq-title { flex-wrap: nowrap; }
+.prq-title > span, .prq-empty > svg {
+  display: grid;
+  place-items: center;
+  width: 48px;
+  height: 48px;
+  flex-shrink: 0;
+  background: #e2f5f1;
+  color: var(--accent);
+  border-radius: 14px;
+}
+.prq-title p, .prq-summary p { margin-top: 4px; }
+.prq button, .prq summary, .prq a {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  font: inherit;
+  font-weight: 600;
+  color: var(--accent);
+  cursor: pointer;
+}
+.prq button {
+  min-height: 41px;
+  padding: 9px 14px;
+  background: white;
+  border: 1px solid #cbdbe6;
+  border-radius: 10px;
+}
+.prq button:enabled:hover { background: #effaf8; border-color: #90c8c5; }
+.prq button:disabled { opacity: .5; cursor: default; }
+.prq :is(button,input,select,textarea,summary,a):focus-visible { outline: 3px solid #289cbc; outline-offset: 2px; }
+.prq-tabs { display: flex; gap: 18px; margin-top: 18px; border-bottom: 1px solid var(--edge); }
+.prq-tabs button {
+  gap: 9px;
+  padding: 13px 6px;
+  border: none;
+  border-bottom: 3px solid transparent;
+  border-radius: 6px 6px 0 0;
+  color: #506780;
+}
+.prq-tabs span { background: #eef3f7; font-size: 12px; padding: 3px 8px; border-radius: 20px; }
+.prq-tabs button[aria-pressed=true] { color: var(--accent); border-bottom-color: var(--accent); }
+.prq-tabs button[aria-pressed=true] span { color: white; background: var(--accent); }
+.prq-filters {
+  align-items: end;
+  margin: 20px 0;
+  padding: 15px;
+  background: #f5f8fb;
+  border: 1px solid var(--edge);
+  border-radius: 13px;
+}
+.prq label { font-size: 13px; font-weight: 600; color: #344e67; }
+.prq-filters label { display: grid; gap: 7px; flex: 1 1 165px; min-width: 0; }
+.prq-filters label:first-child { flex: 3 1 320px; }
+.prq-filters span { position: relative; }
+.prq-filters svg { position: absolute; top: 12px; left: 12px; color: #607993; }
+.prq :is(input, select, textarea) {
+  font: inherit;
+  font-size: 14px;
+  font-weight: 400;
+  border: 1px solid #ccdae7;
+  background: white;
+  width: 100%;
+  min-width: 0;
+  color: #16324c;
+  padding: 9px 12px;
+  min-height: 41px;
+  border-radius: 9px;
+}
+.prq input { padding-left: 37px; }
+.prq-empty { display: grid; justify-items: center; text-align: center; gap: 9px; padding: 28px 10px 38px; }
+.prq-empty > svg { padding: 11px; width: 56px; height: 56px; margin-bottom: 4px; }
+.prq-empty button { margin-top: 8px; }
+.prq-row { border: 1px solid var(--edge); border-radius: 14px; margin-top: 13px; padding: 18px 20px 0; }
+.prq-row:has(details[open]) { border-color: #90ccc6; box-shadow: 0 5px 16px #143c4e0a; }
+.prq-tags { gap: 8px; }
+.prq-tags strong { color: var(--accent); }
+.prq-tags span, .prq summary span { border-radius: 7px; font-size: 12px; padding: 4px 9px; font-weight: 600; background: #eff3f8; color: #405976; }
+.prq-tags .pending_finance { background: #eaf1ff; color: #294f9d; }
+.prq-tags .pending_manager { background: #fff2da; color: #864e07; }
+.prq-tags :is(.finance_approved, .received) { background: #e0f6ef; color: #006651; }
+.prq-tags :is(.finance_rejected, .manager_rejected) { background: #ffebed; color: #a02339; }
+.prq-summary { padding: 15px 0; border-bottom: 1px solid var(--edge); }
+.prq-cost { display: grid; gap: 3px; text-align: right; }
+.prq-cost strong { font-size: 19px; font-variant-numeric: tabular-nums; }
+.prq summary { padding: 14px 0; }
+.prq summary::-webkit-details-marker { display: none; }
+.prq summary span { display: inline-flex; gap: 5px; }
+.prq details[open] summary > svg { transform: rotate(180deg); }
+.prq-detail { padding-bottom: 16px; }
+.prq-detail p { margin: 5px 0 10px; white-space: pre-wrap; }
+.prq-detail a { margin: 0 15px 12px 0; }
+.prq dl { display: grid; grid-template-columns: repeat(3,1fr); gap: 10px; margin: 0 0 14px; background: #f6f9fc; border-radius: 10px; padding: 14px; }
+.prq dt { font-size: 13px; color: #536c86; margin-bottom: 4px; }
+.prq dd { font-weight: 600; }
+.prq-decision { padding-top: 15px; border-top: 1px solid var(--edge); }
+.prq-decision small { font-weight: 400; margin-left: 6px; }
+.prq textarea { display: block; resize: vertical; margin: 7px 0 12px; }
+.prq-buttons { justify-content: flex-end; }
+.prq button.approve { color: white; background: var(--accent); border-color: transparent; }
+.prq button.approve:hover:enabled { background: #065853; }
+.prq button.decline { color: #a12b3c; border-color: #eec3ca; }
+.prq button.decline:hover:enabled { background: #fff0f2; }
+.prq [role=alert] { border-radius: 10px; padding: 12px; color: #9f2935; background: #fff2f4; }
+.prq nav { margin-top: 18px; }
+.fin-report .report-header { margin-bottom: 20px; }
+.report-header .prq-title { flex: 1 1 480px; }
+.report-header label { display: grid; gap: 7px; min-width: 0; }
+.fin-report .prq-filters label { flex: 1 1 190px; }
+.fin-report .prq-filters:last-child { margin-bottom: 0; }
+.fin-report .prq-filters button svg { position: static; color: inherit; }
+.fin-report input { padding-left: 12px; }
+.fin-report .fin-scroll { border: 1px solid var(--edge); border-radius: 12px; }
+.fin-report .finx-table { min-width: 820px; margin: 0; }
+.fin-report .finx-table th { background: #f5f8fb; color: #50647d; font-size: 11px; overflow-wrap: normal; }
+.fin-report .finx-table tr:last-child td { border-bottom: 0; }
+.fin-report .finx-table tbody tr:hover { background: #f8fbfc; }
+.fin-report .report-tds { min-width: 1180px; }
+.report-tds :is(th,td):nth-child(n+3) { text-align: right; font-variant-numeric: tabular-nums; }
+.report-tds td:nth-child(n+3) { white-space: nowrap; }
+.report-tds td:first-child { min-width: 175px; }
+.report-tds td:nth-child(2) { min-width: 135px; }
+.report-tds .prq-tags { margin-top: 5px; }
+.fin-report .fin-decision { margin-bottom: 0; }
+.fin-report .fin-decision input { flex: 1 1 240px; }
+.fin-report .report-cards { min-width: 0; }
+.payroll-cost .cost-subtitle { margin: 24px 0 14px; }
+.payroll-cost .prq-empty { background: #f7fafc; border-radius: 12px; }
+.cost-departments :is(th,td):not(:first-child),
+.cost-approvals :is(th,td):nth-child(n+3) { text-align: right; font-variant-numeric: tabular-nums; }
+.cost-departments td:last-child { color: var(--accent); font-weight: 700; }
+.payroll-batches :is(th,td):last-child { text-align: right; }
+.payroll-queue .payroll-batches .batch-selected { background: #eaf8f5; }
+.payroll-queue .fin-review { margin-bottom: 0; }
+.payroll-queue .fin-review .fin-scroll { background: white; }
+.payroll-queue .fin-review :is(th,td):nth-child(n+2):not(:last-child) {
+  text-align: right;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.payroll-queue .fin-override label { display: flex; align-items: flex-start; gap: 9px; }
+.payroll-queue .fin-override input { flex: none; width: 17px; height: 17px; min-height: 0; margin: 0; padding: 0; }
+.loan-review h2 { scroll-margin-top: 110px; }
+.loan-review header + .prq-line { margin: 18px 0; }
+.prq-tags .loan-loss { background: #fff0df; color: #874708; }
+.prq-tags .loan-recovery { background: #e7f1ff; color: #285497; }
+.loan-steps { padding: 0 0 0 16px; margin: 18px 0; border-left: 2px solid #c1e4df; list-style: none; }
+.loan-steps small { display: inline-block; margin-left: 9px; }
+.loan-review .prq-decision h3 { font-size: 16px; margin-bottom: 14px; }
+.loan-review .loan-confirm { display: flex; align-items: flex-start; gap: 10px; background: #fff6e6; color: #75430d; border-radius: 10px; padding: 12px; margin-bottom: 12px; }
+.loan-review .loan-confirm input { min-height: 0; width: 17px; height: 17px; flex: none; padding: 0; margin: 0; }
+.loan-review .prq-detail [role=alert] { margin-top: 12px; }
+@media (max-width: 700px) {
+  .report-cards, .report-cards tbody, .report-cards tr, .report-cards td { display: block; }
+  .report-cards thead { position: absolute; clip-path: inset(50%); width: 1px; height: 1px; overflow: hidden; }
+  .report-cards tr { padding: 12px; }
+  .report-cards tr + tr { border-top: 1px solid var(--edge); }
+  .report-cards td { padding: 5px 0; border: 0; }
+  .report-cards td[data-label] { display: flex; justify-content: space-between; gap: 12px; text-align: right; }
+  .report-cards td[data-label]::before { content: attr(data-label); color: #50647d; }
+  .payroll-batches button { width: 100%; margin-top: 6px; }
+  .payroll-queue .fin-review { padding: 12px; }
+  .report-header > :is(label,button), .fin-report .fin-decision > * { width: 100%; }
+  .fin-report .fin-decision input { flex-basis: 100%; }
+  .prq-tabs { gap: 4px; }
+  .prq-tabs button { flex: 1; flex-direction: column-reverse; justify-content: flex-end; font-size: 13px; padding: 10px 2px; }
+  .prq input::placeholder { font-size: 12px; }
+  .prq-filters, .prq dl { display: grid; grid-template-columns: minmax(0, 1fr); padding: 12px; align-items: stretch; }
+  .prq-title { align-items: start; }
+  .prq-title > span { width: 36px; height: 36px; }
+  .prq-row { padding: 14px 12px 0; }
+  .prq-cost { text-align: left; }
+  .prq button { padding: 8px; font-size: 13px; }
+  .prq nav { gap: 4px; font-size: 13px; }
+}

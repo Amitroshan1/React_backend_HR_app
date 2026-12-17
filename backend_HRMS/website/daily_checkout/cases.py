@@ -345,6 +345,52 @@ def decide(case,actor,action,reason,data,finance):
     notify_owner(row,"Loan "+case.kind+" · "+case.status,f"decision_{case.id}_{case.version}")
 
 
+def finance_review_page(cases, actor):
+    from sqlalchemy.orm import contains_eager
+    from ..tenant_context import tenant_admin_ids
+
+    page = max(1, request.args.get("page", 1, type=int))
+    selected = request.args.get("case", type=int)
+    group = request.args.get("group", "all")
+    photo = request.args.get("photo", "")
+    search = request.args.get("q", "").strip()
+    if group not in ("all", "writeoff", "recovery") or photo not in ("", "yes", "no"):
+        raise Error("Choose a valid proposal type and photo filter.")
+    loan = DailyCheckoutRequest
+    cases = cases.filter_by(status="finance").join(LoanCase.loan).filter(
+        loan.requester_admin_id.in_(tenant_admin_ids()))
+    if selected:
+        cases = cases.filter(LoanCase.id == selected)
+    if photo:
+        cases = cases.filter(LoanCase.has_evidence.is_(photo == "yes"))
+    if search:
+        matches = [field.icontains(search, autoescape=True) for field in (
+            loan.requester_name_snapshot, loan.requester_emp_id_snapshot, loan.request_code)]
+        number = search.lstrip("#")
+        if number.isdecimal() and len(number) <= 10:
+            matches.extend([LoanCase.id == int(number), LoanCase.unit_id == int(number)])
+        cases = cases.filter(db.or_(*matches))
+
+    loss = ("lost", "stolen")
+    kinds = dict(cases.with_entities(LoanCase.kind, db.func.count()).group_by(LoanCase.kind).all())
+    total = sum(kinds.values())
+    writeoffs = sum(kinds.get(kind, 0) for kind in loss)
+    counts = dict(all=total, writeoff=writeoffs, recovery=total-writeoffs)
+    if group == "writeoff":
+        cases = cases.filter(LoanCase.kind.in_(loss))
+    elif group == "recovery":
+        cases = cases.filter(LoanCase.kind.notin_(loss))
+    size = 10
+    rows = (cases.options(contains_eager(LoanCase.loan)).order_by(LoanCase.id)
+            .offset((page-1)*size).limit(size).all())
+    return jsonify(success=True, counts=counts, total=counts[group], page_size=size,
+                   has_more=page*size < counts[group], items=[
+                       dict(serialize(c), employee=c.loan.requester_name_snapshot,
+                            code=c.loan.request_code, emp_id=c.loan.requester_emp_id_snapshot,
+                            can_decide=actor.id not in (c.loan.requester_admin_id, c.opened_by, c.proposed_by))
+                       for c in rows])
+
+
 def handle(request_id=None,case_id=None,*,staff=False,finance=False,attachment=None):
     actor=current_admin()
     tenant=get_current_tenant_id()
@@ -353,14 +399,7 @@ def handle(request_id=None,case_id=None,*,staff=False,finance=False,attachment=N
             raise Error("Sign in again.",401)
         cases=LoanCase.query.filter_by(tenant_id=tenant)
         if finance and not case_id:
-            page=max(1,request.args.get("page",1,type=int))
-            selected = request.args.get("case",type=int)
-            if selected:
-                cases = cases.filter_by(id=selected)
-            rows=cases.filter_by(status="finance").order_by(LoanCase.id).offset((page-1)*20).limit(21).all()
-            return jsonify(success=True,items=[dict(serialize(c),employee=c.loan.requester_name_snapshot,
-                           code=c.loan.request_code,emp_id=c.loan.requester_emp_id_snapshot) for c in rows[:20]],
-                           has_more=len(rows)>20)
+            return finance_review_page(cases, actor)
         case=cases.filter_by(id=case_id).first() if case_id else None
         if case_id and not case:
             raise Error("Case not found.",404)

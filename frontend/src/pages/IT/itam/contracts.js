@@ -22,6 +22,7 @@ export const TRANSITION_ACTIONS = Object.freeze({
   EXPORT: "EXPORT",
   RETIRE: "RETIRE",
   LOST: "LOST",
+  LOAN_POOL: "LOAN_POOL",
   NOTE: "NOTE",
   ACK_CUSTODY: "ACK_CUSTODY",
 });
@@ -42,12 +43,14 @@ export const ACTION_LABELS = Object.freeze({
   EXPORT: "Exported",
   RETIRE: "Retired / dead",
   LOST: "Marked lost",
+  LOAN_POOL: "Loan pool changed",
   NOTE: "Comment only",
   ACK_CUSTODY: "Employee acknowledgement",
 });
 
 /** Activity-log filters: only actions this product records (not unused contract codes). */
 export const IT_ACTIVITY_ACTIONS = Object.freeze([
+  TRANSITION_ACTIONS.LOAN_POOL,
   TRANSITION_ACTIONS.CHECKOUT,
   TRANSITION_ACTIONS.CHECKIN,
   TRANSITION_ACTIONS.REQUEST_RETURN,
@@ -56,6 +59,7 @@ export const IT_ACTIVITY_ACTIONS = Object.freeze([
 ]);
 
 export const INVENTORY_ACTIVITY_ACTIONS = Object.freeze([
+  TRANSITION_ACTIONS.LOAN_POOL,
   TRANSITION_ACTIONS.RECEIVE,
   TRANSITION_ACTIONS.DEPLOY,
   TRANSITION_ACTIONS.UNDEPLOY,
@@ -73,7 +77,7 @@ export const PARCEL_ACTIVITY_ACTIONS = Object.freeze([
 
 export const ALL_ACTIVITY_ACTIONS = Object.freeze([
   ...IT_ACTIVITY_ACTIONS,
-  ...INVENTORY_ACTIVITY_ACTIONS,
+  ...INVENTORY_ACTIVITY_ACTIONS.filter(action => !IT_ACTIVITY_ACTIONS.includes(action)),
   TRANSITION_ACTIONS.EXPORT,
 ]);
 
@@ -102,6 +106,7 @@ export const REMARK_POLICIES = Object.freeze({
   EXPORT: { minLength: 1, reasonCodeRequired: true, conditionGradeRequired: false },
   RETIRE: { minLength: 1, reasonCodeRequired: true, conditionGradeRequired: true },
   LOST: { minLength: 1, reasonCodeRequired: true, conditionGradeRequired: false },
+  LOAN_POOL: { minLength: 5, reasonCodeRequired: false, conditionGradeRequired: false },
   NOTE: { minLength: 5, reasonCodeRequired: false, conditionGradeRequired: false },
   ACK_CUSTODY: { minLength: 5, reasonCodeRequired: false, conditionGradeRequired: false },
 });

@@ -338,11 +338,35 @@ def list_requests():
     elif inbox == "finance":
         if not _can_finance(viewer):
             return _err("Finance access required", 403)
+        from .module_access import operation_allowed
+        model = InventoryPurchaseRequest
+        source = request.args.get("source", "").strip().lower()
+        search = request.args.get("q", "").strip()
+        page = max(1, request.args.get("page", 1, type=int))
+        if source and source not in SOURCE_VALUES:
+            return _err("Choose IT or Inventory.")
+        if status and status not in FINANCE_VISIBLE:
+            return _err("Choose a visible purchase status.")
+        q = q.filter(model.status.in_(FINANCE_VISIBLE))
+        if source:
+            q = q.filter(db.func.coalesce(model.source, "inventory") == source)
+        if search:
+            q = q.filter(db.or_(*(field.icontains(search, autoescape=True) for field in (
+                model.request_no, model.title, model.item_name, model.requested_by_name,
+                model.category, model.vendor_hint))))
+        counts = dict(q.with_entities(model.status, db.func.count()).group_by(model.status).all())
         if status:
-            q = q.filter(InventoryPurchaseRequest.status == status)
-        else:
-            q = q.filter(InventoryPurchaseRequest.status.in_(FINANCE_VISIBLE))
-        rows = q.order_by(InventoryPurchaseRequest.id.desc()).all()
+            q = q.filter(model.status == status)
+        size = 10
+        total = counts.get(status, 0) if status else sum(counts.values())
+        rows = q.order_by(model.id.desc()).offset((page - 1) * size).limit(size).all()
+        may_decide = operation_allowed("finance", protected=True)
+        return _ok({
+            "counts": counts, "total": total, "page_size": size, "has_more": page * size < total,
+            "requests": [dict(_serialize(row), can_decide=may_decide and row.status == "pending_finance"
+                              and viewer.id not in (row.requested_by_admin_id, row.manager_admin_id))
+                         for row in rows],
+        })
     else:
         modules = _stock_modules()
         if not modules:

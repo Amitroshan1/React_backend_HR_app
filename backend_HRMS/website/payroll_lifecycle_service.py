@@ -228,18 +228,68 @@ def save_fnf_settlement(
     return row
 
 
-def settlement_page(page, *, drafts_only=False):
-    from .tenant_context import admin_tenant_clause
+def settlement_recovery(row):
+    # Calculated payouts are floored at zero, including when the employee owes money.
+    snapshot = row.snapshot or {}
+    earnings = (snapshot.get("earnings") or {}).get("total")
+    deductions = (snapshot.get("deductions") or {}).get("total")
+    shortfall = float(deductions) - float(earnings) if None not in (earnings, deductions) else 0
+    return round(max(0, shortfall, -float(row.net_payable or 0)), 2)
+
+
+def settlement_page(page, *, drafts_only=False, queue="all", search="", year=""):
+    from .tenant_context import admin_tenant_clause, get_current_tenant_id
+    from .models.finance_event import FinanceEvent
 
     query = (db.session.query(FnfSettlement, Admin)
              .join(Admin, FnfSettlement.admin_id == Admin.id).filter(admin_tenant_clause()))
     query = query.filter(FnfSettlement.status != "superseded")
-    if drafts_only:
+    if search:
+        query = query.filter(db.or_(Admin.first_name.icontains(search, autoescape=True),
+                                    Admin.emp_id.icontains(search, autoescape=True)))
+    if year:
+        start = int(year[:4])
+        query = query.filter(FnfSettlement.last_working_day >= date(start, 4, 1),
+                             FnfSettlement.last_working_day < date(start + 1, 4, 1))
+    if drafts_only or queue == "drafts":
         query = query.filter(FnfSettlement.status == "draft")
-    rows = query.order_by(FnfSettlement.id.desc()).offset((max(1, page)-1)*25).limit(26).all()
-    return dict(success=True, has_more=len(rows) > 25, settlements=[
+    elif queue == "history":
+        query = query.filter(FnfSettlement.status.in_(("paid", "settled", "completed")))
+    elif queue in ("pending", "recovery"):
+        query = query.filter(FnfSettlement.status == "finalized")
+    query = query.order_by(FnfSettlement.id.desc())
+    size = 10
+    offset = (max(1, page) - 1) * size
+    if queue in ("pending", "recovery") and not drafts_only:
+        # Snapshots can be encrypted. Classify after ORM decryption in bounded batches.
+        rows = []
+        while len(rows) <= size:
+            batch = query.limit(size + 1).all()
+            for row, admin in batch:
+                if bool(settlement_recovery(row)) != (queue == "recovery"):
+                    continue
+                if offset:
+                    offset -= 1
+                else:
+                    rows.append((row, admin))
+            if len(batch) <= size:
+                break
+            query = query.filter(FnfSettlement.id < batch[-1][0].id)
+    else:
+        rows = query.offset(offset).limit(size + 1).all()
+
+    payments = {}
+    closed = [row.id for row, _ in rows[:size] if row.status in ("paid", "settled", "completed")]
+    if closed:
+        history = FinanceEvent.query.filter_by(tenant_id=get_current_tenant_id(), kind="settlement").filter(
+            FinanceEvent.record_id.in_(closed), FinanceEvent.action.in_(("paid", "closed_zero")))
+        for event in history.order_by(FinanceEvent.id):
+            payments[event.record_id] = dict(reference=event.reference, date=event.payment_date.isoformat()
+                                              if event.payment_date else None, action=event.action)
+    return dict(success=True, has_more=len(rows) > size, settlements=[
         dict(row.to_dict(), employee_name=admin.first_name, emp_id=admin.emp_id,
-             open=row.status in ("draft", "finalized")) for row, admin in rows[:25]
+             recovery=settlement_recovery(row), payment=payments.get(row.id),
+             open=row.status in ("draft", "finalized")) for row, admin in rows[:size]
     ])
 
 

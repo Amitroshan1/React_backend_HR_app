@@ -93,6 +93,8 @@ def test_all_device_types_and_cross_panel_handover(loans):
     api("it",path+"assign",devices,409)
     api("inventory","units/105/daily-pool",dict(enabled=True),method="PATCH")
     api("it",path+"assign",devices)
+    assert {u["id"] for u in api("inventory", "pool")["units"] if u["state"] == "On loan"} >= {104, 105}
+    api("it", "pool", {"remove": [105]}, 409, method="PATCH")
     api("it",path+"assign",devices,400)
     client = app.test_client()
     for suffix, method, data in [("/status","PATCH",{"status":"available"}), ("","PATCH",{"brand":"Other"}),
@@ -132,6 +134,7 @@ def test_all_device_types_and_cross_panel_handover(loans):
         assert db.session.get(ITAssetUnit,104).status == "repair"
         assert db.session.get(ITAssetUnit,105).status == "daily_out"
     api("inventory",path+"complete-return",dict(inspections={"105":"ok"},remarks="Checked"))
+    assert 105 in {u["id"] for u in api("it", "pool")["units"] if u["state"] == "Available"}
     assert api("employee",path+"documents/return_ack").startswith(b"%PDF")
     assert api("employee",path+"documents/acceptance") == pdf
     with app.app_context():
@@ -226,6 +229,34 @@ def test_extension_and_investigation(loans):
         assert clearance(2)==[]
 
 
+def test_finance_review_filters(loans):
+    from website.models.loan_case import LoanCase
+    app, api, _ = loans
+    rid = request_devices(api, "Mobile")
+    with app.app_context():
+        loan = db.session.get(DailyCheckoutRequest, rid)
+        loan.requester_name_snapshot = "Sample employee"
+        loan.requester_emp_id_snapshot = "EMP-421"
+        for i in range(14):
+            db.session.add(LoanCase(tenant_id=2 if i == 13 else 1, request_id=rid,
+                unit_id=100+i, kind="lost" if i == 0 else "damage", opened_by=2,
+                proposed_by=81 if i == 1 else 1, reason="Test", has_evidence=i == 0,
+                status="reviewed" if i == 12 else "finance"))
+        db.session.commit()
+    path = "/api/finance/loan-reviews"
+    first = api("finance", path + "?q=sample")
+    assert first["counts"] == {"all": 12, "writeoff": 1, "recovery": 11}
+    assert len(first["items"]) == 10 and first["has_more"]
+    assert not first["items"][1]["can_decide"]
+    last = api("finance", path + "?group=recovery&page=2&q=emp-421")
+    assert not last["has_more"] and [r["unit_id"] for r in last["items"]] == [111]
+    assert api("finance", path + "?group=writeoff&photo=yes")["total"] == 1
+    assert api("finance", path + "?group=writeoff&photo=no")["total"] == 0
+    assert api("finance", path + "?q=105")["items"][0]["unit_id"] == 105
+    assert api("finance", path + "?q=%25")["total"] == 0
+    api("finance", path + "?group=bad", status=400)
+
+
 def test_loss_review_and_exit(loans):
     from website.daily_checkout.cases import clearance,separation
     from website.models.seperation import Resignation,NocDepartmentRequest
@@ -282,6 +313,7 @@ def test_loss_review_and_exit(loans):
         assert db.session.get(ITAssetUnit,104).status=="daily_out"
     decision["accessories_confirmed"]="yes"
     api("finance",endpoint,decision)
+    assert not api("finance","/api/finance/loan-reviews")["items"]
     api("finance",endpoint,decision,409)
     with app.app_context():
         assert clearance(2)==[]
@@ -358,3 +390,38 @@ def test_manage_pool_with_large_photos_and_stale_assignment(loans):
     assert api("inventory", "pool-units?q=POOLSN0")["units"] == []
     api("employee", "pool-units", status=403)
     api("foreign", "units/500/daily-pool", {"enabled": True}, 404, method="PATCH")
+
+
+def test_pool_bulk_edit_and_isolation(loans):
+    from website.models.it_models import ITAssetTransition
+
+    app, api, _ = loans
+    def members(role="it"):
+        return {u["id"] for u in api(role, "pool")["units"]}
+
+    before = members()
+    assert 105 not in before and 104 in before
+    assert not before.intersection(members("foreign"))
+    api("employee", "pool", status=403)
+    api("employee", "pool", {"add": [105]}, 403, method="PATCH")
+    api("foreign", "pool", {"add": [105]}, 404, method="PATCH")
+    search = "pool-units?candidates=1&q="
+    for term in ("", "L", "%25%25", "LAP-100", "MOBILE-104"):
+        assert not api("it", search + term)["units"]
+    assert [u["id"] for u in api("inventory", search + "LAPTOP-105")["units"]] == [105]
+    for bad in ({}, {"add": True}, {"add": [True]}, {"add": [105, 105]}, {"add": [105], "remove": [105]}):
+        api("it", "pool", bad, 400, method="PATCH")
+    for invalid in (100, 104):
+        api("inventory", "pool", {"add": [105, invalid]}, 409, method="PATCH")
+        assert members() == before
+    changes = {"add": [105], "remove": [104]}
+    api("inventory", "pool", changes, method="PATCH")
+    assert members() == (before - {104}) | {105}
+    assert not api("it", search + "LAPTOP-105")["units"]
+    assert 104 not in {u["id"] for u in api("it", "available-units?hw_type=Mobile")["units"]}
+    api("it", "pool", changes, 409, method="PATCH")
+    with app.app_context():
+        logs = ITAssetTransition.query.filter_by(action_code="LOAN_POOL").all()
+        assert sorted((r.asset_unit_id, r.actor_admin_id) for r in logs) == [(104, 3), (105, 3)]
+    api("it", "pool", {"add": [104], "remove": [105]}, method="PATCH")
+    assert members("inventory") == before

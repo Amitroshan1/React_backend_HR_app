@@ -38,7 +38,7 @@ function isPendingReview(review) {
   return !review?.reviewed_at;
 }
 
-export const ManagerProbationReviews = () => {
+export const ManagerProbationReviews = ({ onReviewed }) => {
   const [statusFilter, setStatusFilter] = useState("all");
   const [success, setSuccess] = useState("");
   const [activeId, setActiveId] = useState(null);
@@ -94,6 +94,7 @@ export const ManagerProbationReviews = () => {
       });
       setSuccess("Review submitted. HR has been notified.");
       closeForm();
+      onReviewed?.();
       await page.reload();
     } catch (err) {
       setError(err.message || "Failed to submit review");

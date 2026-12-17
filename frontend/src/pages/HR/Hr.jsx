@@ -3,13 +3,14 @@ import React, { useState, useRef, useEffect, useMemo, useCallback } from 'react'
 import { createPortal } from 'react-dom';
 import { useNavigate, useLocation } from 'react-router-dom';
 import { 
-  Users, UserPlus, UserCheck, Cake, RefreshCw, 
+  ContactRound, BriefcaseBusiness, CalendarDays, Users, UserPlus, UserCheck, Cake, RefreshCw,
   UserCog, Newspaper, FileText, MapPin, 
   FileCheck, Search, ArrowLeft, ArrowRightLeft, Download, ChevronDown, Clock, Share2, Trash2,
   TrendingDown, Inbox, Upload, AlertTriangle, BarChart3, ChevronRight, History, MailPlus
 } from 'lucide-react';
 import './Hr.css';
-import './SignUp.css'; 
+import './SignUp.css';
+import './EmployeeAccount.css';
 import { UpdateSignUp } from './UpdateSignUp';
 import { AddNewsFeed } from './AddNewsFeed';
 import { UpdateManager } from './UpdateManager';
@@ -37,6 +38,8 @@ import { HREmployee360 } from './HREmployee360';
 import { BulkEmployeeImport } from './BulkEmployeeImport';
 import { OrgChart } from './OrgChart';
 import { HRPolicyCenter } from './HRPolicyCenter';
+import { NoticePeriod } from './NoticePeriod';
+import { useNoticePeriod } from './useNoticePeriod';
 import { HRATS } from './HRATS';
 import { HRCompensation } from './HRCompensation';
 import { BiometricAttendance } from './BiometricAttendance';
@@ -547,6 +550,7 @@ function HrEmployeeProfileView({ employee, onBack, embedded = false }) {
               <h4>Current Employment</h4>
               <div className="hr-profile-grid">
                 {row('Designation', hrProfileVal(emp.designation))}
+                {row('Notice period', admin.notice_period_days ? admin.notice_period_days + ' days' : notProvided)}
                 {row('Employee ID', hrProfileVal(emp.emp_id || admin.emp_id))}
                 {row('Circle', hrProfileVal(admin.circle))}
                 {row('Date of joining', formatDateDDMMYYYY(admin.doj, null))}
@@ -1410,6 +1414,12 @@ export const Hr = () => {
   const [signupEditEmail, setSignupEditEmail] = useState(() => (view === 'signup' ? readSignupEditEmail() : null));
   /** Snapshot when opening edit — used to send only changed fields on update. */
   const [signupEditOriginal, setSignupEditOriginal] = useState(null);
+  const signupNotice = useNoticePeriod({
+    enabled: view === 'signup',
+    circle: signupForm.circle,
+    saved: signupForm.notice_period_days,
+    choice: signupForm.noticeChoice,
+  });
   const [signupRestoreLoading, setSignupRestoreLoading] = useState(
     () => view === 'signup' && Boolean(readSignupEditEmail())
   );
@@ -1437,6 +1447,7 @@ export const Hr = () => {
 
   const applyEmployeeToSignupForm = useCallback((employeeData) => {
     const snapshot = {
+      notice_period_days: employeeData.notice_period_days,
       user_name: employeeData.user_name || '',
       first_name: employeeData.first_name || '',
       email: employeeData.email || '',
@@ -1512,6 +1523,8 @@ export const Hr = () => {
 
   const openSignupFromCandidate = (signupData, offerAnnualCtc = null, candidateId = null) => {
     const snapshot = {
+      notice_period_days: signupData.notice_period_days,
+      notice_locked: signupData.notice_locked,
       user_name: signupData.user_name || '',
       first_name: signupData.first_name || '',
       email: signupData.email || '',
@@ -1651,6 +1664,10 @@ export const Hr = () => {
     setSignupError('');
     const { user_name, first_name, email, emp_id, mobile, doj, emp_type, circle } = signupForm;
     const isUpdate = !!signupEditEmail;
+    if (!signupNotice.valid) {
+      setSignupError('Check the notice period and select a whole number from 1 to 365 days.');
+      return;
+    }
 
     if (!isUpdate) {
       if (!user_name?.trim() || !first_name?.trim() || !email?.trim() || !emp_id?.trim() || !mobile?.trim() || !doj || !emp_type || !circle || !signupForm.designation || !signupForm.employment_status) {
@@ -1698,6 +1715,9 @@ export const Hr = () => {
         const updateBody = signupEditOriginal
           ? buildEmployeeUpdatePayload(signupForm, signupEditOriginal)
           : {};
+        if (signupForm.noticeChoice != null && signupNotice.days !== signupEditOriginal?.notice_period_days) {
+          updateBody.notice_period_days = signupNotice.days;
+        }
         if (updateBody.circle) {
           if (!circleEffectiveFrom) {
             setSignupError('Please enter the effective date when the employee started working in the new circle.');
@@ -1728,6 +1748,12 @@ export const Hr = () => {
           setSignupSuccess(true);
           setSignupSuccessMessage(data.message || '');
           const pendingFields = new Set(data.pending_fields || []);
+          if (updateBody.notice_period_days != null) {
+            const savedDays = pendingFields.has('notice_period_days')
+              ? signupEditOriginal.notice_period_days : updateBody.notice_period_days;
+            setSignupEditOriginal(prev => ({ ...prev, notice_period_days: savedDays }));
+            setSignupForm(prev => ({ ...prev, notice_period_days: savedDays, noticeChoice: null }));
+          }
           const updatedEmail = (updateBody.email || signupEditEmail || '').toLowerCase();
           if (updateBody.email) {
             setSignupEditEmail(updateBody.email);
@@ -1785,6 +1811,8 @@ export const Hr = () => {
             emp_type,
             circle,
             designation: (signupForm.designation || '').trim(),
+            notice_period_days: signupNotice.days,
+            notice_source: signupNotice.source,
             employment_status: signupForm.employment_status,
             ...(signupForm.employment_status === 'probation' ? {
               probation_start_date: signupForm.probation_start_date || doj,
@@ -2869,140 +2897,147 @@ if (view === 'noc_requests') {
       isEditMode &&
       signupEditOriginal &&
       normCircle(signupForm.circle) !== normCircle(signupEditOriginal.circle);
+    const requiredMark = isEditMode ? null : <b> *</b>;
+    const leaveSignup = () => {
+      const backToUpdateSignUpSearch = !!signupEditEmail;
+      setSignupEditEmail(null);
+      setSignupEditOriginal(null);
+      persistSignupEditEmail(null);
+      setSignupRestoreLoading(false);
+      setCircleTransferNotes('');
+      setSignupError("");
+      if (backToUpdateSignUpSearch) {
+        setUpdateSignupListRefreshKey((k) => k + 1);
+      }
+      setView(backToUpdateSignUpSearch ? "update_signup" : "updates");
+    };
     return (
-      <div className="signup-page-container">
+      <div className="ea-page">
 
-        <div className="signup-content-wrapper">
+        <div className="ea-shell">
           <button
             type="button"
-            className="btn-back-updates"
-            onClick={() => {
-              const backToUpdateSignUpSearch = !!signupEditEmail;
-              setSignupEditEmail(null);
-              setSignupEditOriginal(null);
-              persistSignupEditEmail(null);
-              setSignupRestoreLoading(false);
-              setCircleTransferNotes('');
-              setSignupError("");
-              if (backToUpdateSignUpSearch) {
-                setUpdateSignupListRefreshKey((k) => k + 1);
-              }
-              setView(backToUpdateSignUpSearch ? "update_signup" : "updates");
-            }}
+            className="ea-back"
+            onClick={leaveSignup}
           >
             <ArrowLeft size={16} /> {isEditMode ? "Back to Search" : "Back to Updates"}
           </button>
 
-          <div className="signup-card">
-            <div className="card-header">
-              <h2>{isEditMode ? 'Update Employee Details' : 'Create New Employee Account'}</h2>
-              <p>
-                {signupRestoreLoading
-                  ? 'Reloading this employee so you stay on the update form.'
-                  : isEditMode
-                    ? 'Department, circle, designation, and employment status go to Admin for approval. Other fields save immediately.'
-                    : 'This signup goes to Admin for approval. The employee can sign in only after it is approved.'}
-              </p>
-            </div>
-            {signupRestoreLoading && (
-              <div className="signup-success-msg" style={{ padding: '12px', marginBottom: '16px', background: '#eff6ff', color: '#1e40af', borderRadius: '8px' }}>
-                Loading employee details…
+          <div className="ea-editor">
+            <header className="ea-header">
+              <div>
+                <h1>{isEditMode ? 'Edit employee details' : 'Create employee account'}</h1>
+                <p>{isEditMode
+                  ? 'Job details and notice period changes follow your company’s approval policy.'
+                  : 'If approval is required, the employee can sign in once an admin approves the account.'}</p>
               </div>
-            )}
+              {!isEditMode && <small><b>*</b> Required fields</small>}
+            </header>
+            {signupRestoreLoading && <p className="ea-info" role="status">Loading employee details…</p>}
             {signupSuccess && (
-              <div className="signup-success-msg" style={{ padding: '12px', marginBottom: '16px', background: '#dcfce7', color: '#166534', borderRadius: '8px' }}>
-                {signupSuccessMessage
-                  || (isEditMode
-                    ? 'Employee details updated successfully.'
-                    : 'Employee onboarded successfully. You can create another or go back.')}
-              </div>
-            )} 
-            {signupError && (
-              <div className="signup-error-msg" style={{ padding: '12px', marginBottom: '16px', background: '#fef2f2', color: '#b91c1c', borderRadius: '8px' }}>
-                {signupError}
-              </div>
+              <p className="ea-success" role="status">
+                {signupSuccessMessage || (isEditMode ? 'Employee details updated.' : 'Employee account created.')}
+              </p>
             )}
             {signupOfferCtc && !isEditMode ? (
-              <div style={{ padding: '10px 12px', marginBottom: '12px', background: '#eff6ff', borderRadius: '8px', fontSize: '0.9rem' }}>
+              <div className="ea-info">
                 Offer annual CTC from ATS: <strong>₹{Number(signupOfferCtc).toLocaleString('en-IN')}</strong> (validated against compensation band on submit)
                 {signupCandidateId ? (
                   <span> · Candidate #{signupCandidateId} will be marked hired on success.</span>
                 ) : null}
               </div>
             ) : null}
-            <form className="signup-form" onSubmit={handleSignupSubmit} aria-busy={signupRestoreLoading}>
-              <fieldset disabled={signupRestoreLoading} style={{ border: 0, margin: 0, padding: 0, minInlineSize: 0 }}>
-              <div className="form-row">
-                <div className="form-group">
-                  <label>UserName {!isEditMode && <span style={{ color: '#b91c1c' }}>*</span>}</label>
-                  <input name="user_name" type="text" placeholder="Create Unique UserName" value={signupForm.user_name} onChange={handleSignupChange} />
-                </div>
-                <div className="form-group">
-                  <label>Full Name {!isEditMode && <span style={{ color: '#b91c1c' }}>*</span>}</label>
-                  <input name="first_name" type="text" placeholder="Enter your Full Name" value={signupForm.first_name} onChange={handleSignupChange} />
-                </div>
-              </div>
+            <form onSubmit={handleSignupSubmit} aria-busy={signupRestoreLoading || signupSubmitting}>
+              <fieldset disabled={signupRestoreLoading || signupSubmitting}>
+              <section className="ea-section">
+                <h2><span><ContactRound size={19} /></span>Account details</h2>
+                <div className="ea-grid">
+                  <div className="ea-field">
+                    <label htmlFor="ea-first_name">Full name{requiredMark}</label>
+                    <input id="ea-first_name" name="first_name" type="text" placeholder="Employee’s full name"
+                      value={signupForm.first_name} onChange={handleSignupChange} />
+                  </div>
+                  <div className="ea-field">
+                    <label htmlFor="ea-user_name">Username{requiredMark}</label>
+                    <input id="ea-user_name" name="user_name" type="text" placeholder="Choose a unique username"
+                      value={signupForm.user_name} onChange={handleSignupChange} />
+                  </div>
+                  <div className="ea-field">
+                    <label htmlFor="ea-email">Email address{requiredMark}</label>
+                    <input id="ea-email" name="email" type="email" placeholder="name@company.com"
+                      value={signupForm.email} onChange={handleSignupChange} />
+                  </div>
+                  <div className="ea-field">
+                    <label htmlFor="ea-mobile">Mobile number{requiredMark}</label>
+                    <input id="ea-mobile" name="mobile" type="text" inputMode="numeric" pattern="[0-9]*" maxLength={10} placeholder="10-digit number"
+                      value={signupForm.mobile} onChange={handleSignupChange} />
+                  </div>
+                  </div>
+                </section>
 
-              <div className="form-row">
-                <div className="form-group">
-                  <label>Email {!isEditMode && <span style={{ color: '#b91c1c' }}>*</span>}</label>
-                  <input name="email" type="email" placeholder="Enter your Email ID" value={signupForm.email} onChange={handleSignupChange} />
-                </div>
-                <div className="form-group">
-                  <label>Employee ID {!isEditMode && <span style={{ color: '#b91c1c' }}>*</span>}</label>
-                  <input name="emp_id" type="text" placeholder="Enter your Employee ID" value={signupForm.emp_id} onChange={handleSignupChange} />
-                </div>
-              </div>
+                <section className="ea-section ea-job">
+                  <h2><span><BriefcaseBusiness size={19} /></span>Job details</h2>
+                  <div className="ea-grid ea-three">
+                  <div className="ea-field">
+                    <label htmlFor="ea-emp_id">Employee ID{requiredMark}</label>
+                    <input id="ea-emp_id" name="emp_id" type="text" placeholder="e.g. EMP001"
+                      value={signupForm.emp_id} onChange={handleSignupChange} />
+                  </div>
+                  <div className="ea-field">
+                    <label htmlFor="ea-doj">Date of joining{requiredMark}</label>
+                    <input id="ea-doj" name="doj" type="date"
+                      value={signupForm.doj} onChange={handleSignupChange} />
+                  </div>
+                  <div className="ea-field">
+                    <label htmlFor="ea-emp_type">Department{requiredMark}</label>
+                    <select id="ea-emp_type" name="emp_type" value={signupForm.emp_type} onChange={handleSignupChange}>
+                      <option value="">Select department</option>
+                      {masterOptions.departments.map((item) => (
+                        <option key={item} value={item}>{item}</option>
+                      ))}
+                    </select>
+                  </div>
+                  <div className="ea-field">
+                    <label htmlFor="ea-circle">Circle{requiredMark}</label>
+                    <select id="ea-circle" name="circle" value={signupForm.circle} onChange={handleSignupChange}>
+                      <option value="">Select circle</option>
+                      {masterOptions.circles.map((item) => (
+                        <option key={item} value={item}>{item}</option>
+                      ))}
+                    </select>
+                  </div>
 
-              <div className="form-row">
-                <div className="form-group">
-                  <label>Mobile Number {!isEditMode && <span style={{ color: '#b91c1c' }}>*</span>}</label>
-                  <input name="mobile" type="text" inputMode="numeric" pattern="[0-9]*" maxLength={10} placeholder="Enter 10-digit Mobile Number" value={signupForm.mobile} onChange={handleSignupChange} />
-                </div>
-                <div className="form-group">
-                  <label>Date of Joining {!isEditMode && <span style={{ color: '#b91c1c' }}>*</span>}</label>
-                  <input name="doj" type="date" value={signupForm.doj} onChange={handleSignupChange} />
-                </div>
-              </div>
 
-              <div className="form-row">
-                <div className="form-group">
-                  <label>Department {!isEditMode && <span style={{ color: '#b91c1c' }}>*</span>}</label>
-                  <select name="emp_type" value={signupForm.emp_type} onChange={handleSignupChange}>
-                    <option value="">Select Department</option>
-                    {masterOptions.departments.map((item) => (
-                      <option key={item} value={item}>{item}</option>
-                    ))}
-                  </select>
+                  <div className="ea-field">
+                    <label htmlFor="signup-designation">Designation{requiredMark}</label>
+                    <SearchableDesignationSelect
+                      id="signup-designation"
+                      value={signupForm.designation}
+                      onChange={(designation) => {
+                        setSignupForm((prev) => ({ ...prev, designation }));
+                        setSignupError('');
+                      }}
+                      required={!isEditMode}
+                    />
+                  </div>
+                  <div className="ea-field">
+                    <label htmlFor="ea-employment_status">Employment status{requiredMark}</label>
+                    <select id="ea-employment_status" name="employment_status" value={signupForm.employment_status} onChange={handleSignupChange}>
+                      {EMPLOYMENT_STATUS_OPTIONS.map((opt) => (
+                        <option key={opt.value} value={opt.value}>{opt.label}</option>
+                      ))}
+                    </select>
+                  </div>
                 </div>
-                <div className="form-group">
-                  <label>Circle {!isEditMode && <span style={{ color: '#b91c1c' }}>*</span>}</label>
-                  <select name="circle" value={signupForm.circle} onChange={handleSignupChange}>
-                    <option value="">Choose Your Circle</option>
-                    {masterOptions.circles.map((item) => (
-                      <option key={item} value={item}>{item}</option>
-                    ))}
-                  </select>
-                </div>
-              </div>
 
               {circleChangedInEdit ? (
-                <div
-                  className="form-row"
-                  style={{
-                    marginTop: 4,
-                    padding: '12px 14px',
-                    background: '#eff6ff',
-                    borderRadius: 8,
-                    border: '1px solid #bfdbfe',
-                  }}
-                >
-                  <div className="form-group" style={{ flex: 1 }}>
-                    <label>
+                <div className="ea-transfer ea-grid">
+                  <div className="ea-field">
+                    <label htmlFor="ea-effective">
                       Effective from <span style={{ color: '#b91c1c' }}>*</span>
                     </label>
                     <input
-                      type="date"
+                      id="ea-effective" type="date"
                       value={circleEffectiveFrom}
                       onChange={(e) => {
                         setCircleEffectiveFrom(e.target.value);
@@ -3011,14 +3046,14 @@ if (view === 'noc_requests') {
                       required
                     />
                     <p style={{ margin: '6px 0 0', fontSize: '0.85rem', color: '#475569' }}>
-                      Date the employee actually started in the new circle (may be earlier than today if HR is updating late).
+                      When the employee started in the new circle.
                     </p>
                   </div>
-                  <div className="form-group" style={{ flex: 1 }}>
-                    <label>Note (optional)</label>
+                  <div className="ea-field" style={{ flex: 1 }}>
+                    <label htmlFor="ea-note">Transfer note (optional)</label>
                     <input
                       type="text"
-                      placeholder="e.g. Late HR update"
+                      id="ea-note" placeholder="Reason for transfer"
                       value={circleTransferNotes}
                       onChange={(e) => setCircleTransferNotes(e.target.value)}
                       maxLength={500}
@@ -3026,44 +3061,28 @@ if (view === 'noc_requests') {
                   </div>
                 </div>
               ) : null}
+              </section>
 
-              <div className="form-row">
-                <div className="form-group">
-                  <label htmlFor="signup-designation">Designation {!isEditMode && <span style={{ color: '#b91c1c' }}>*</span>}</label>
-                  <SearchableDesignationSelect
-                    id="signup-designation"
-                    value={signupForm.designation}
-                    onChange={(designation) => {
-                      setSignupForm((prev) => ({ ...prev, designation }));
-                      setSignupError('');
-                    }}
-                    required={!isEditMode}
-                  />
-                </div>
-                <div className="form-group">
-                  <label>Employment Status {!isEditMode && <span style={{ color: '#b91c1c' }}>*</span>}</label>
-                  <select name="employment_status" value={signupForm.employment_status} onChange={handleSignupChange}>
-                    {EMPLOYMENT_STATUS_OPTIONS.map((opt) => (
-                      <option key={opt.value} value={opt.value}>{opt.label}</option>
-                    ))}
-                  </select>
-                </div>
-              </div>
+              <section className="ea-section ea-terms">
+                <h2><span><CalendarDays size={19} /></span>Employment terms</h2>
+                <NoticePeriod notice={signupNotice} locked={signupForm.notice_locked}
+                savedLabel={isEditMode ? 'Current agreement' : signupForm.notice_locked ? 'Issued offer' : 'Offer terms'}
+                onChange={noticeChoice => setSignupForm(prev => ({ ...prev, noticeChoice }))} />
 
               {signupForm.employment_status === 'probation' ? (
-                <div className="form-row">
-                  <div className="form-group">
-                    <label>Probation Start Date</label>
-                    <input name="probation_start_date" type="date" value={signupForm.probation_start_date} onChange={handleSignupChange} />
+                <div className="ea-grid ea-three">
+                  <div className="ea-field">
+                    <label htmlFor="ea-probation_start_date">Probation start</label>
+                    <input id="ea-probation_start_date" name="probation_start_date" type="date" value={signupForm.probation_start_date} onChange={handleSignupChange} />
                   </div>
-                  <div className="form-group">
-                    <label>Probation End Date</label>
-                    <input name="probation_end_date" type="date" value={signupForm.probation_end_date} onChange={handleSignupChange} />
+                  <div className="ea-field">
+                    <label htmlFor="ea-probation_end_date">Probation end</label>
+                    <input id="ea-probation_end_date" name="probation_end_date" type="date" value={signupForm.probation_end_date} onChange={handleSignupChange} />
                   </div>
-                  <div className="form-group">
-                    <label>Probation Duration</label>
+                  <div className="ea-field">
+                    <label htmlFor="ea-probation_duration_months">Probation duration</label>
                     <select
-                      name="probation_duration_months"
+                      id="ea-probation_duration_months" name="probation_duration_months"
                       value={['3', '6'].includes(String(signupForm.probation_duration_months)) ? String(signupForm.probation_duration_months) : '6'}
                       onChange={handleSignupChange}
                     >
@@ -3074,8 +3093,12 @@ if (view === 'noc_requests') {
                 </div>
               ) : null}
 
-              <div className="form-actions">
-                <button type="submit" className="btn-create-account" disabled={signupSubmitting || signupRestoreLoading}>
+              </section>
+              {signupError && <p className="ea-error" role="alert">{signupError}</p>}
+              <div className="ea-actions">
+                <button type="button" className="ea-cancel" onClick={leaveSignup}>Cancel</button>
+                <button type="submit" className="ea-submit" disabled={signupSubmitting || signupRestoreLoading || !signupNotice.valid}>
+                  {isEditMode ? <UserCheck size={18} /> : <UserPlus size={18} />}
                   {signupSubmitting ? (signupEditEmail ? 'Updating...' : 'Creating...') : (signupEditEmail ? 'Update Details' : 'Create Account')}
                 </button>
               </div>

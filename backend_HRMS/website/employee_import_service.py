@@ -277,6 +277,9 @@ def commit_employee_import(rows: list[dict], *, hr_email: str, tenant_id: int) -
                 action = "CREATE_NEW_EMPLOYEE"
                 _log_initial_circle_assignment(admin, hr_email)
 
+            from .notice_settings import hiring_policy
+            if admin.notice_period_days is None:
+                admin.notice_period_days = hiring_policy(circle, tenant_id)["days"]
             audit = AuditLog(action=action, performed_by=hr_email, target_email=admin.email)
             _upsert_employee_designation_for_admin(admin, designation)
             db.session.add(audit)

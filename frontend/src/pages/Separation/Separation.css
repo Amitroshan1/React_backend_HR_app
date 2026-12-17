@@ -12,13 +12,35 @@
 
 .separation-page-wrapper {
   padding: 24px 24px 32px;
-  padding-top: 0;
+  container-type: inline-size;
   background-color: var(--sep-body-bg);
   min-height: 100vh;
   font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
   width: 100%;
   max-width: 100%;
   box-sizing: border-box;
+}
+
+.separation-back {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 40px;
+  margin-bottom: 12px;
+  padding: 0 14px;
+  border: 1px solid #dce5ef;
+  border-radius: 10px;
+  background: white;
+  color: #354863;
+  font-size: 14px;
+  font-weight: 600;
+  text-decoration: none;
+}
+
+.separation-back:hover, .separation-back:focus-visible {
+  color: #4338b5;
+  border-color: #b8b4f6;
+  background: #f2f2ff;
 }
 
 .separation-loading {
@@ -759,4 +781,134 @@
   .separation-page-wrapper .success-details {
     padding: 0.75rem;
   }
+}
+
+/* Employee request and saved notice summary */
+.resign-panel {
+  --ink: #192943;
+  --muted: #566982;
+  --line: #dce5ef;
+  padding: clamp(16px, 3.5cqw, 32px);
+  background: white;
+  border-radius: 18px;
+  border: 1px solid var(--line);
+  box-shadow: 0 5px 24px #11304e09;
+  color: var(--ink);
+  font: 14px/1.55 Inter, system-ui, sans-serif;
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+.resign-panel :is(p,h1,h3,dd) { margin: 0; }
+.resign-panel h1 {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  color: var(--ink);
+  font-size: clamp(22px, 3.4cqw, 28px);
+  line-height: 1.3;
+  letter-spacing: -.035em;
+  font-weight: 750;
+}
+.resign-panel h1 svg { color: #087a69; }
+.resign-panel .resign-description { color: var(--muted); margin-top: 6px; }
+.resign-profile {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 17px 0;
+  margin-top: 18px;
+  border-top: 1px solid var(--line);
+  color: var(--muted);
+  font-size: 13px;
+}
+.resign-avatar {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  border-radius: 50%;
+  background: #eeedff;
+  color: #4741b9;
+  font-size: 16px;
+  font-weight: 700;
+}
+.resign-profile strong { display: block; color: var(--ink); font-size: 16px; }
+.resign-joined { margin-left: auto; }
+.resign-dates {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0,1fr));
+  gap: 12px;
+  margin: 20px 0 0;
+}
+.resign-profile + .resign-dates { margin-top: 0; }
+.resign-dates > div {
+  border: 1px solid var(--line);
+  background: #f7f9fc;
+  padding: 18px;
+  border-radius: 13px;
+}
+.resign-dates dt {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--muted);
+}
+.resign-dates svg { width: 17px; height: 17px; flex: none; }
+.resign-dates dd { margin-top: 8px; font-size: clamp(18px, 2.6cqw, 23px); font-weight: 720; letter-spacing: -.025em; }
+.resign-dates > :nth-child(2) { background: #f2f2ff; border-color: #dcdcff; color: #4338b5; }
+.resign-dates > :last-child { background: #eaf9f5; border-color: #bee9dd; color: #056758; }
+.resign-dates > :not(:first-child) dt { color: inherit; }
+.resign-panel .resign-caption { font-size: 13px; color: var(--muted); margin-top: 10px; }
+.resign-panel label, .resign-panel h3 { margin: 24px 0 8px; font-size: 15px; color: var(--ink); font-weight: 650; }
+.resign-panel label span { color: #b82b40; }
+.resign-panel .resign-reason { white-space: pre-wrap; }
+.separation-page-wrapper .resign-panel textarea {
+  display: block;
+  border: 1px solid #cbd6e5;
+  border-radius: 11px;
+  font: inherit;
+  color: var(--ink);
+  margin: 0;
+  padding: 14px;
+}
+.separation-page-wrapper .resign-panel textarea:focus { border-color: #6255dc; }
+.resign-help, .resign-footer {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  font-size: 13px;
+  color: var(--muted);
+  margin-top: 7px;
+}
+.resign-footer { margin-top: 22px; border-top: 1px solid var(--line); padding-top: 20px; }
+.resign-footer p { max-width: 425px; }
+.resign-button {
+  border: 0;
+  display: inline-flex;
+  justify-content: center;
+  align-items: center;
+  gap: 9px;
+  white-space: nowrap;
+  font: 600 14px/1.5 Inter, system-ui, sans-serif;
+  padding: 12px 20px;
+  border-radius: 10px;
+  color: white;
+  background: #5046d8;
+  cursor: pointer;
+}
+.resign-button:disabled { background: #dfe4f0; color: #586581; cursor: not-allowed; }
+.resign-button:enabled:hover { background: #3930ad; }
+@container (max-width: 670px) {
+  .resign-dates { grid-template-columns: 1fr; gap: 8px; }
+  .resign-dates > div { display: flex; align-items: center; justify-content: space-between; padding: 13px; gap: 6px; flex-wrap: wrap; }
+  .resign-dates dd { margin: 0; font-size: 16px; }
+  .resign-footer { flex-direction: column; align-items: stretch; }
+  .resign-profile { display: grid; grid-template-columns: auto minmax(0,1fr); gap: 2px 12px; }
+  .resign-avatar { grid-row: span 2; }
+  .resign-joined { margin: 0; }
+  .separation-page-wrapper .resign-panel textarea { font-size: 16px; }
 }

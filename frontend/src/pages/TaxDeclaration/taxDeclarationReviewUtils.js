@@ -13,7 +13,9 @@ export async function parseApiResponse(res) {
         throw new Error(
             res.status === 404
                 ? "Tax declaration API not found. Restart the backend server."
-                : "Server returned an invalid response."
+                : res.status === 401 || res.redirected
+                    ? "Your session may have expired. Sign in again and retry."
+                    : `The tax service returned an unexpected response (HTTP ${res.status}). Retry or contact your administrator.`
         );
     }
 }
@@ -26,33 +28,13 @@ export function formatAmount(val) {
     return `₹${n.toLocaleString("en-IN")}`;
 }
 
-export function declarationFinalProofStatus(decl) {
-    return String(decl?.final_proof_status || "").trim().toLowerCase();
-}
-
-/** Approved declaration that Accounts/Finance may unlock for employee amendment. */
-export function canAmendUnlockDeclaration(decl) {
-    if (!decl) return false;
-    const status = String(decl.status || "").toLowerCase();
-    const fps = declarationFinalProofStatus(decl);
-    return status === "approved" && ["", "draft", "rejected", "approved"].includes(fps);
-}
-
 export function reviewActionLabel(row) {
-    if (canAmendUnlockDeclaration(row)) return "Amend";
-    const fps = declarationFinalProofStatus(row);
-    if (fps === "rejected") return "Amend again";
-    const status = String(row?.status || "").toLowerCase();
-    if (
-        status === "submitted"
-        || status === "returned_to_accounts"
-        || status === "verified"
-        || fps === "submitted"
-        || fps === "verified"
-        || fps === "returned"
-    ) {
-        return "Review";
-    }
+    const caps = row.capabilities || {};
+    if (caps.can_amend_unlock) return "Amend";
+    if (caps.can_verify || caps.can_return_employee || caps.can_resubmit_finance ||
+        caps.can_approve || caps.can_return_accounts || caps.can_verify_final_proof ||
+        caps.can_return_final_employee || caps.can_resubmit_final_proof ||
+        caps.can_approve_final_proof || caps.can_return_final_accounts) return "Review";
     return "View";
 }
 

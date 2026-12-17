@@ -7,7 +7,7 @@ from __future__ import annotations
 import calendar
 from datetime import datetime
 
-from flask import Blueprint, jsonify, request
+from flask import Blueprint, jsonify, request, send_file
 from flask_jwt_extended import get_jwt, jwt_required
 from sqlalchemy import func, or_
 
@@ -359,7 +359,32 @@ def finance_fnf_list():
     if err:
         return err
     from .payroll_lifecycle_service import settlement_page
-    return jsonify(settlement_page(request.args.get("page", 1, type=int))), 200
+    queue = request.args.get("queue", "all")
+    if queue not in ("all", "pending", "drafts", "recovery", "history"):
+        return jsonify(success=False, message="Choose a settlement queue."), 400
+    year = request.args.get("financial_year", "")
+    if year:
+        from .tax_declaration_service import normalize_financial_year
+        year = normalize_financial_year(year)
+    return jsonify(settlement_page(request.args.get("page", 1, type=int), queue=queue,
+                                   search=request.args.get("q", "").strip(), year=year)), 200
+
+
+@finance_bp.route("/fnf/<int:settlement_id>/pdf", methods=["GET"])
+@jwt_required()
+def finance_fnf_pdf(settlement_id):
+    _, err = _viewer()
+    if err:
+        return err
+    from .fnf_settlement_pdf_service import generate_fnf_settlement_pdf
+
+    row = FnfSettlement.query.filter(FnfSettlement.id == settlement_id,
+                                     FnfSettlement.admin_id.in_(tenant_admin_ids()),
+                                     FnfSettlement.status != "superseded").first()
+    if not row:
+        return jsonify(success=False, message="Settlement not found"), 404
+    return send_file(generate_fnf_settlement_pdf(row.id), mimetype="application/pdf",
+                     as_attachment=True, download_name=f"fnf-settlement-{row.id}.pdf")
 
 
 @finance_bp.route("/fnf/<int:settlement_id>/paid", methods=["POST"])

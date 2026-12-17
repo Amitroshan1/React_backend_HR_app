@@ -70,6 +70,7 @@ const ActivityLogPage = page(() => import("./pages/IT/itam/ActivityLogPage"));
 const AddEmployee = page(() => import("./pages/IT/AssetsPage/AddEmployee"));
 const ITEmployeeDetails = page(() => import("./pages/IT/EmployeeAssetsDetails"));
 const DailyAssetsPage = page(() => import("./pages/IT/DailyAssetsPage"));
+const LoanPoolPage = page(() => import("./pages/IT/LoanPoolPage"));
 const ITDailyCheckoutPage = page(() => import("./pages/IT/ITDailyCheckoutPage"));
 const ITDailyCheckoutAssignPage = page(() => import("./pages/IT/ITDailyCheckoutAssignPage"));
 const ReturnRequests = page(() => import("./pages/IT/ReturnRequests"));
@@ -236,6 +237,7 @@ export const App = () => {
             { path: "Assets", element: <AssetsDashboard key="available-laptops" /> },
             { path: "AssetsPage/AddSoftWare", element: <Navigate to="/it/inventory/add-assets" replace /> },
             { path: "AssetsPage/AddEmployee", element: <AddEmployee /> },
+            { path: "daily-checkout/pool", element: <LoanPoolPage /> },
             { path: "daily-checkout", element: <ITDailyCheckoutPage /> },
             { path: "daily-checkout/assign/:requestId", element: <ITDailyCheckoutAssignPage /> },
             { path: "return-requests", element: <ReturnRequests /> },

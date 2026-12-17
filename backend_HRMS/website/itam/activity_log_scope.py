@@ -11,6 +11,7 @@ NO_MATCH_ACTIONS = ("__NO_MATCH__",)
 
 # Actions this product actually records from IT assignment / return flows.
 IT_SCOPE_ACTIONS = (
+    TransitionAction.LOAN_POOL.value,
     TransitionAction.CHECKOUT.value,
     TransitionAction.CHECKIN.value,
     TransitionAction.REQUEST_RETURN.value,
@@ -21,6 +22,7 @@ IT_SCOPE_ACTIONS = (
 # Actions this product actually records from inventory / repair flows.
 # Parcel import/export tracking lives in Parcel Log (scope=parcel).
 INVENTORY_SCOPE_ACTIONS = (
+    TransitionAction.LOAN_POOL.value,
     TransitionAction.RECEIVE.value,
     TransitionAction.DEPLOY.value,
     TransitionAction.UNDEPLOY.value,

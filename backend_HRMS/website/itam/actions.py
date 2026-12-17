@@ -21,6 +21,7 @@ class TransitionAction(str, Enum):
     EXPORT = "EXPORT"
     RETIRE = "RETIRE"
     LOST = "LOST"
+    LOAN_POOL = "LOAN_POOL"
     NOTE = "NOTE"
     ACK_CUSTODY = "ACK_CUSTODY"
 
@@ -41,6 +42,7 @@ ACTION_LABELS: dict[str, str] = {
     TransitionAction.EXPORT.value: "Exported",
     TransitionAction.RETIRE.value: "Retired / dead",
     TransitionAction.LOST.value: "Marked lost",
+    TransitionAction.LOAN_POOL.value: "Loan pool changed",
     TransitionAction.NOTE.value: "Comment only",
     TransitionAction.ACK_CUSTODY.value: "Employee acknowledgement",
 }

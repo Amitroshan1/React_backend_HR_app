@@ -100,6 +100,7 @@ REMARK_POLICIES: dict[str, RemarkPolicy] = {
         reason_code_required=True,
         notes="Marked lost",
     ),
+    TransitionAction.LOAN_POOL.value: _p(TransitionAction.LOAN_POOL, min_length=5, notes="Loan pool membership"),
     TransitionAction.NOTE.value: _p(
         TransitionAction.NOTE, min_length=5, notes="Comment-only, no state change"
     ),

@@ -298,6 +298,9 @@ def test_new_signup_cannot_sign_in_until_admin_approves(app, monkeypatch):
 
     pending = client.get(f"{BASE}/employee-change-requests?status=pending", headers=_hr(app, 1)).get_json()
     signup = next(row for row in pending["requests"] if row["request_type"] == "signup")
+    assert any(item["to"] == "90 (default)" for item in signup["fields"])
+    from website.notice_settings import save_notice_settings
+    save_notice_settings({"default_days": 60}, 1)
     monkeypatch.setattr(
         "website.employee_profile_change_service.current_admin",
         lambda: db.session.get(Admin, 1),
@@ -309,6 +312,7 @@ def test_new_signup_cannot_sign_in_until_admin_approves(app, monkeypatch):
         created = Admin.query.filter_by(email="newhire@one.com").one()
         assert created.is_active is True
         assert created.emp_id == "NH1"
+        assert created.notice_period_days == 90
 
 
 def test_exit_and_rehire_wait_for_admin_approval(app, monkeypatch):
@@ -406,3 +410,154 @@ def test_hr_written_request_is_visible_only_to_that_company(app, monkeypatch):
         assert status == 200, message
         assert payload["status"] == "approved"
         assert any(field["field"] == "details" for field in payload["fields"])
+
+
+def test_notice_legacy_policy_edit_and_active_resignation(app, monkeypatch):
+    from website.company_settings import save_settings
+    from website.notice_settings import save_notice_settings, notice_period_days_for
+    from website.employee_profile_change_service import decide_profile_change, get_change_request
+    from website.leave_attendence import _serialize_notice
+    from website.models.Admin_models import AuditLog
+
+    client = app.test_client()
+    headers = _hr(app, 1)
+    path = f"{BASE}/employee/by-email/dup@x.com"
+    policy = f"{BASE}/notice-policy?circle=nhq"
+    save_settings("notice", 1, {"default_days": 30, "by_circle": {"NHQ": 55}})
+    assert client.get(policy, headers=headers).json["days"] == 55
+    assert client.get(policy, headers=_hr(app, 2)).json["days"] == 90
+    assert client.get(path, headers=_hr(app, 2)).json["employee"]["notice_period_days"] == 30
+    save_notice_settings({"default_days": 95, "by_circle": {"NHQ": 65}}, 1)
+    save_notice_settings({"default_days": 80}, 1)
+    assert client.get(policy, headers=headers).json["days"] == 65
+    assert client.get(f"{BASE}/notice-policy?circle=Delhi", headers=headers).json["days"] == 80
+    assert client.put(path, headers=headers, json={"first_name": "Updated"}).status_code == 200
+    assert db.session.get(Admin, 2).notice_period_days is None
+    assert client.get(path, headers=headers).json["employee"]["notice_period_days"] == 55
+    for bad in [0, 366, -1, True, 1.5, "60", None]:
+        assert client.put(path, headers=headers, json={"notice_period_days": bad}).status_code == 400
+    pending = client.put(path, headers=headers, json={"notice_period_days": 45}).json
+    assert pending["pending_fields"] == ["notice_period_days"]
+    assert client.get(path, headers=headers).json["employee"]["notice_period_days"] == 55
+    requests = client.get(f"{BASE}/employee-change-requests?status=pending", headers=headers).json
+    row = get_change_request(1, requests["requests"][0]["id"])
+    monkeypatch.setattr("website.employee_profile_change_service.current_admin", lambda: db.session.get(Admin, 1))
+    assert decide_profile_change(row, "approve")[2] == 200
+    assert client.get(path, headers=headers).json["employee"]["notice_period_days"] == 45
+    res = Resignation.query.filter_by(admin_id=2).one()
+    assert _serialize_notice(res)["notice_period_days"] == 55
+    assert notice_period_days_for(db.session.get(Admin, 4)) == 30
+    assert AuditLog.query.filter_by(action="Notice period: 55 to 45 days").count() == 1
+    monkeypatch.setattr("website.approval_settings.approval_required", lambda key: False)
+    assert client.put(path, headers=headers, json={"notice_period_days": 37}).status_code == 200
+    assert client.get(path, headers=headers).json["employee"]["notice_period_days"] == 37
+    assert _serialize_notice(res)["notice_period_days"] == 55
+
+
+def test_notice_transfer_and_accepted_offer(app):
+    from website.Human_resource import _apply_circle_transfer
+    from website.notice_settings import save_notice_settings, notice_period_days_for, signup_notice
+    from website.company_settings import save_settings
+    from website.ats_service import create_or_update_offer, candidate_signup_payload
+    from website.models.recruitment import Candidate, JobRequisition
+    from website.offer_acceptance_service import issue_acceptance_token, get_public_offer_context, accept_offer
+    from website.offer_letter_service import build_offer_letter_payload, generate_offer_letter_pdf
+
+    save_settings("notice", 1, {"by_circle": {"NHQ": 60, "Delhi": 15}})
+    employee = db.session.get(Admin, 2)
+    assert _apply_circle_transfer(employee, "Delhi", TODAY, "HR")[0]
+    db.session.commit()
+    assert notice_period_days_for(employee) == 60
+    save_notice_settings({"by_circle": {"Delhi": 40}}, 1)
+    assert notice_period_days_for(employee) == 60
+    assert signup_notice({}, "Delhi", 1) == (40, "circle")
+    assert signup_notice({"notice_period_days": 60}, "Delhi", 1) == (60, "custom")
+    with pytest.raises(ValueError):
+        signup_notice({"notice_period_days": 15, "notice_source": "circle"}, "Delhi", 1)
+    candidate = Candidate(full_name="Test Hire", email="hire@one.com", tenant_id=1,
+                          requisition=JobRequisition(title="Engineer", tenant_id=1, circle="Delhi"))
+    db.session.add(candidate)
+    db.session.commit()
+    offer = create_or_update_offer(candidate.id, {})
+    assert offer.notice_period_days == 40
+    offer = create_or_update_offer(candidate.id, {"notice_period_days": 48})
+    token = issue_acceptance_token(candidate.id)
+    assert get_public_offer_context(token)["notice_period_days"] == 48
+    assert accept_offer(token, signer_name="Test Hire")["notice_period_days"] == 48
+    assert generate_offer_letter_pdf(candidate.id).read(4) == b"%PDF"
+    assert build_offer_letter_payload(candidate.id)["offer"]["notice_period_days"] == 48
+    payload = candidate_signup_payload(candidate.id)["signup"]
+    assert payload["notice_locked"] and payload["notice_period_days"] == 48
+    data = {"candidate_id": candidate.id}
+    assert signup_notice(data, "Delhi", 1) == (48, "offer")
+    with pytest.raises(ValueError):
+        signup_notice(dict(data, notice_period_days=42), "Delhi", 1)
+    with pytest.raises(ValueError):
+        signup_notice(data, "Delhi", 2)
+    with pytest.raises(ValueError):
+        create_or_update_offer(candidate.id, {"notice_period_days": 30})
+
+
+def test_new_resignation_keeps_notice_for_reminders(app, monkeypatch):
+    from website.leave_attendence import _create_separation_request, _serialize_notice
+    from website.commands.offboarding_reminders import _lwd_targets_for_offset
+    from website.notice_settings import change_employee_notice
+
+    employee = db.session.get(Admin, 2)
+    employee.notice_period_days = 43
+    Resignation.query.filter_by(admin_id=2).one().status = "Revoked"
+    db.session.commit()
+    monkeypatch.setattr("website.leave_attendence._resolve_admin_from_jwt", lambda: employee)
+    monkeypatch.setattr("website.leave_attendence.send_resignation_email", lambda *args: (True, ""))
+    with app.test_request_context():
+        stale, code = _create_separation_request({"reason": "Moving abroad", "expected_notice_days": 90})
+        assert code == 409 and stale.json["notice"]["notice_period_days"] == 43
+        response, code = _create_separation_request({"reason": "Moving abroad", "notice_period_days": 1,
+                                                     "expected_notice_days": 43})
+    assert code == 201
+    resignation = db.session.get(Resignation, response.json["resignation_id"])
+    assert response.json["notice"]["notice_period_days"] == 43
+    assert response.json["notice"]["notice_end_date"] == (resignation.resignation_date + timedelta(days=43)).isoformat()
+    assert resignation.notice_period_days == 43
+    resignation.status = "Approved"
+    change_employee_notice(employee, 30, "hr@one.com")
+    db.session.commit()
+    end = resignation.resignation_date + timedelta(days=43)
+    assert _serialize_notice(resignation)["notice_end_date"] == end.isoformat()
+    assert _serialize_notice(None, employee)["notice_period_days"] == 30
+    targets = _lwd_targets_for_offset(end - timedelta(days=7), 7, tenant_id=1)
+    assert any(row["admin_id"] == 2 for row in targets)
+
+
+def test_notice_additive_schema_upgrade(app):
+    from sqlalchemy import text
+    from website.schema_align import align_schema
+
+    # Simulate the old schema only in this fixture's isolated SQLite database.
+    assert str(db.engine.url) == "sqlite:///:memory:"
+    db.session.remove()
+    with db.engine.begin() as conn:
+        for table in ("admins", "candidate_offers", "resignations"):
+            conn.execute(text(f"ALTER TABLE {table} DROP COLUMN notice_period_days"))
+    upgrade = align_schema(db, load_modules=False)
+    assert set(upgrade["added_columns"]) >= {
+        "admins.notice_period_days", "candidate_offers.notice_period_days", "resignations.notice_period_days"}
+    assert db.session.get(Admin, 2).notice_period_days is None
+    assert db.session.get(Admin, 2).first_name == "Alpha Dev"
+    assert not align_schema(db, load_modules=False)["added_columns"]
+
+
+def test_manual_notice_when_policy_unavailable(monkeypatch):
+    from website import notice_settings
+
+    def unavailable(*args):
+        raise RuntimeError("Notice policy unavailable")
+
+    monkeypatch.setattr(notice_settings, "hiring_policy", unavailable)
+    manual = {"notice_source": "custom", "notice_period_days": 47}
+    assert notice_settings.signup_notice(manual, "Delhi", 1) == (47, "custom")
+    for invalid in (0, 366, 1.5, None, True):
+        with pytest.raises(ValueError):
+            notice_settings.signup_notice(dict(manual, notice_period_days=invalid), "Delhi", 1)
+    with pytest.raises(RuntimeError):
+        notice_settings.signup_notice({}, "Delhi", 1)

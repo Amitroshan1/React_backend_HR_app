@@ -4,7 +4,6 @@ import { useRefreshOnNavigate } from "../../hooks/useRefreshOnNavigate";
 import { TaxDeclarationDetailBody } from "./TaxDeclarationDetailBody";
 import {
     authHeaders,
-    canAmendUnlockDeclaration,
     jsonAuthHeaders,
     parseApiResponse,
 } from "./taxDeclarationReviewUtils";
@@ -147,7 +146,7 @@ export function TaxDeclarationReviewDetail({ apiBase = "/api/accounts", declId, 
         caps.can_resubmit_final_proof ||
         caps.can_approve_final_proof ||
         caps.can_return_final_accounts;
-    const canAmendUnlock = Boolean(caps.can_amend_unlock) || canAmendUnlockDeclaration(decl);
+    const canAmendUnlock = Boolean(caps.can_amend_unlock);
     const amendPolicy = detail?.amendment_policy;
     const amendRemaining = amendPolicy?.remaining;
     const amendLimitReached =

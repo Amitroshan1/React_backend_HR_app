@@ -27,7 +27,7 @@ function matchesPerformanceFilters(item, monthFilter, statusFilter) {
   return true;
 }
 
-export const ManagerPerformanceReviews = () => {
+export const ManagerPerformanceReviews = ({ onReviewed }) => {
   const [month, setMonth] = useState("");
   const [status, setStatus] = useState("All");
   const [appliedMonth, setAppliedMonth] = useState("");
@@ -78,6 +78,7 @@ export const ManagerPerformanceReviews = () => {
       });
       setSuccess("Review saved successfully.");
       closeReview();
+      onReviewed?.();
       await page.reload();
     } catch (err) {
       setError(err.message || "Failed to submit review");
