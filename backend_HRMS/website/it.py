@@ -2313,6 +2313,13 @@ def create_units_bulk():
     seen_codes = set()
     dup_in_request = []
     for row in units:
+        for key in ("imei1", "imei2"):
+            if row.get(key) is not None:
+                value = str(row[key]).strip()
+                limit = getattr(ITAssetUnit, key).type.length
+                if len(value) > limit:
+                    return _err(f"{key} must be at most {limit} characters.", 400)
+                row[key] = value or None
         hw_type = row.get("hw_type") or inv.hw_type
         serial = (row.get("serial_number") or "").strip()
         if _is_mobile_tablet_hw(hw_type):
@@ -2540,6 +2547,10 @@ def update_unit(unit_id):
         if key in data:
             raw = data.get(key)
             value = None if raw is None else str(raw).strip()
+            if key in ("imei1", "imei2") and value:
+                limit = getattr(ITAssetUnit, key).type.length
+                if len(value) > limit:
+                    return _err(f"{key} must be at most {limit} characters.", 400)
             setattr(unit, attr, value or None)
     if "photos" in data:
         photos, err = _stored_media(data.get("photos") or [], "units")

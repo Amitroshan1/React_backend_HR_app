@@ -473,6 +473,28 @@ def test_it_codes_are_numbered_inside_each_company(app):
     assert "already exist" in clash_msg.lower() or "unique" in clash_msg.lower()
 
 
+def test_mobile_manual_imei_create_and_edit(app):
+    client, headers = app.test_client(), _it(app, 1)
+    item = client.post("/api/it/inventory/items", headers=headers, json={
+        "name": "Test device", "category": "Hardware", "hw_type": "Mobile",
+    }).json["item"]
+    result = client.post("/api/it/units/bulk", headers=headers, json={
+        "inventory_item_id": item["id"], "units": [{
+            "serial_number": "SN-Mobile", "imei1": "001-ABC", "imei2": "Not available",
+        }],
+    })
+    assert result.status_code == 201, result.json
+    unit = result.json["units"][0]
+    assert (unit["imei1"], unit["imei2"]) == ("001-ABC", "Not available")
+    url = f"/api/it/units/{unit['id']}"
+    edited = client.patch(url, headers=headers, json={"imei1": "", "imei2": "00 123/XYZ"})
+    assert edited.status_code == 200, edited.json
+    assert client.patch(url, headers=headers, json={"imei2": "x" * 26}).status_code == 400
+    db.session.expire_all()
+    saved = db.session.get(ITAssetUnit, unit["id"])
+    assert (saved.imei1, saved.imei2) == (None, "00 123/XYZ")
+
+
 def test_add_hardware_unit_with_device_type_photo_and_remark(app, tmp_path):
     """Mirrors Add New Assets: catalog row then unit with DV + photo + remark."""
     app.static_folder = str(tmp_path / "static")

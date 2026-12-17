@@ -276,6 +276,10 @@ export default function AssetDetailPage() {
       toast.error("Asset name is required.");
       return;
     }
+    if ([form.imei1, form.imei2].some(value => Array.from(value.trim()).length > 25)) {
+      toast.error("Each IMEI field can contain up to 25 characters.");
+      return;
+    }
     if (busy || uploadingPhotos) {
       toast.warn("Please wait for the upload to finish.");
       return;

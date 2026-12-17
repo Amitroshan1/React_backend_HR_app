@@ -34,6 +34,7 @@ def selection(inventory, category, asset_type=""):
 def template(client, headers, selected):
     response = client.get(URL, headers=headers, query_string=selected)
     assert response.status_code == 200, response.json
+    assert response.json["max_bytes"] == 1024 * 1024
     return response.json["columns"]
 
 
@@ -152,12 +153,55 @@ def test_import_review_binds_file_selection_and_tenant(app, inventory_headers):
     assert ITInventoryItem.query.count() == 2
 
 
+@pytest.mark.parametrize("device", ["Mobile", "Tablet"])
+def test_free_text_imei_import(app, inventory_headers, device):
+    client, headers = app.test_client(), inventory_headers[1]
+    selected = selection("IT Assets", "Hardware", device)
+    metadata = client.get(URL, headers=headers, query_string=selected).json
+    assert not {"imei1", "imei2"}.intersection(metadata["required"])
+    rows = [
+        dict(brand="Test", make="A", serial_number="SN-A", imei1="00-A/1", imei2="1234567890123456789012345"),
+        dict(brand="Test", make="B", serial_number="SN-B", imei1="N/A", imei2="N/A"),
+        dict(brand="Test", make="C", serial_number="SN-C", imei2="N/A"),
+        dict(brand="Test", make="D", serial_number="SN-D"),
+    ]
+    contents = csv_bytes(metadata["columns"], *rows)
+    preview = upload(client, headers, selected, contents)
+    assert preview.status_code == 200, preview.json
+    result = upload(client, headers, selected, contents, preview.json["review_token"])
+    assert result.status_code == 201, result.json
+    db.session.expire_all()
+    for row in rows:
+        unit = ITAssetUnit.query.filter_by(serial_number=row["serial_number"]).one()
+        assert (unit.imei1, unit.imei2) == (row.get("imei1"), row.get("imei2"))
+
+
+def test_mobile_import_accepts_one_mb_and_rejects_larger_files(app, inventory_headers):
+    client, headers = app.test_client(), inventory_headers[1]
+    selected = selection("IT Assets", "Hardware", "Mobile")
+    contents = csv_bytes(template(client, headers, selected), dict(
+        brand="Samsung", make="Galaxy", serial_number="000010", imei1="012345678901234",
+    ))
+    # Pad with whitespace-only rows without exceeding CSV field or row limits.
+    limit = 1024 * 1024
+    contents += (b" " * 8191 + b"\n") * ((limit - len(contents)) // 8192)
+    contents = contents.ljust(limit)
+    preview = upload(client, headers, selected, contents)
+    assert preview.status_code == 200, preview.json
+    token = preview.json["review_token"]
+    for extra in (1, 32 * 1024):
+        response = upload(client, headers, selected, contents + b" " * extra)
+        assert response.status_code == 413
+        assert "1 MB" in response.get_data(as_text=True)
+    assert upload(client, headers, selected, contents, token).status_code == 201
+
+
 def test_import_rejects_oversize_files_malformed_csv_and_unauthorized_writes(app, inventory_headers):
     client, headers = app.test_client(), inventory_headers[1]
     selected = selection("IT Assets", "Accessories", "Mouse")
     columns = template(client, headers, selected)
     contents = csv_bytes(columns, dict(name="Mice", quantity="8"))
-    assert upload(client, headers, selected, b"x" * (256 * 1024 + 1)).status_code == 413
+    assert upload(client, headers, selected, b"x" * (1024 * 1024 + 1)).status_code == 413
     assert upload(client, headers, selected, contents + b'"unterminated', None).status_code == 400
     assert upload(client, headers, selected, b"name,quantity\r\nMouse,8", None).status_code == 400
     assert upload(client, headers, selected, csv_bytes(columns, *[dict(name="Mouse", quantity="1")] * 201)).status_code == 400

@@ -27,7 +27,8 @@ from ..tenant_context import get_current_tenant_id
 from .tenancy import it_query
 from .transition_service import TransitionValidationError, record_transition
 
-MAX_BYTES = 256 * 1024
+MAX_BYTES = 1024 * 1024
+SIZE_ERROR = "The CSV file must be 1 MB or smaller."
 MAX_ROWS = 200
 MAX_QUANTITY = 100_000
 REVIEW_SECONDS = 3600
@@ -36,7 +37,7 @@ REVIEW_SECONDS = 3600
 FORMATS = {
     "hardware": ("brand make asset_code serial_number device_type remarks", "brand make asset_code serial_number"),
     "mobile": ("brand make serial_number imei1 imei2 device_type project_code device_location remarks",
-               "brand make serial_number imei1"),
+               "brand make serial_number"),
     "quantity": ("name quantity remarks", "name quantity"),
     "stock": ("name vendor quantity purchase_date location remarks", "name vendor quantity purchase_date"),
     "vehicle": ("fleet make model registration vendor purchase_date location", "fleet make model registration purchase_date"),
@@ -53,7 +54,8 @@ SELECTIONS = {
 }
 LENGTHS = {
     "brand": 100, "make": 100, "model": 100, "asset_code": 60, "serial_number": 120,
-    "imei1": 15, "imei2": 15, "device_type": 40, "project_code": 120, "device_location": 200,
+    "imei1": ITAssetUnit.imei1.type.length, "imei2": ITAssetUnit.imei2.type.length,
+    "device_type": 40, "project_code": 120, "device_location": 200,
     "name": 150, "vendor": 150, "location": 120, "remarks": 500, "fleet": 100,
     "registration": 60, "asset_tag": 60, "quantity": 6, "purchase_date": 10,
 }
@@ -119,9 +121,6 @@ def _row_errors(row, required):
             errors.append("purchase_date must be a valid date in YYYY-MM-DD format.")
     if row.get("registration") and not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9 -]{3,59}", row["registration"]):
         errors.append("registration must contain 4–60 letters, numbers, spaces, or hyphens.")
-    for field in ("imei1", "imei2"):
-        if row.get(field) and not re.fullmatch(r"[0-9]{15}", row[field]):
-            errors.append(f"{field} must be exactly 15 digits.")
     if row.get("remarks") and len(row["remarks"]) < 10:
         errors.append("remarks must be at least 10 characters when provided.")
     return errors
@@ -131,7 +130,8 @@ def _identity_values(kind, row):
     if kind == "hardware":
         return [("code", row["asset_code"]), ("serial", row["serial_number"])]
     if kind == "mobile":
-        return [("serial", row["serial_number"]), ("IMEI", row["imei1"]), ("IMEI", row["imei2"])]
+        # IMEI fields may contain shared placeholders such as N/A.
+        return [("serial", row["serial_number"])]
     if kind == "vehicle":
         return [("registration", re.sub(r"[ -]", "", row["registration"]))]
     if kind == "equipment":
@@ -155,7 +155,6 @@ def _check_identifiers(rows, kind, errors, *, locked):
 
     columns = {
         "code": (ITAssetUnit.unit_code,), "serial": (ITAssetUnit.serial_number,),
-        "IMEI": (ITAssetUnit.imei1, ITAssetUnit.imei2),
         "tag": (ITAssetUnit.asset_tag, ITAssetUnit.serial_number),
         "registration": (ITAssetUnit.unit_code, ITAssetUnit.serial_number),
     }
@@ -240,7 +239,7 @@ def inventory_bulk_import():
     if not can_access_inventory_panel() or not operation_allowed("inventory"):
         return module_denied("inventory")
     if request.content_length is not None and request.content_length > MAX_BYTES + 16 * 1024:
-        return _err("The CSV file must be 256 KB or smaller.", 413)
+        return _err(SIZE_ERROR, 413)
     try:
         selection = _selection(request.args if request.method == "GET" else request.form)
     except ValueError as exc:
@@ -255,7 +254,7 @@ def inventory_bulk_import():
         return _err("Choose a .csv file.", 400)
     content = upload.stream.read(MAX_BYTES + 1)
     if len(content) > MAX_BYTES:
-        return _err("The CSV file must be 256 KB or smaller.", 413)
+        return _err(SIZE_ERROR, 413)
     try:
         rows, errors = _read_rows(content, columns)
     except ValueError as exc:

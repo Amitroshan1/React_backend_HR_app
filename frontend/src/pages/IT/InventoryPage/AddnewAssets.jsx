@@ -123,13 +123,9 @@ const validateRow = (row, rowType, { vehicleMode = false } = {}) => {
     }
 
     if (rowType === "mobile") {
-      if (!row.imei1.trim())
-        errors.imei1 = "Required";
-      else if (!/^\d{15}$/.test(row.imei1.trim()))
-        errors.imei1 = "Must be exactly 15 digits";
-
-      if (row.imei2.trim() && !/^\d{15}$/.test(row.imei2.trim()))
-        errors.imei2 = "Must be exactly 15 digits";
+      for (const key of ["imei1", "imei2"]) {
+        if (Array.from(row[key].trim()).length > 25) errors[key] = "Maximum 25 characters";
+      }
     }
   } else if (rowType === "software") {
     if (!row.name.trim())            errors.name              = "Required";
@@ -1016,7 +1012,7 @@ function InventoryAssetsForm({ inventoryCategory }) {
                           <th>{hwFields.projectCode.label}</th>
                           <th>{hwFields.brand.label} <span className="req">*</span></th>
                           <th>{hwFields.make.label} <span className="req">*</span></th>
-                          <th>IMEI 1 <span className="req">*</span></th>
+                          <th>IMEI 1</th>
                           <th>IMEI 2</th>
                           <th>{hwFields.serialNumber.label} <span className="req">*</span></th>
                           <th>Device Type</th>
@@ -1080,25 +1076,17 @@ function InventoryAssetsForm({ inventoryCategory }) {
                               label="IMEI 1"
                               value={row.imei1}
                               error={row._errors.imei1}
-                              placeholder="15 digits"
-                              maxLength={15}
-                              inputMode="numeric"
+                              placeholder="Optional"
                               className="mono"
-                              onChange={(e) =>
-                                updateRow(row.id, "imei1", e.target.value.replace(/\D/g, "").slice(0, 15))
-                              }
+                              onChange={(e) => updateRow(row.id, "imei1", e.target.value)}
                             />
                             <CellInput
                               label="IMEI 2"
                               value={row.imei2}
                               error={row._errors.imei2}
                               placeholder="Optional"
-                              maxLength={15}
-                              inputMode="numeric"
                               className="mono"
-                              onChange={(e) =>
-                                updateRow(row.id, "imei2", e.target.value.replace(/\D/g, "").slice(0, 15))
-                              }
+                              onChange={(e) => updateRow(row.id, "imei2", e.target.value)}
                             />
                             <CellInput
                               label={hwFields.serialNumber.label}

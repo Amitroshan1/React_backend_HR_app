@@ -15,6 +15,9 @@ export default function InventoryBulkUpload({ inventoryCategory, category, asset
   const [message, setMessage] = useState("");
   const selection = { inventory_category: inventoryCategory, category, hw_type: assetType };
   const label = assetType || category;
+  const sizeLimit = template && (template.max_bytes >= 1024 * 1024
+    ? `${template.max_bytes / (1024 * 1024)} MB`
+    : `${template.max_bytes / 1024} KB`);
 
   async function loadTemplate(event) {
     if ((!event.currentTarget.open && event.type === "toggle") || template || working.current) return;
@@ -39,7 +42,7 @@ export default function InventoryBulkUpload({ inventoryCategory, category, asset
     setMessage("");
     if (!next) return;
     if (!next.name.toLowerCase().endsWith(".csv") || next.size > template.max_bytes) {
-      setError({ message: "Choose a CSV file no larger than 256 KB." });
+      setError({ message: `Choose a CSV file no larger than ${sizeLimit}.` });
       event.target.value = "";
       return;
     }
@@ -120,7 +123,7 @@ export default function InventoryBulkUpload({ inventoryCategory, category, asset
                   {busy === "review" ? "Reviewing…" : "Review CSV"}
                 </button>
               </div>
-              <p id={`${fileId}-limits`} className="ana-bulk-hint">Up to {template.max_rows} rows · {template.max_bytes / 1024} KB</p>
+              <p id={`${fileId}-limits`} className="ana-bulk-hint">Up to {template.max_rows} rows · {sizeLimit}</p>
             </div>
           </div>
           <p className="ana-bulk-hint"><strong>Required on every row</strong> · {template.required.join(", ")}</p>
