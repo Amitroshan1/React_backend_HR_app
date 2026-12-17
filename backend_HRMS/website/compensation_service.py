@@ -136,6 +136,9 @@ def hr_approve_proposal(hr_admin: Admin, proposal_id: int, *, notes: str | None 
     row = _proposal_for_approver(hr_admin, proposal_id)
     if row.status != "pending":
         raise ValueError("Proposal is not pending")
+    if row.hr_approved_at is not None:
+        raise ValueError("Proposal was already approved by HR")
+    # Keep status=pending so Accounts queue still finds it; stamp marks HR done.
     row.hr_approved_at = utc_now()
     row.hr_approved_by_admin_id = hr_admin.id
     if notes:
@@ -153,6 +156,10 @@ def hr_approve_proposal(hr_admin: Admin, proposal_id: int, *, notes: str | None 
 
 def hr_reject_proposal(hr_admin: Admin, proposal_id: int, *, notes: str | None = None) -> SalaryRevisionRequest:
     row = _proposal_for_approver(hr_admin, proposal_id)
+    if row.status != "pending":
+        raise ValueError("Proposal is not pending")
+    if row.hr_approved_at is not None:
+        raise ValueError("Proposal was already approved by HR; dismiss it from Accounts instead")
     row.status = "dismissed"
     row.hr_approved_at = utc_now()
     row.hr_approved_by_admin_id = hr_admin.id

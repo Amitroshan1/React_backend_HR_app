@@ -68,12 +68,15 @@ def hr_stack():
     db = SQLAlchemy()
     website = sys.modules["website"]
     website.db = db
+    website.dotenv_path = _ROOT / ".env"
+    app.config["PLATFORM_SUPER_ADMIN_IDS"] = ""
 
     # Minimal Admin model (fields used by hr_views).
     from sqlalchemy import Boolean, Column, Date, Integer, String
 
     class Admin(db.Model):
         __tablename__ = "admins"
+        tenant_id = Column(Integer, default=1)
         id = Column(Integer, primary_key=True)
         emp_id = Column(String(10), unique=True, nullable=True)
         first_name = Column(String(150), nullable=True)
@@ -86,7 +89,22 @@ def hr_stack():
     admin_mod.Admin = Admin
     sys.modules["website.models.Admin_models"] = admin_mod
 
+    # The report reads closed attendance sessions independently from device scans.
+    class Punch(db.Model):
+        __tablename__ = "punch"
+        id = Column(Integer, primary_key=True)
+        admin_id = Column(Integer)
+        punch_date = Column(Date)
+        punch_out = Column(db.DateTime)
+
+    class Session(db.Model):
+        __tablename__ = "punch_sessions"
+        id = Column(Integer, primary_key=True)
+        punch_id = Column(Integer)
+        clock_out = Column(db.DateTime)
+
     # Real biometric models.
+    _load("website.models.company_setting", _WEB / "models" / "company_setting.py")
     bio_models = _load("website.biometric.models", _BIO / "models.py")
 
     # Stub website.utility.send_excel_file for the export test.
@@ -116,6 +134,7 @@ def hr_stack():
         a3 = Admin(emp_id="10238", first_name="Sara", emp_type="HR", circle="NHQ")
         db.session.add_all([a1, a2, a3])
         db.session.flush()
+
 
         # Device
         dev = bio_models.BiometricDevice(
@@ -180,6 +199,8 @@ def hr_stack():
         jwt=jwt,
         bio_models=bio_models,
         captured=captured,
+        Punch=Punch,
+        Session=Session,
         admin_ids=ids,
     )
 
@@ -272,12 +293,27 @@ def test_unmapped_pin_visible(hr_stack):
 
 
 def test_punch_out_is_last_scan_for_past_day(hr_stack):
-    res = _get(hr_stack, "/api/hr/biometric/summary?date=2026-08-20", _hr_token(hr_stack))
-    rows = res.get_json()["rows"]
-    multi = next(r for r in rows if r["emp_id"] == "10236")
-    assert multi["punch_out"] == "2026-08-20 14:36:28"
-    single = next(r for r in rows if r["device_user_id"] == "10320")
-    assert single["punch_out"] is None
+    """A finalized day whose attendance session closed on the last device scan."""
+    with hr_stack.app.app_context():
+        session = hr_stack.db.session
+        closed = datetime(2026, 8, 20, 14, 36, 28)
+        punch = hr_stack.Punch(admin_id=hr_stack.admin_ids["a1"], punch_date=closed.date(), punch_out=closed)
+        session.add(punch)
+        session.flush()
+        segment = hr_stack.Session(punch_id=punch.id, clock_out=closed)
+        session.add(segment)
+        session.commit()
+        try:
+            res = _get(hr_stack, "/api/hr/biometric/summary?date=2026-08-20", _hr_token(hr_stack))
+            rows = res.get_json()["rows"]
+            multi = next(r for r in rows if r["emp_id"] == "10236")
+            assert multi["punch_out"] == "2026-08-20 14:36:28"
+            single = next(r for r in rows if r["device_user_id"] == "10320")
+            assert single["punch_out"] is None
+        finally:
+            session.delete(segment)
+            session.delete(punch)
+            session.commit()
 
 
 def test_punch_out_hidden_before_6pm_same_day(hr_stack):

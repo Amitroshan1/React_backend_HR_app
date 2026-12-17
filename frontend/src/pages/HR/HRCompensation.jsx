@@ -111,6 +111,10 @@ export const HRCompensation = ({ onBack }) => {
         body: JSON.stringify({ notes }),
       });
       if (res.ok) await load();
+      else {
+        const data = await res.json().catch(() => ({}));
+        setError(data.message || 'Reject failed');
+      }
     } catch {
       setError('Network error');
     }
@@ -361,9 +365,14 @@ export const HRCompensation = ({ onBack }) => {
                       <td>{p.revision_type || 'probation'}</td>
                       <td>{p.proposed_annual_ctc != null ? `₹${Number(p.proposed_annual_ctc).toLocaleString('en-IN')}` : '—'}</td>
                       <td>{formatDateDDMMYYYY(p.effective_from, '—')}</td>
-                      <td>{p.status}</td>
+                      <td>
+                        {p.status}
+                        {p.status === 'pending' && p.hr_approved_at ? (
+                          <div className="hr-inbox-sub">HR approved · awaiting Accounts</div>
+                        ) : null}
+                      </td>
                       <td className="hr-ats-actions">
-                        {p.status === 'pending' && p.revision_type === 'increment' ? (
+                        {p.status === 'pending' && p.revision_type === 'increment' && !p.hr_approved_at ? (
                           <>
                             <button type="button" onClick={() => approve(p.id)} title="Approve"><Check size={14} /></button>
                             <button type="button" onClick={() => reject(p.id)} title="Reject"><X size={14} /></button>

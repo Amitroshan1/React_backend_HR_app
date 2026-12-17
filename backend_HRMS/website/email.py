@@ -112,6 +112,7 @@ def send_email_via_zeptomail(
     from_name=None,
     bcc_emails=None,
     text_body=None,
+    inline_images=None,
 ):
     """
     Sends email using Zoho ZeptoMail API.
@@ -160,6 +161,8 @@ def send_email_via_zeptomail(
 
         if attachments:
             payload["attachments"] = attachments
+        if inline_images:
+            payload["inline_images"] = inline_images
 
         return _zeptomail_post_payload(payload)
 
@@ -3512,6 +3515,30 @@ def send_employee_exit_confirmation_email(
     except Exception as e:
         current_app.logger.warning("Exit confirmation email failed for %s: %s", to_addr, e)
         return False, str(e)
+
+
+def send_overdue_noc_reminder(*, recipient_email, department_label, employee_name, emp_id,
+                              requested_on, days_pending) -> bool:
+    """One private follow-up for an outstanding department clearance."""
+    name = html.escape(str(employee_name or "Employee"))
+    employee_code = html.escape(str(emp_id or "—"))
+    department = html.escape(department_label)
+    body = f"""
+<div style="font-family:Arial,sans-serif;color:#10203a;line-height:1.5;max-width:580px">
+  <h2 style="color:#007661">Exit clearance overdue</h2>
+  <p>The {department} NOC for <strong>{name} ({employee_code})</strong> has been pending
+  for {days_pending} days. It was requested on {requested_on:%d %b %Y}.</p>
+  <p>Please open your NOC queue in HRMS and review the request.
+  Upload the clearance document once all dues are resolved.
+  If anything is outstanding, let HR know what still needs attention.</p>
+  <p>If you have already completed the clearance, no further action is needed.</p>
+</div>"""
+    ok, _ = send_email_via_zeptomail(
+        sender_email=current_app.config.get("ZEPTO_SENDER_EMAIL"),
+        subject=f"Overdue exit NOC reminder — {department_label}",
+        body=body, recipient_email=recipient_email, from_name="HRMS Offboarding",
+    )
+    return bool(ok)
 
 
 def send_lwd_approaching_reminder(

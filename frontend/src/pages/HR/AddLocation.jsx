@@ -1,6 +1,7 @@
+import HrModuleHeader from './HrModuleHeader';
 import React, { useState, useCallback } from 'react';
 import { useRefreshOnNavigate } from '../../hooks/useRefreshOnNavigate';
-import { ArrowLeft, MapPin } from 'lucide-react';
+import { MapPin } from 'lucide-react';
 import './AddLocation.css';
 import { getAccessToken } from "../../utils/authSession";
 
@@ -144,22 +145,17 @@ export const AddLocation = ({ onBack }) => {
   };
 
   return (
-    <div className="location-page-wrapper">
+    <div className="location-page-wrapper hr-work">
       <div className="location-container">
-        <button type="button" className="btn-back-tab" onClick={onBack}>
-          <ArrowLeft size={16} /> Back to Updates
-        </button>
-
+        <HrModuleHeader group="admin" title="Office locations" onBack={onBack}
+          description="Set the coordinates and attendance radius for each office." />
         <div className="location-card">
-          <div className="location-card-header">
-            <h2>Manage Office Locations</h2>
-            <p className="location-card-subtitle">Add office locations with coordinates and radius for attendance</p>
-          </div>
+          <h2>New location</h2>
 
           <form className="search-section" onSubmit={handleAdd}>
             <div className="input-group">
-              <label>Location Name</label>
-              <input
+              <label htmlFor="office-location">Location Name</label>
+              <input id="office-location"
                 type="text"
                 name="name"
                 placeholder="Enter location name"
@@ -169,8 +165,8 @@ export const AddLocation = ({ onBack }) => {
             </div>
             <div className="input-row">
               <div className="input-group flex-1">
-                <label>Latitude</label>
-                <input
+                <label htmlFor="office-latitude">Latitude</label>
+                <input id="office-latitude"
                   type="text"
                   name="latitude"
                   placeholder="Latitude"
@@ -179,8 +175,8 @@ export const AddLocation = ({ onBack }) => {
                 />
               </div>
               <div className="input-group flex-1">
-                <label>Longitude</label>
-                <input
+                <label htmlFor="office-longitude">Longitude</label>
+                <input id="office-longitude"
                   type="text"
                   name="longitude"
                   placeholder="Longitude"
@@ -191,8 +187,8 @@ export const AddLocation = ({ onBack }) => {
             </div>
             <div className="input-row">
               <div className="input-group flex-1">
-                <label>Radius (meters)</label>
-                <input
+                <label htmlFor="office-radius">Radius (meters)</label>
+                <input id="office-radius"
                   type="text"
                   name="radius"
                   placeholder="100"
@@ -201,8 +197,8 @@ export const AddLocation = ({ onBack }) => {
                 />
               </div>
               <div className="input-group flex-1">
-                <label>Grace (meters)</label>
-                <input
+                <label htmlFor="office-grace">Grace (meters)</label>
+                <input id="office-grace"
                   type="text"
                   name="grace"
                   placeholder="25"
@@ -212,7 +208,7 @@ export const AddLocation = ({ onBack }) => {
               </div>
             </div>
             <p className="location-card-subtitle" style={{ marginTop: 0, marginBottom: 12 }}>
-              Grace is an office-specific doorway/survey buffer. Decision math also uses GPS accuracy — grace does not replace accuracy handling.
+              Grace adds a buffer around the office boundary. Attendance checks also use GPS accuracy.
             </p>
             {error ? <p className="location-error-msg" role="alert">{error}</p> : null}
             {!error && success ? <p className="location-success-msg" role="status">{success}</p> : null}
@@ -222,7 +218,7 @@ export const AddLocation = ({ onBack }) => {
           </form>
 
           <div className="results-section">
-            <h3>Existing Locations</h3>
+            <h2>Existing locations</h2>
             {loading ? (
               <p className="location-loading">Loading...</p>
             ) : locations.length === 0 ? (

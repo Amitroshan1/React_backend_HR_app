@@ -51,6 +51,7 @@ const EMPTY_FORM = {
 export function HRApplyLeaveOnBehalf({
   adminId,
   employeeLabel = '',
+  employee360 = false,
   onSuccess,
   embedded = false,
   defaultOpen = false,
@@ -243,7 +244,9 @@ export function HRApplyLeaveOnBehalf({
           <span className="hr-leave-on-behalf__avatar">{initialsOf(employeeLabel)}</span>
         ) : null}
         <div className="hr-leave-on-behalf__head-copy">
-          {embedded && employeeLabel ? (
+          {employee360 ? (
+            <h3>Leave application for {employeeLabel}</h3>
+          ) : embedded && employeeLabel ? (
             <p className="hr-leave-on-behalf__selected">
               <span className="hr-leave-on-behalf__selected-label">Selected employee</span>
               <strong>{employeeLabel}</strong>
@@ -252,13 +255,21 @@ export function HRApplyLeaveOnBehalf({
             <h3>Apply leave on behalf{employeeLabel ? ` — ${employeeLabel}` : ''}</h3>
           )}
           <p className="hr-leave-on-behalf__hint">
-            HR can apply backdated leave. Backdated requests default to Approved.
-            {policyHint ? ` ${policyHint}.` : ''}
+            {employee360 ? (
+              <>
+                {policy ? `You can backdate leave by up to ${policy.max_hr_backdate_days} days. ` : ''}
+                Backdated leave defaults to Approved.
+                {policy?.block_on_payroll_locked && ' Paid or locked payroll periods are excluded.'}
+              </>
+            ) : (
+              <>HR can apply backdated leave. Backdated requests default to Approved.{policyHint ? ` ${policyHint}.` : ''}</>
+            )}
           </p>
         </div>
         <button
           type="button"
           className={`hr-leave-on-behalf__toggle${showForm ? ' is-open' : ''}`}
+          aria-expanded={showForm}
           onClick={() => {
             setShowForm((v) => !v);
             setFormError('');

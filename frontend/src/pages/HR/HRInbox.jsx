@@ -1,11 +1,25 @@
-import React, { useCallback, useState } from 'react';
-import { ArrowLeft, Inbox, RefreshCw, AlertCircle, CheckCircle2 } from 'lucide-react';
+import React, { useCallback, useMemo, useState } from 'react';
+import {
+  AlertCircle, ArrowRight, CalendarDays, CheckCircle2, FileText, LogOut, RefreshCw, Search,
+  ShieldCheck, TrendingDown, Wallet,
+} from 'lucide-react';
 import { useRefreshOnNavigate } from '../../hooks/useRefreshOnNavigate';
 import { formatDateDDMMYYYY } from '../../utils/dateFormat';
+import { getAccessToken } from '../../utils/authSession';
+import { HrMintNav } from './HrMintNav';
+import './HrDashboard.css';
 import './HRInbox.css';
-import { getAccessToken } from "../../utils/authSession";
 
 const HR_API_BASE = '/api/HumanResource';
+
+const FILTERS = [
+  { key: 'probation', summary: 'probation', label: 'Probation', hint: 'Awaiting HR decision', icon: ShieldCheck, color: 'blue' },
+  { key: 'noc', summary: 'noc_pending', label: 'Exit clearances', hint: 'HR NOC pending', icon: LogOut, color: 'red' },
+  { key: 'noc_application', summary: 'noc_applications', label: 'Employee letters', hint: 'Letters to prepare', icon: FileText, color: 'purple' },
+  { key: 'exit', summary: 'exit_pipeline', label: 'Separations', hint: 'Active exits', icon: TrendingDown, color: 'amber' },
+  { key: 'leave', summary: 'leave_pending', label: 'Leave / WFH', hint: 'Pending requests', icon: CalendarDays, color: 'teal' },
+  { key: 'salary_revision', summary: 'salary_revision', label: 'Salary revision', hint: 'Compensation queue', icon: Wallet, color: 'pink' },
+];
 
 const TYPE_LABELS = {
   probation: 'Probation',
@@ -16,36 +30,39 @@ const TYPE_LABELS = {
   salary_revision: 'Salary revision',
 };
 
-const INBOX_FILTERS = [
-  { summaryKey: 'probation', filter: 'probation', label: 'Probation', chipClass: 'probation' },
-  { summaryKey: 'noc_pending', filter: 'noc', label: 'Exit clearances', chipClass: 'noc' },
-  { summaryKey: 'noc_applications', filter: 'noc_application', label: 'Employee letters', chipClass: 'noc' },
-  { summaryKey: 'exit_pipeline', filter: 'exit', label: 'Separations', chipClass: 'exit' },
-  { summaryKey: 'leave_pending', filter: 'leave', label: 'Leave', chipClass: 'leave' },
-  { summaryKey: 'salary_revision', filter: 'salary_revision', label: 'Salary rev.', chipClass: 'salary_revision' },
-];
+function Avatar({ name }) {
+  const words = (name || '?').trim().split(/\s+/);
+  return <span className="hm-avatar" aria-hidden="true">{words[0][0]}{words.length > 1 && words.at(-1)[0]}</span>;
+}
 
-export const HRInbox = ({ onBack, onNavigate }) => {
+function Bone({ className = '' }) {
+  return <span className={`hm-bone ${className}`.trim()} aria-hidden="true" />;
+}
+
+export const HRInbox = ({
+  onBack, onNavigate, onOpenModule, counts = {}, pinned = [], recent = [], onSummary,
+}) => {
   const [items, setItems] = useState([]);
   const [summary, setSummary] = useState({});
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [filter, setFilter] = useState('all');
-
-  const getAuthHeaders = useCallback(() => {
-    const token = getAccessToken();
-    return token ? { Authorization: `Bearer ${token}` } : {};
-  }, []);
+  const [term, setTerm] = useState('');
+  const [highOnly, setHighOnly] = useState(false);
 
   const fetchInbox = useCallback(async () => {
     setLoading(true);
     setError('');
     try {
-      const res = await fetch(`${HR_API_BASE}/inbox`, { headers: getAuthHeaders() });
+      const token = getAccessToken();
+      const res = await fetch(`${HR_API_BASE}/inbox`, {
+        headers: token ? { Authorization: `Bearer ${token}` } : {},
+      });
       const data = await res.json();
       if (res.ok && data.success) {
         setItems(data.items || []);
         setSummary(data.summary || {});
+        onSummary?.(data.summary || {});
       } else {
         setError(data.message || 'Failed to load inbox');
         setItems([]);
@@ -56,17 +73,28 @@ export const HRInbox = ({ onBack, onNavigate }) => {
     } finally {
       setLoading(false);
     }
-  }, [getAuthHeaders]);
+  }, [onSummary]);
 
-  useRefreshOnNavigate(() => {
-    fetchInbox();
-  });
+  useRefreshOnNavigate(fetchInbox);
 
-  const filtered = filter === 'all' ? items : items.filter((i) => i.type === filter);
+  const filtered = useMemo(() => {
+    const q = term.trim().toLowerCase();
+    return items.filter((item) => {
+      if (filter !== 'all' && item.type !== filter) return false;
+      if (highOnly && item.priority !== 'high') return false;
+      if (!q) return true;
+      return [item.employee_name, item.emp_id, item.title, item.subtitle, TYPE_LABELS[item.type]]
+        .join(' ').toLowerCase().includes(q);
+    });
+  }, [items, filter, term, highOnly]);
 
-  const handleOpen = (item) => {
-    if (typeof onNavigate !== 'function' || !item.deep_link_view) return;
+  const openItem = (item) => {
+    if (!onNavigate || !item.deep_link_view) return;
+    // Prefer API deep_link_view so salary/compensation and 360 links stay aligned.
     if (item.deep_link_view === 'employee_360' && item.admin_id) {
+      const tab = item.deep_link_employee_tab === 'payroll'
+        ? 'accounts'
+        : (item.deep_link_employee_tab || 'profile');
       onNavigate('employee_360', {
         employee: {
           id: item.admin_id,
@@ -76,7 +104,7 @@ export const HRInbox = ({ onBack, onNavigate }) => {
           circle: item.circle || '',
           type: item.emp_type || '',
         },
-        tab: item.deep_link_employee_tab || 'profile',
+        tab,
       });
       return;
     }
@@ -87,8 +115,11 @@ export const HRInbox = ({ onBack, onNavigate }) => {
     onNavigate(item.deep_link_view, item.deep_link_filters ? { leaveContext: item.deep_link_filters } : undefined);
   };
 
-  const handleOpenEmployee360 = (item) => {
-    if (!item.admin_id || typeof onNavigate !== 'function') return;
+  const open360 = (item) => {
+    if (!item.admin_id || !onNavigate) return;
+    const tab = item.deep_link_employee_tab === 'payroll'
+      ? 'accounts'
+      : (item.deep_link_employee_tab || 'profile');
     onNavigate('employee_360', {
       employee: {
         id: item.admin_id,
@@ -98,119 +129,142 @@ export const HRInbox = ({ onBack, onNavigate }) => {
         circle: item.circle || '',
         type: item.emp_type || '',
       },
-      tab: item.deep_link_employee_tab || 'profile',
+      tab,
     });
   };
 
-  return (
-    <div className="hr-inbox-page">
-      <button type="button" className="btn-back-updates" onClick={onBack}>
-        <ArrowLeft size={16} /> Back
-      </button>
+  const badgeCounts = {
+    ...counts,
+    inbox_total: summary.total ?? counts.inbox_total,
+    inbox_probation: summary.probation ?? counts.inbox_probation,
+  };
 
-      <header className="hr-inbox-hero">
+  return (
+    <div className="hr-mint hr-mint--inbox">
+      <HrMintNav
+        current="inbox"
+        counts={badgeCounts}
+        pinned={pinned}
+        recent={recent}
+        onOverview={onBack}
+        onInbox={fetchInbox}
+        onAttendance={() => onOpenModule?.('Biometric Attendance')}
+        onModules={() => onNavigate?.('updates')}
+        onOpenModule={onOpenModule}
+      />
+
+      <header className="hm-hero hm-inbox-hero">
         <div>
-          <p className="hr-inbox-hero__eyebrow"><Inbox size={14} aria-hidden /> Unified queue</p>
           <h2>HR Inbox</h2>
-          <p>Pending probation decisions, exit clearances, employee letters, separations, leave, and salary revisions.</p>
+          <span>Work that still needs an HR decision. Open a row to finish it in the matching module.</span>
         </div>
-        <div className="hr-inbox-hero__actions">
-          <span className="hr-inbox-total-pill">
-            <strong>{summary.total ?? 0}</strong> open items
-          </span>
-          <button type="button" className="hr-inbox-refresh" onClick={fetchInbox} disabled={loading}>
-            <RefreshCw size={16} /> Refresh
+        <div className="hm-inbox-hero__meta">
+          <strong>{summary.total ?? 0}</strong>
+          <small>Open items</small>
+          <button type="button" className="hm-primary" onClick={fetchInbox} disabled={loading}>
+            <RefreshCw size={16} /> {loading ? 'Refreshing…' : 'Refresh'}
           </button>
         </div>
       </header>
 
-      <div className="hr-inbox-filters-panel">
-        <p className="hr-inbox-filters-label">Filter by category</p>
-        <div className="hr-inbox-summary">
-          {INBOX_FILTERS.map(({ summaryKey, filter: filterKey, label, chipClass }) => (
+      <section className="hm-panel hm-stats hm-inbox-stats" aria-label="Inbox categories">
+        {FILTERS.map(({ key, summary: summaryKey, label, hint, icon: Icon, color }) => {
+          const value = summary[summaryKey] ?? 0;
+          return (
             <button
-              key={summaryKey}
+              key={key}
               type="button"
-              className={`hr-inbox-chip hr-inbox-chip--${chipClass}${filter === filterKey ? ' is-active' : ''}`}
-              onClick={() => setFilter((prev) => (prev === filterKey ? 'all' : filterKey))}
+              aria-pressed={filter === key}
+              onClick={() => setFilter((current) => (current === key ? 'all' : key))}
             >
-              <span className="hr-inbox-chip__count">{summary[summaryKey] ?? 0}</span>
-              <span className="hr-inbox-chip__label">{label}</span>
+              <span className={'hm-icon hm-' + color}>{React.createElement(Icon)}</span>
+              <div>{label}<strong>{loading ? '—' : value}</strong><small>{hint}</small></div>
             </button>
-          ))}
-          <button
-            type="button"
-            className={`hr-inbox-chip hr-inbox-chip--total${filter === 'all' ? ' is-active' : ''}`}
-            onClick={() => setFilter('all')}
-          >
-            <span className="hr-inbox-chip__count">{summary.total ?? 0}</span>
-            <span className="hr-inbox-chip__label">All items</span>
-          </button>
+          );
+        })}
+      </section>
+
+      <section className="hm-panel hm-directory" aria-label="Pending HR work">
+        <div className="hm-row">
+          <h2>{filter === 'all' ? 'All pending work' : TYPE_LABELS[filter]}</h2>
+          <label className="hm-inbox-high">
+            <input type="checkbox" checked={highOnly} onChange={() => setHighOnly((v) => !v)} />
+            Overdue / high priority
+          </label>
         </div>
-      </div>
-
-      <div className="hr-inbox-content">
-      {loading ? <p className="hr-inbox-loading">Loading inbox…</p> : null}
-      {error ? <p className="hr-inbox-error"><AlertCircle size={18} /> {error}</p> : null}
-
-      {!loading && !error && filtered.length === 0 ? (
-        <div className="hr-inbox-empty">
-          <div className="hr-inbox-empty__icon">
-            <CheckCircle2 size={36} strokeWidth={1.75} />
-          </div>
-          <h3>All caught up</h3>
-          <p>
-            {filter === 'all'
-              ? 'No pending HR actions right now. New items will appear here as employees submit requests.'
-              : 'No pending items in this category. Try another filter or check back later.'}
-          </p>
-        </div>
-      ) : null}
-
-      {!loading && filtered.length > 0 ? (
-        <div className="hr-inbox-table-wrap">
-          <table className="hr-inbox-table">
-            <thead>
-              <tr>
-                <th>Type</th>
-                <th>Employee</th>
-                <th>Details</th>
-                <th>Due</th>
-                <th>Action</th>
-              </tr>
-            </thead>
-            <tbody>
-              {filtered.map((item) => (
-                <tr key={item.id} className={item.priority === 'high' ? 'hr-inbox-row--high' : ''}>
-                  <td><span className={`hr-inbox-type hr-inbox-type--${item.type}`}>{TYPE_LABELS[item.type] || item.type}</span></td>
-                  <td>
-                    <div className="hr-inbox-emp">{item.employee_name || '—'}</div>
-                    <div className="hr-inbox-emp-meta">{item.emp_id || ''}</div>
-                  </td>
-                  <td>
-                    <div>{item.title}</div>
-                    <div className="hr-inbox-sub">{item.subtitle}</div>
-                  </td>
-                  <td>{formatDateDDMMYYYY(item.due_at, '—')}</td>
-                  <td>
-                    <div className="hr-inbox-actions">
-                      <button type="button" className="hr-inbox-open-btn" onClick={() => handleOpen(item)}>
-                        Open
-                      </button>
-                      {item.admin_id && item.deep_link_view !== 'employee_360' ? (
-                        <button type="button" className="hr-inbox-360-btn" onClick={() => handleOpenEmployee360(item)}>
-                          360°
-                        </button>
-                      ) : null}
+        <form className="hm-inbox-search" onSubmit={(e) => e.preventDefault()}>
+          <label>
+            <Search size={16} />
+            <input
+              type="search"
+              value={term}
+              onChange={(e) => setTerm(e.target.value)}
+              placeholder="Search name, ID, or type"
+              aria-label="Search inbox"
+            />
+          </label>
+        </form>
+        <div className="hm-table" aria-busy={loading}>
+          <div className="hm-head hm-inbox-head"><b>Employee</b><b>Type</b><b>Due</b></div>
+          {loading ? (
+            <div className="hm-skel-rows" aria-hidden="true">
+              {[0, 1, 2, 3].map((key) => (
+                <div key={key} className="hm-person hm-person--skel hm-inbox-row">
+                  <div>
+                    <Bone className="hm-bone--avatar" />
+                    <div>
+                      <Bone className="hm-bone--name" />
+                      <Bone className="hm-bone--meta" />
                     </div>
-                  </td>
-                </tr>
+                  </div>
+                  <Bone className="hm-bone--cell" />
+                  <Bone className="hm-bone--cell" />
+                </div>
               ))}
-            </tbody>
-          </table>
+            </div>
+          ) : null}
+          {error ? (
+            <p className="hm-inbox-msg"><AlertCircle size={18} /> {error} <button type="button" onClick={fetchInbox}>Retry</button></p>
+          ) : null}
+          {!loading && !error && filtered.length === 0 ? (
+            <div className="hm-inbox-empty">
+              <CheckCircle2 size={28} />
+              <div>
+                <b>All caught up</b>
+                <small>
+                  {filter === 'all'
+                    ? 'No pending HR actions right now.'
+                    : 'Nothing in this category. Choose another tile or clear the search.'}
+                </small>
+              </div>
+            </div>
+          ) : null}
+          {!loading && filtered.map((item) => (
+            <div
+              key={item.id}
+              className={`hm-person hm-inbox-row${item.priority === 'high' ? ' is-high' : ''}`}
+            >
+              <div>
+                <Avatar name={item.employee_name} />
+                <div>
+                  <b>{item.employee_name || 'Employee'}</b>
+                  <small>{[item.emp_id, item.subtitle].filter(Boolean).join(' · ')}</small>
+                </div>
+              </div>
+              <span>{TYPE_LABELS[item.type] || item.type}</span>
+              <span>{formatDateDDMMYYYY(item.due_at, '—')}</span>
+              <div>
+                <button type="button" onClick={() => openItem(item)}>
+                  Open <ArrowRight size={15} />
+                </button>
+                {item.admin_id ? (
+                  <button type="button" onClick={() => open360(item)}>360°</button>
+                ) : null}
+              </div>
+            </div>
+          ))}
         </div>
-      ) : null}
-      </div>
+      </section>
     </div>
   );
 };

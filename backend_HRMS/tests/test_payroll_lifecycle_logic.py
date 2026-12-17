@@ -56,6 +56,23 @@ class TestPayrollLifecycleLogic(unittest.TestCase):
         self.assertIn("Beneficiary Name", csv_text)
         self.assertIn("HDFC0001234", csv_text)
 
+    def test_bank_details_round_trip_keeps_payroll_keys(self):
+        raw = "Holder: Alejandro Vaughan\nAccount: 123456789012\nBank: HDFC\nIFSC: hdfc0001234\nType: Savings"
+        parsed = plc.parse_bank_details_text(raw)
+        self.assertEqual(parsed["bank_account_number"], "123456789012")
+        self.assertEqual(parsed["ifsc_code"], "HDFC0001234")
+        self.assertEqual(parsed["account_holder"], "Alejandro Vaughan")
+        formatted = plc.format_bank_details_text(parsed)
+        again = plc.parse_bank_details_text(formatted)
+        self.assertEqual(again["bank_account_number"], "123456789012")
+        self.assertEqual(again["ifsc_code"], "HDFC0001234")
+        self.assertIn("Account:", formatted)
+
+    def test_unstructured_bank_text_is_kept_as_notes(self):
+        parsed = plc.parse_bank_details_text("HDFC savings 9012")
+        self.assertEqual(parsed.get("notes"), "HDFC savings 9012")
+        self.assertEqual(plc.format_bank_details_text(parsed), "Notes: HDFC savings 9012")
+
     def test_years_of_service(self):
         yrs = plc.years_of_service(date(2020, 1, 1), date(2026, 1, 1))
         self.assertGreaterEqual(yrs, 5.9)

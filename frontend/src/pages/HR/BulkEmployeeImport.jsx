@@ -1,5 +1,6 @@
+import HrModuleHeader from './HrModuleHeader';
 import React, { useCallback, useState } from 'react';
-import { ArrowLeft, Download, Upload, FileSpreadsheet } from 'lucide-react';
+import { Download, Upload, FileSpreadsheet } from 'lucide-react';
 import './BulkEmployeeImport.css';
 import { getAccessToken } from "../../utils/authSession";
 
@@ -121,17 +122,12 @@ export const BulkEmployeeImport = ({ onBack }) => {
   };
 
   return (
-    <div className="bulk-import-page">
-      <button type="button" className="btn-back-updates" onClick={onBack}>
-        <ArrowLeft size={16} /> Back to Updates
-      </button>
-
+    <div className="bulk-import-page hr-work">
+      <HrModuleHeader group="hire" title="Bulk employee import" onBack={onBack}
+        description="Use the CSV template to create multiple employee accounts in one upload." />
       <div className="bulk-import-card">
-        <div className="bulk-import-header">
-          <h2><FileSpreadsheet size={22} /> Bulk Employee Import</h2>
-          <p>Upload a CSV to onboard multiple employees. Required columns match the Sign Up form.</p>
-        </div>
-
+        <h2><FileSpreadsheet size={21} /> Employee CSV</h2>
+        <p>Download the template, fill in employee details and preview the file to check for errors.</p>
         <button type="button" className="bulk-import-template-btn" onClick={handleDownloadTemplate}>
           <Download size={16} /> Download CSV template
         </button>
@@ -140,6 +136,7 @@ export const BulkEmployeeImport = ({ onBack }) => {
           <label className="bulk-import-file-label">
             <Upload size={18} />
             <span>{file ? file.name : 'Choose CSV file'}</span>
+            <small>{file ? "Choose another file" : "CSV files only"}</small>
             <input
               type="file"
               accept=".csv,text/csv"

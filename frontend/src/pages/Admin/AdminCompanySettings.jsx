@@ -1,7 +1,7 @@
 import "../IT/LoanControls.css";
-import { createElement, useEffect, useState } from 'react';
+import { createElement, useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { ArrowLeft, ArrowRight, CalendarDays, CalendarRange, FileText, Mail, ShieldCheck } from 'lucide-react';
+import { ArrowLeft, ArrowRight, CalendarDays, CalendarRange, Clock3, FileText, Info, Mail, Search, ShieldCheck, Wallet } from 'lucide-react';
 import { useUser } from '../../components/layout/UserContext';
 import { getAccessToken } from '../../utils/authSession';
 import { isCompanyAdmin, isPlatformSuperAdmin, userFromAccessToken } from '../../utils/planFeatures';
@@ -262,27 +262,40 @@ export function AdminNoticePeriod() {
 }
 
 const WORK_SCHEDULE_API = '/api/admin/work-schedule';
-const saturdayLabel = (working) => working ? 'Working' : 'Weekly off';
-const ruleLabels = {
-  target_hours: 'Daily target (hours)', full_hours: 'Full-day minimum (hours)', half_hours: 'Half-day minimum (hours)',
-  paid_weekly_off: 'Pay weekly offs', paid_holiday: 'Pay public holidays',
-  sandwich: 'Deduct weekly offs for continuous absence from Friday through Monday',
-  sandwich_paid_leave: 'Include paid leave in continuous absence',
+const hourLabels = { target_hours: 'Daily target', full_hours: 'Full-day minimum', half_hours: 'Half-day minimum' };
+const payLabels = {
+  paid_weekly_off: 'Pay weekly days off',
+  paid_holiday: 'Pay public holidays',
+  sandwich: 'Deduct days off for continuous absence',
+  sandwich_paid_leave: 'Count paid leave as absence',
 };
+const monthLabel = value => value && new Date(value.slice(0, 7) + '-01T00:00:00').toLocaleDateString('en', { month: 'long', year: 'numeric' });
+const saturdayLabel = working => working ? 'Working' : 'Weekly off';
 
-function WorkScheduleForm({ schedule, saving, save }) {
+function WorkScheduleForm({ schedule, saving, save, saveError }) {
   const [month, setMonth] = useState(schedule.effective_month);
   const [rules, setRules] = useState(schedule.rules);
   const [departments, setDepartments] = useState(() => Object.fromEntries(
     schedule.departments.map(department => [department.key, department.working]),
   ));
+  const [search, setSearch] = useState('');
   const [preview, setPreview] = useState(null);
   const [checking, setChecking] = useState(false);
   const [error, setError] = useState('');
+  const dialog = useRef(null);
   const changes = { effective_month: month, departments, rules, version: schedule.version };
+  const working = Object.values(departments).filter(Boolean).length;
+  const visible = schedule.departments.filter(d => d.name.toLowerCase().includes(search.trim().toLowerCase()));
+  const locked = checking || saving || Boolean(preview);
+  const unpaid = !rules.paid_weekly_off || !rules.paid_holiday;
+
+  useEffect(() => {
+    if (preview) dialog.current.showModal();
+  }, [preview]);
 
   async function review(event) {
     event.preventDefault();
+    if (locked) return;
     setChecking(true);
     setError('');
     try {
@@ -300,86 +313,133 @@ function WorkScheduleForm({ schedule, saving, save }) {
   }
 
   return (
-    <form className="mbox-panel work-schedule-form" onSubmit={review}>
-      <label className="work-schedule-month">
-        <span>Effective payroll month</span>
-        <input type="month" min={schedule.effective_month} required value={month}
-          disabled={checking || saving || Boolean(preview)} onChange={event => setMonth(event.target.value)} />
-      </label>
-      {schedule.scheduled_on && <p>Next saved schedule starts {schedule.scheduled_on}.</p>}
-      <fieldset className="schedule-policy" disabled={checking || saving || Boolean(preview)}>
-        <legend>Attendance and pay</legend>
-        {schedule.current_rules && <p>Current target {schedule.current_rules.target_hours}h · Full day {schedule.current_rules.full_hours}h · Half day {schedule.current_rules.half_hours}h</p>}
-        <small>Applies to all departments. Approved WFH counts as a full day. Punches below the half-day minimum earn no work credit.</small>
-        <div className="schedule-policy-fields">
-          {Object.entries(ruleLabels).map(([key, label]) => (
-            typeof rules[key] === 'boolean' ? (
-              <label key={key} className="schedule-policy-switch">
-                <input type="checkbox" checked={rules[key]}
-                  disabled={key === 'sandwich_paid_leave' && !rules.sandwich}
-                  onChange={e => setRules({ ...rules, [key]: e.target.checked })} />{label}
-              </label>
-            ) : (
-              <label key={key}>{label}
-                <input type="number" min="0.25" max="24" step="0.25" required value={rules[key]}
-                  onChange={e => setRules({ ...rules, [key]: e.target.value === '' ? '' : Number(e.target.value) })} />
-              </label>
-            )
-          ))}
+    <form className="ws-form" onSubmit={review}>
+      <header className="ws-heading">
+        <div>
+          <h1>Work schedule</h1>
+          <p>Set working hours, paid days off and Saturday schedules.</p>
         </div>
-        <small>Payroll deductions are separate from HR leave balance charges. A qualifying half day, approved WFH or public holiday breaks continuous absence.</small>
-      </fieldset>
-      <div className="work-schedule-rows">
-        {schedule.departments.map(department => (
-          <div className="work-schedule-row" key={department.key}>
-            <div><strong>{department.name}</strong><small>Current Saturday: {saturdayLabel(department.current)}</small></div>
-            <label>
-              <span>Saturday</span>
-              <select aria-label={`${department.name} Saturday schedule`} value={String(departments[department.key])}
-                disabled={checking || saving || Boolean(preview)}
-                onChange={event => setDepartments(previous => ({ ...previous, [department.key]: event.target.value === 'true' }))}>
-                <option value="true">Working</option>
-                <option value="false">Weekly off</option>
-              </select>
-            </label>
+        <label className="ws-month">
+          <span>Effective payroll month</span>
+          <input type="month" min={schedule.effective_month} max="9998-12" required value={month}
+            disabled={locked} onChange={event => setMonth(event.target.value)} />
+        </label>
+      </header>
+      {schedule.scheduled_on && <p className="ws-note"><CalendarDays size={17} aria-hidden /> A saved schedule starts in {monthLabel(schedule.scheduled_on)}.</p>}
+
+      <div className="ws-grid">
+        <section className="ws-card">
+          <h2><Clock3 aria-hidden />Working hours</h2>
+          <p>These hours apply to all departments.</p>
+          <div className="ws-hours">
+            {Object.entries(hourLabels).map(([key, label]) => (
+              <label key={key}>
+                <span>{label}</span>
+                <span className="ws-number">
+                  <input type="number" min="0.25" max="24" step="0.25" required value={rules[key]} disabled={locked}
+                    onChange={e => setRules({ ...rules, [key]: e.target.value === '' ? '' : Number(e.target.value) })} />
+                  <span>hrs</span>
+                </span>
+                {schedule.current_rules && <small>Current {schedule.current_rules[key]} h</small>}
+              </label>
+            ))}
           </div>
-        ))}
+          <div className="ws-note"><Info size={16} aria-hidden />
+            <span>Approved work from home counts as a full day. Hours below the half-day minimum earn no attendance credit.</span>
+          </div>
+        </section>
+
+        <section className="ws-card ws-pay">
+          <h2><Wallet aria-hidden />Pay and deductions</h2>
+          {Object.entries(payLabels).map(([key, label]) => {
+            const dependent = key === 'sandwich_paid_leave';
+            const inactive = dependent && !rules.sandwich;
+            return (
+              <label key={key} className={`ws-toggle ${dependent ? 'ws-dependent' : ''}`}>
+                <span>{label}
+                  {key === 'sandwich' && <small>Applies when absence runs from Friday through Monday. A qualifying half day, approved WFH or public holiday breaks the absence.</small>}
+                  {inactive && <small>Enable the deduction above to use this option.</small>}
+                </span>
+                <input type="checkbox" role="switch" checked={rules[key]} disabled={locked || inactive}
+                  onChange={e => setRules({ ...rules, [key]: e.target.checked })} />
+              </label>
+            );
+          })}
+          <p className="ws-footnote">Payroll deductions are separate from HR leave balances.</p>
+        </section>
+
+        <section className="ws-card ws-saturday">
+          <h2><CalendarRange aria-hidden />Saturday schedule</h2>
+          <p>Choose by department. Sundays are always off.</p>
+          <div className="ws-totals" aria-live="polite">
+            <span><b>{working}</b> Working</span>
+            <span><b>{schedule.departments.length - working}</b> Weekly off</span>
+          </div>
+          <label className="ws-search">
+            <Search size={17} aria-hidden />
+            <input type="search" placeholder="Search departments" aria-label="Search departments"
+              value={search} onChange={e => setSearch(e.target.value)} />
+          </label>
+          <div className="ws-list" role="region" aria-label="Departments" tabIndex={0}>
+            {visible.map(({ key, name, current }) => (
+              <div className="ws-row" key={key}>
+                <div>{name}<small>Current · {saturdayLabel(current)}</small></div>
+                <div className="ws-choice" role="group" aria-label={name + ' Saturday schedule'}>
+                  {[true, false].map(value => (
+                    <button key={String(value)} type="button" disabled={locked} aria-pressed={departments[key] === value}
+                      onClick={() => setDepartments(previous => ({ ...previous, [key]: value }))}>
+                      {saturdayLabel(value)}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            ))}
+            {!visible.length && <p role="status">{schedule.departments.length ? 'No matching departments.' : 'Add a department before setting a schedule.'}</p>}
+          </div>
+        </section>
       </div>
       {error && <p className="mbox-alert mbox-alert--error" role="alert">{error}</p>}
-      {preview && (
-        <section className="work-schedule-preview" aria-label="Schedule review">
-          <h2>Review work schedule</h2>
-          {(!rules.paid_weekly_off || !rules.paid_holiday) && <p role="alert">Unpaid days off reduce payable days and gross salary for all departments.</p>}
-          {preview.rule_changes?.map(key => <p key={key}>{ruleLabels[key]} → {typeof rules[key] === 'boolean' ? (rules[key] ? 'Yes' : 'No') : rules[key]}</p>)}
-          <p>{month} has {preview.saturdays} Saturdays. {preview.changed.length
-            ? `${preview.changed.length} departments will change their Saturday schedule.`
-            : 'The department choices match the current schedule.'}</p>
-          {!!preview.changed.length && <ul>{preview.changed.map(name => <li key={name}>{name}</li>)}</ul>}
-          {preview.approved_leave_count > 0 && (
-            <div role="status">
-              <p>Ask HR to review {preview.approved_leave_count} approved leave requests that cover an affected Saturday. Saved leave balances are unchanged.</p>
-              <ul>{(preview.approved_leave || []).map(leave => (
-                <li key={leave.id}>Request #{leave.id} · {leave.emp_id || 'Employee'} · {leave.start} to {leave.end}</li>
-              ))}</ul>
-              {preview.approved_leave?.length < preview.approved_leave_count && <p>Showing the first ten affected requests.</p>}
-            </div>
-          )}
-          <p>Payroll will use the paid weekly-off setting from this month.</p>
-        </section>
-      )}
-      <div className="work-schedule-actions">
-        {preview ? (
-          <>
-            <button type="button" className="mbox-btn" disabled={saving} onClick={() => setPreview(null)}>Back to editing</button>
-            <button type="button" className="mbox-btn mbox-btn--primary" disabled={saving}
+      <footer className="ws-actions">
+        <span><CalendarDays size={18} aria-hidden />{month ? 'Applies from ' + monthLabel(month) : 'Choose a payroll month'}</span>
+        <button className="ws-primary" type="submit" disabled={locked || !schedule.departments.length}>
+          {checking ? 'Checking…' : 'Review schedule'} <ArrowRight size={17} aria-hidden />
+        </button>
+      </footer>
+
+      <dialog className="ws-review" ref={dialog} aria-labelledby="ws-review-title"
+        onCancel={event => { if (saving) event.preventDefault(); }} onClose={() => setPreview(null)}>
+        {preview && <>
+          <h2 id="ws-review-title">Review schedule</h2>
+          <p>Effective from {monthLabel(month)} · {preview.saturdays} Saturdays</p>
+          <div className="ws-summary">
+            {unpaid && <p className="ws-warning" role="alert">Unpaid days off reduce payable days and gross salary for all departments.</p>}
+            {preview.rule_changes?.map(key => (
+              <div key={key}>{hourLabels[key] || payLabels[key]}<strong>{typeof rules[key] === 'boolean' ? (rules[key] ? 'Yes' : 'No') : rules[key] + ' h'}</strong></div>
+            ))}
+            <h3>Saturday changes ({preview.changed.length})</h3>
+            {!preview.changed.length && <p>No department changes.</p>}
+            {schedule.departments.filter(d => preview.changed.includes(d.name)).map(d => (
+              <div key={d.key}>{d.name}<strong>{saturdayLabel(departments[d.key])}</strong></div>
+            ))}
+            {preview.approved_leave_count > 0 && (
+              <section className="ws-warning" role="status">
+                <p>Ask HR to review approved leave covering affected Saturdays ({preview.approved_leave_count}). Saved leave balances are unchanged.</p>
+                <ul>{(preview.approved_leave || []).map(leave => (
+                  <li key={leave.id}>Request #{leave.id} · {leave.emp_id || 'Employee'} · {leave.start} to {leave.end}</li>
+                ))}</ul>
+                {preview.approved_leave?.length < preview.approved_leave_count && <p>Showing the first ten affected requests.</p>}
+              </section>
+            )}
+            <p>Weekly days off will be {rules.paid_weekly_off ? 'paid' : 'unpaid'} from {monthLabel(month)}.</p>
+          </div>
+          {saveError && <p role="alert" className="mbox-alert mbox-alert--error">{saveError}</p>}
+          <div className="ws-buttons">
+            <button type="button" disabled={saving} onClick={() => dialog.current.close()}>Back to editing</button>
+            <button type="button" className="ws-primary" disabled={saving}
               onClick={() => save(changes, 'Work schedule saved.')}>{saving ? 'Saving…' : 'Save schedule'}</button>
-          </>
-        ) : (
-          <button type="submit" className="mbox-btn mbox-btn--primary" disabled={checking || !schedule.departments.length}>
-            {checking ? 'Checking…' : 'Review schedule'}
-          </button>
-        )}
-      </div>
+          </div>
+        </>}
+      </dialog>
     </form>
   );
 }
@@ -387,10 +447,12 @@ function WorkScheduleForm({ schedule, saving, save }) {
 export function AdminWorkSchedule() {
   const setting = useCompanySetting(WORK_SCHEDULE_API);
   return (
-    <SettingsPage title="Work Schedule" description="Choose which departments work Saturdays. Sundays remain weekly offs.">
+    <main className="mbox-page ws-page">
+      <Link className="mbox-back" to={SETTINGS_PATH}><ArrowLeft size={16} aria-hidden /> Company policy</Link>
       <SettingFeedback {...setting} />
-      {setting.data && <WorkScheduleForm key={setting.data.version} schedule={setting.data} saving={setting.saving} save={setting.save} />}
-    </SettingsPage>
+      {setting.data && <WorkScheduleForm key={setting.data.version} schedule={setting.data}
+        saving={setting.saving} save={setting.save} saveError={setting.error} />}
+    </main>
   );
 }
 

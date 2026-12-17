@@ -1,114 +1,79 @@
-import React, { useCallback, useEffect, useState } from 'react';
-import { X, Star } from 'lucide-react';
+import React, { useEffect, useRef, useState } from 'react';
+import { ArrowDownToLine, ArrowUpFromLine, Clock, X } from 'lucide-react';
 import { formatDate } from '../../utils/dateFormat';
-import { getAccessToken } from "../../utils/authSession";
+import { biometricRequest, scanTime } from './biometricReport';
 
-const API_BASE = '/api/hr/biometric';
+export function BioDrawer({ title, onClose, children, busy = false }) {
+  const ref = useRef(null);
+  useEffect(() => {
+    const dialog = ref.current;
+    dialog.showModal();
+    return () => dialog.close();
+  }, []);
+  return <dialog className="bio-drawer" ref={ref} aria-label={title}
+    onCancel={e => { e.preventDefault(); if (!busy) onClose(); }}
+    onClick={e => {
+      if (!busy && e.target === ref.current && e.clientX < e.target.getBoundingClientRect().left) onClose();
+    }}>
+    <div className="bio-line bio-drawer-top">
+      <h2>{title}</h2>
+      <button aria-label="Close" disabled={busy} onClick={onClose}><X size={18} /></button>
+    </div>
+    {children}
+  </dialog>;
+}
 
-const getAuthHeaders = () => {
-  const token = getAccessToken();
-  return token ? { Authorization: `Bearer ${token}` } : {};
-};
+export function AttendanceBadge({ row }) {
+  const status = row.attendance_status || (row.punch_session_id ? 'applied_to_punch'
+    : row.mapped ? 'not_applied_to_punch' : 'unmapped');
+  const labels = { applied_to_punch: 'Applied to punch', not_applied_to_punch: 'Not applied to punch', unmapped: 'Unmapped' };
+  return <span className={'bio-pill ' + status} title={row.attendance_label}>{labels[status] || row.attendance_label}</span>;
+}
 
 export function BiometricAttendanceDetail({ row, onClose }) {
-  const [scans, setScans] = useState([]);
-  const [loading, setLoading] = useState(false);
+  const [scans, setScans] = useState(null);
   const [error, setError] = useState('');
-
-  const fetchDetail = useCallback(async () => {
-    setLoading(true);
-    setError('');
-    try {
-      const path = row.mapped
-        ? `${API_BASE}/employee/${row.admin_id}/day/${row.date}`
-        : `${API_BASE}/unmapped/${encodeURIComponent(row.device_user_id)}/day/${row.date}`;
-      const res = await fetch(path, { headers: getAuthHeaders() });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok || !data.success) throw new Error(data.message || 'Failed to load');
-      setScans(data.scans || []);
-    } catch (err) {
-      setError(err.message || 'Network error');
-    } finally {
-      setLoading(false);
-    }
-  }, [row]);
-
+  const [attempt, setAttempt] = useState(0);
   useEffect(() => {
-    fetchDetail();
-  }, [fetchDetail]);
+    const controller = new AbortController();
+    const route = row.mapped ? '/employee/' + row.admin_id : '/unmapped/' + encodeURIComponent(row.device_user_id);
+    biometricRequest(route + '/day/' + row.date, { signal: controller.signal })
+      .then(data => { if (!controller.signal.aborted) setScans(data.scans); })
+      .catch(err => { if (!controller.signal.aborted) setError(err.message); });
+    return () => controller.abort();
+  }, [row, attempt]);
 
-  const firstTime = scans.length ? scans[0].punch_time : null;
-  const lastTime = scans.length ? scans[scans.length - 1].punch_time : null;
-
-  return (
-    <div className="bio-att-overlay" onClick={onClose}>
-      <div className="bio-att-drawer" onClick={(e) => e.stopPropagation()}>
-        <div className="bio-att-drawer-header">
-          <div>
-            <h3>{row.employee_name || 'Unmapped PIN'}</h3>
-            <p>
-              {row.emp_id || row.device_user_id || '—'} · {formatDate(row.date)} · {row.scan_count}{' '}
-              scan(s)
-            </p>
-            <p>
-              Punch out: {row.punch_out ? row.punch_out.slice(11, 19) : '—'}
-            </p>
-          </div>
-          <button className="bio-att-close" onClick={onClose}>
-            <X size={18} />
-          </button>
-        </div>
-
-        {error && <div className="bio-att-error">{error}</div>}
-        {loading && <div className="bio-att-muted">Loading scans…</div>}
-
-        {!loading && scans.length === 0 && (
-          <div className="bio-att-muted">No scans for this day.</div>
-        )}
-
-        {!loading && scans.length > 0 && (
-          <div className="bio-att-scan-list">
-            {scans.map((s) => {
-              const isFirst = s.punch_time === firstTime;
-              const isLast = s.punch_time === lastTime;
-              return (
-                <div
-                  key={s.id}
-                  className={`bio-att-scan-row ${isFirst ? 'first' : ''} ${isLast ? 'last' : ''}`}
-                >
-                  <div className="bio-att-scan-time">
-                    {s.punch_time ? s.punch_time.slice(11) : '—'}
-                    {isFirst && (
-                      <span className="bio-att-flag">
-                        <Star size={11} /> FIRST SCAN
-                      </span>
-                    )}
-                    {isLast && (
-                      <span className="bio-att-flag last">
-                        <Star size={11} /> LAST SCAN
-                      </span>
-                    )}
-                  </div>
-                  <div className="bio-att-scan-meta">
-                    <span>Device: {s.device_serial_number}</span>
-                    <span>User ID: {s.device_user_id}</span>
-                    <span>Verify: {s.verification_mode || '—'}</span>
-                    <span>Status: {s.status}</span>
-                    <span className="bio-att-scan-attendance">
-                      {s.attendance_label ||
-                        (s.punch_session_id
-                          ? 'Applied to punch'
-                          : s.mapped
-                            ? 'Scanned — not applied to punch'
-                            : 'Unmapped — not in attendance')}
-                    </span>
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-        )}
-      </div>
+  return <BioDrawer title="Scan history" onClose={onClose}>
+    <div className="bio-identity">
+      <div className="bio-line"><h3>{row.employee_name || 'Unmapped device user'}</h3><AttendanceBadge row={row} /></div>
+      <p>{[row.emp_id || row.device_user_id, row.emp_type, row.circle, formatDate(row.date)].filter(Boolean).join(' · ')}</p>
     </div>
-  );
+    <div className="bio-times">
+      <div><small><ArrowDownToLine size={15} />First scan</small><strong>{scanTime(row.first_scan)}</strong></div>
+      <div><small><ArrowUpFromLine size={15} />Last scan</small><strong>{scanTime(row.last_scan)}</strong></div>
+      <div><small><Clock size={15} />Punch out</small><strong>{scanTime(row.punch_out)}</strong></div>
+    </div>
+    <h3>Device scans {scans && '(' + scans.length + ')'}</h3>
+    {error ? <div className="bio-message" role="alert">{error}
+      <button onClick={() => { setError(''); setAttempt(n => n + 1); }}>Retry</button></div>
+      : !scans ? <p role="status">Loading scans…</p>
+      : !scans.length ? <p>No scans recorded for this day.</p>
+      : <ol className="bio-timeline">{scans.map((scan, i) => (
+        <li key={scan.id}>
+          <div className="bio-line">
+            <strong>{scanTime(scan.punch_time)}</strong>
+            <AttendanceBadge row={scan} />
+          </div>
+          {(i === 0 || i === scans.length - 1) && <small className="bio-marker">
+            {scans.length === 1 ? 'Only scan' : i === 0 ? 'First scan' : 'Last scan'}
+          </small>}
+          <dl>
+            <div><dt>Device</dt><dd>{scan.device_serial_number || '—'}</dd></div>
+            <div><dt>User ID</dt><dd>{scan.device_user_id}</dd></div>
+            <div><dt>Verification</dt><dd>{scan.verification_mode ?? '—'}</dd></div>
+            <div><dt>Scan status</dt><dd>{scan.status ?? '—'}</dd></div>
+          </dl>
+        </li>
+      ))}</ol>}
+  </BioDrawer>;
 }

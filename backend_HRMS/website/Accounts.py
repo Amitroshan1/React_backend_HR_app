@@ -5808,14 +5808,18 @@ def get_employee_accounts_profile():
     auto_doj = _date_iso(getattr(target_admin, "doj", None))
 
     from .compensation_visibility import CompensationAccess, FULL as _VIS_FULL
-    from .compensation_visibility import is_hr_viewer, is_payroll_full_role
 
-    if int(target_admin.id) != int(viewer.id) or is_payroll_full_role(viewer) or is_hr_viewer(viewer):
+    # HR and Accounts edit this record; masking PAN/bank here would wipe values on save.
+    if _accounts_can_access_any_profile(viewer):
+        decision = CompensationAccess(_VIS_FULL, own=int(target_admin.id) == int(viewer.id))
+    elif int(target_admin.id) == int(viewer.id):
+        decision = CompensationAccess(_VIS_FULL, own=True)
+    else:
         err, decision = _compensation_read_decision(viewer, target_admin.id)
         if err:
             return err
-    else:
-        decision = CompensationAccess(_VIS_FULL, own=True)
+
+    from .commands.payroll_lifecycle_logic import parse_bank_details_text
 
     profile = {
         "id": base.get("id"),
@@ -5825,8 +5829,12 @@ def get_employee_accounts_profile():
         "designation": _str_or_none(base.get("designation")) or auto_designation,
         "location": base.get("location"),
         "bank_details": base.get("bank_details"),
+        "bank": parse_bank_details_text(base.get("bank_details")),
         "date_of_joining": base.get("date_of_joining") or auto_doj,
         "tax_regime": base.get("tax_regime"),
+        "tax_regime_override": base.get("tax_regime_override"),
+        "tax_regime_override_reason": base.get("tax_regime_override_reason"),
+        "active_tax_regime_override": base.get("active_tax_regime_override"),
         "pan": base.get("pan"),
         "uan": base.get("uan"),
         "pf_account_number": base.get("pf_account_number"),
@@ -5941,6 +5949,27 @@ def put_employee_accounts_profile():
         val = data.get(key)
         setattr(row, key, (str(val).strip() if val is not None and str(val).strip() else None))
 
+    if isinstance(data.get("bank"), dict):
+        from .commands.payroll_lifecycle_logic import format_bank_details_text
+        from .document_identity import normalize_ifsc, validate_ifsc
+        from .pii_crypto import pii_set
+
+        bank_in = data.get("bank") or {}
+        ifsc_raw = str(bank_in.get("ifsc_code") or bank_in.get("ifsc") or "").strip()
+        ifsc = normalize_ifsc(ifsc_raw) if ifsc_raw else ""
+        if ifsc and not validate_ifsc(ifsc):
+            return jsonify({"success": False, "message": "IFSC must be 11 characters (e.g. HDFC0001234)."}), 400
+        formatted = format_bank_details_text({
+            "account_holder": bank_in.get("account_holder") or bank_in.get("holder"),
+            "bank_account_number": bank_in.get("bank_account_number") or bank_in.get("account"),
+            "bank_name": bank_in.get("bank_name") or bank_in.get("bank"),
+            "ifsc_code": ifsc,
+            "bank_branch_code": bank_in.get("bank_branch_code") or bank_in.get("branch"),
+            "account_type": bank_in.get("account_type") or bank_in.get("type"),
+            "notes": bank_in.get("notes"),
+        })
+        pii_set(row, "bank_details", formatted)
+
     if "date_of_joining" in data:
         row.date_of_joining = _parse_doj(data.get("date_of_joining"))
 
@@ -5952,10 +5981,14 @@ def put_employee_accounts_profile():
         current_app.logger.exception("employee_accounts save")
         return jsonify({"success": False, "message": str(e)}), 500
 
+    saved = row.to_dict()
+    from .commands.payroll_lifecycle_logic import parse_bank_details_text
+
+    saved["bank"] = parse_bank_details_text(saved.get("bank_details"))
     return jsonify({
         "success": True,
-        "message": "Profile saved",
-        "profile": row.to_dict(),
+        "message": "Pay and statutory details saved",
+        "profile": saved,
     }), 200
 
 
@@ -6519,7 +6552,16 @@ def list_pending_salary_revisions():
     q = SalaryRevisionRequest.query.filter(
         SalaryRevisionRequest.admin_id.in_(tenant_admin_ids())
     ).order_by(SalaryRevisionRequest.created_at.desc())
-    if status != "all":
+    if status == "pending":
+        # Increment proposals wait for HR stamp; probation revisions go straight here.
+        q = q.filter(
+            SalaryRevisionRequest.status == "pending",
+            or_(
+                SalaryRevisionRequest.revision_type != "increment",
+                SalaryRevisionRequest.hr_approved_at.isnot(None),
+            ),
+        )
+    elif status != "all":
         q = q.filter(SalaryRevisionRequest.status == status)
     rows = q.limit(200).all()
     return jsonify({

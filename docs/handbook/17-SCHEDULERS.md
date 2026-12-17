@@ -44,7 +44,7 @@ Domain rules live in the modules above; this page is the **ops map** (when, what
 | `leave_applications.pending_reminder_sent_at` | `run_leave_pending_reminder` |
 | `assessment_invites` recording fields + files | `purge_expired_assessment_recordings` |
 | `admins.is_active` / `exit_login_until`, `audit_log` | `run_lwd_deactivation_job` |
-| `offboarding_reminder_log` + emails | `run_offboarding_reminders` |
+| `offboarding_reminder_logs` + emails | `run_offboarding_reminders` |
 | `punch_sessions` (open → closed) | `process_auto_punch_outs` |
 | Biometric logs / NHQ `Punch`/`PunchSession` | last-scan sync / catch-up / mapping reprocess |
 | Day-use requests, docs, outbox | `mark_overdue_and_notify`, `retry_pending_pdfs`, `flush_outbox` |
@@ -90,6 +90,10 @@ Order inside `run_daily_hr_jobs_for_tenant` (called once per active company, ins
 5. **LWD deactivation** — `is_exited` + `exit_login_until < today` → `is_active=False`  
 6. **Offboarding reminders** — LWD at **7/3/1** days; NOC SLA overdue (**5** days)  
 7. Commit (this company)
+
+The first run includes existing pending NOCs aged **five calendar days or more**. Only the latest pending or approved resignation of an active employee qualifies. HR, Accounts, IT and Inventory use the company's department mailbox. Inventory falls back to IT. Manager clearances go to the employee's active L1–L3 managers in that company.
+
+Run `flask offboarding-reminders --dry-run` to preview delivery counts without sending or recording reminders. Check `noc_would_send` for new deliveries and `noc_unrouted` for requests with no eligible address. Each address receives one reminder per NOC. Failed deliveries retry on the next run if still eligible.
 
 After all companies: **Assessment recordings** — purge files **15** days after HR first view (one global run: it only deletes files by age and sends no email), then commit.
 

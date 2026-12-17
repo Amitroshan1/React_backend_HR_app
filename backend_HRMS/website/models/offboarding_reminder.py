@@ -1,4 +1,4 @@
-"""Dedup log for offboarding reminder emails (LWD approaching)."""
+"""Dedup log for approaching last working days and overdue department NOCs."""
 from .. import db
 from ..datetime_utils import utc_now
 

@@ -1,5 +1,6 @@
+import HrModuleHeader from './HrModuleHeader';
 import React, { useState, useCallback, useRef } from 'react';
-import { ArrowLeft, ArrowRight, Search, SearchX, Users } from 'lucide-react';
+import { ArrowRight, Search, SearchX } from 'lucide-react';
 import { useLocation } from 'react-router-dom';
 import './UpdateSignUp.css';
 import { getAccessToken } from "../../utils/authSession";
@@ -135,19 +136,11 @@ export const UpdateSignUp = ({
 
   const ready = Boolean(filters.emp_type && filters.circle);
   return (
-    <div className="update-signup-page">
+    <div className="update-signup-page hr-work">
       <div className="us-shell">
-        <button type="button" className="us-back" onClick={onBack}>
-          <ArrowLeft size={17} /> Back to Updates
-        </button>
-        <section className="us-card" aria-labelledby="us-heading">
-          <div className="us-heading">
-            <span className="us-icon"><Users size={23} /></span>
-            <div>
-              <h2 id="us-heading">Find an employee</h2>
-              <p>Choose a department and circle to view or update employee details.</p>
-            </div>
-          </div>
+        <HrModuleHeader group="people" title="Edit employee profile" onBack={onBack}
+          description="Choose a department and circle to find an employee and update their details." />
+        <section className="us-card" aria-label="Find an employee">
           <div className="us-filters">
             <label>Department
               <select value={filters.emp_type} onChange={e => changeFilter('emp_type', e.target.value)}>

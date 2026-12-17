@@ -1,6 +1,6 @@
+import HrModuleHeader from './HrModuleHeader';
 import React, { useState, useEffect } from 'react';
 import { useRefreshOnNavigate } from '../../hooks/useRefreshOnNavigate';
-import { ArrowLeft } from 'lucide-react';
 import './AddNewsFeed.css';
 import { formatDate } from '../../utils/dateFormat';
 import { fetchAndOpenAuthenticatedFile } from '../../utils/openBlobFile';
@@ -206,12 +206,12 @@ export const AddNewsFeed = ({ onBack, circleOptions: propCircleOptions, empTypeO
   };
 
   return (
-    <div className="newsfeed-page-container">
+    <div className="newsfeed-page-container hr-work">
       <div className="newsfeed-content">
-        <button type="button" className="btn-back-updates" onClick={onBack}>
-          <ArrowLeft size={16} /> Back to Updates
-        </button>
+        <HrModuleHeader group="admin" title="News feed" onBack={onBack}
+          description="Choose who receives your announcement and review previous posts." />
         <div className="announcement-card">
+          <h2>New announcement</h2>
           <form className="newsfeed-form" onSubmit={handleSubmit}>
             {successMessage && (
               <div className="newsfeed-success" style={{ padding: '12px', marginBottom: '16px', background: '#dcfce7', color: '#166534', borderRadius: '8px' }}>
@@ -224,18 +224,18 @@ export const AddNewsFeed = ({ onBack, circleOptions: propCircleOptions, empTypeO
               </div>
             )}
 
-            <div className="form-item">
-              <label>Circle</label>
-              <select name="circle" value={form.circle} onChange={handleChange}>
+            <div className="form-item hrm-audience">
+              <label htmlFor="post-circle">Circle</label>
+              <select id="post-circle" name="circle" value={form.circle} onChange={handleChange}>
                 {circleOptions.map((c) => (
                   <option key={c} value={c}>{c}</option>
                 ))}
               </select>
             </div>
 
-            <div className="form-item">
-              <label>Employee Type</label>
-              <select name="emp_type" value={form.emp_type} onChange={handleChange}>
+            <div className="form-item hrm-audience">
+              <label htmlFor="post-employee">Employee Type</label>
+              <select id="post-employee" name="emp_type" value={form.emp_type} onChange={handleChange}>
                 {empTypeOptions.map((t) => (
                   <option key={t} value={t}>{t}</option>
                 ))}
@@ -243,8 +243,8 @@ export const AddNewsFeed = ({ onBack, circleOptions: propCircleOptions, empTypeO
             </div>
 
             <div className="form-item">
-              <label>Title</label>
-              <input
+              <label htmlFor="post-title">Title</label>
+              <input id="post-title"
                 type="text"
                 name="title"
                 placeholder="Enter title"
@@ -254,8 +254,8 @@ export const AddNewsFeed = ({ onBack, circleOptions: propCircleOptions, empTypeO
             </div>
 
             <div className="form-item">
-              <label>Content</label>
-              <textarea
+              <label htmlFor="post-content">Content</label>
+              <textarea id="post-content"
                 name="content"
                 placeholder="Enter content"
                 rows={5}
@@ -265,7 +265,7 @@ export const AddNewsFeed = ({ onBack, circleOptions: propCircleOptions, empTypeO
             </div>
 
             <div className="form-item">
-              <label>File (optional)</label>
+              <label htmlFor="news-file">File (optional)</label>
               <div className="file-input-wrapper">
                 <label htmlFor="news-file" className="custom-file-upload">
                   <span className="choose-btn">Choose File</span>
@@ -295,13 +295,13 @@ export const AddNewsFeed = ({ onBack, circleOptions: propCircleOptions, empTypeO
 
             <div className="form-submit">
               <button type="submit" className="btn-post" disabled={submitting}>
-                {submitting ? 'Posting...' : 'Post'}
+                {submitting ? 'Posting…' : 'Post announcement'}
               </button>
             </div>
           </form>
 
           <div className="newsfeed-history">
-            <h3>News Feed History</h3>
+            <h3>Previous announcements</h3>
 
             {historyLoading && <p>Loading history…</p>}
             {historyError && !historyLoading && (

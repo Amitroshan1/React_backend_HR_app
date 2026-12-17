@@ -75,7 +75,7 @@ def build_hr_inbox(*, hr_admin) -> dict:
                 "due_at": serialized.get("probation_end_date"),
                 "priority": "high" if serialized.get("overdue") else "normal",
                 "deep_link_view": "probation_reviews",
-                "deep_link_employee_tab": "offboarding",
+                "deep_link_employee_tab": "profile",
                 "created_at": serialized.get("reviewed_at") or serialized.get("reminder_sent_at"),
                 **_inbox_employee_fields(admin),
             }
@@ -167,15 +167,12 @@ def build_hr_inbox(*, hr_admin) -> dict:
 
     # Leave / WFH pending (HR override queue)
     leave_count = 0
-    leave_q = (
+    leave_base = (
         LeaveApplication.query.join(Admin, LeaveApplication.admin_id == Admin.id)
         .filter(admin_tenant_clause(tenant_id), db.func.lower(LeaveApplication.status) == "pending")
-        .order_by(LeaveApplication.created_at.desc())
-        .limit(100)
-        .all()
     )
-    for row in leave_q:
-        leave_count += 1
+    leave_count = leave_base.count()
+    for row in leave_base.order_by(LeaveApplication.created_at.desc()).limit(100).all():
         admin = row.admin
         items.append(
             {
@@ -202,15 +199,12 @@ def build_hr_inbox(*, hr_admin) -> dict:
             }
         )
 
-    wfh_q = (
+    wfh_base = (
         WorkFromHomeApplication.query.join(Admin, WorkFromHomeApplication.admin_id == Admin.id)
         .filter(admin_tenant_clause(tenant_id), db.func.lower(WorkFromHomeApplication.status) == "pending")
-        .order_by(WorkFromHomeApplication.created_at.desc())
-        .limit(100)
-        .all()
     )
-    for row in wfh_q:
-        leave_count += 1
+    leave_count += wfh_base.count()
+    for row in wfh_base.order_by(WorkFromHomeApplication.created_at.desc()).limit(100).all():
         admin = row.admin
         items.append(
             {
@@ -239,15 +233,18 @@ def build_hr_inbox(*, hr_admin) -> dict:
 
     from .models.salary_revision_request import SalaryRevisionRequest
 
-    salary_rows = (
-        SalaryRevisionRequest.query.filter_by(status="pending")
-        .filter(SalaryRevisionRequest.admin_id.in_(tenant_ids))
+    # HR action queue: increment proposals not yet stamped by HR.
+    # Probation revisions go straight to Accounts and stay out of this inbox.
+    salary_base = (
+        SalaryRevisionRequest.query.filter_by(status="pending", revision_type="increment")
+        .filter(
+            SalaryRevisionRequest.admin_id.in_(tenant_ids),
+            SalaryRevisionRequest.hr_approved_at.is_(None),
+        )
         .order_by(SalaryRevisionRequest.created_at.asc())
-        .limit(100)
-        .all()
     )
-    salary_pending = len(salary_rows)
-    for row in salary_rows:
+    salary_pending = salary_base.count()
+    for row in salary_base.limit(100).all():
         admin = row.admin or Admin.query.get(row.admin_id)
         rev_type = (row.revision_type or "probation").replace("_", " ").title()
         items.append(
@@ -257,19 +254,22 @@ def build_hr_inbox(*, hr_admin) -> dict:
                 "ref_id": row.id,
                 "admin_id": row.admin_id,
                 "title": f"Salary revision — {admin.first_name if admin else 'Employee'}",
-                "subtitle": f"{rev_type} • pending Accounts action",
+                "subtitle": f"{rev_type} • awaiting HR approval",
                 "employee_name": admin.first_name if admin else None,
                 "emp_id": admin.emp_id if admin else None,
                 "due_at": row.effective_from.isoformat() if row.effective_from else None,
                 "priority": "normal",
-                "deep_link_view": "employee_360",
-                "deep_link_employee_tab": "payroll",
+                "deep_link_view": "compensation",
+                "deep_link_employee_tab": None,
                 "created_at": isoformat_api(row.created_at),
                 **_inbox_employee_fields(admin),
             }
         )
 
     items.sort(key=lambda x: (x.get("priority") != "high", x.get("due_at") or "", x.get("created_at") or ""))
+    summary_total = (
+        probation_count + noc_count + noc_application_count + exit_count + leave_count + salary_pending
+    )
 
     return {
         "summary": {
@@ -279,7 +279,8 @@ def build_hr_inbox(*, hr_admin) -> dict:
             "exit_pipeline": exit_count,
             "leave_pending": leave_count,
             "salary_revision": salary_pending,
-            "total": probation_count + noc_count + noc_application_count + exit_count + leave_count + salary_pending,
+            "total": summary_total,
+            "items_truncated": len(items) > 200,
         },
         "items": items[:200],
     }

@@ -47,7 +47,7 @@ def _load(full: str, path: Path):
 
 
 @pytest.fixture(scope="module")
-def stack():
+def stack(request):
     for key in list(sys.modules):
         if key.startswith("website."):
             if key.startswith("website.biometric") or key in (
@@ -91,6 +91,7 @@ def stack():
 
     class Admin(db.Model):
         __tablename__ = "admins"
+        tenant_id = db.Column(db.Integer, default=1)
         id = db.Column(db.Integer, primary_key=True)
         email = db.Column(db.String(120), nullable=True)
         emp_id = db.Column(db.String(10), nullable=True)
@@ -179,6 +180,13 @@ def stack():
     util = types.ModuleType("website.utility")
     util.is_on_leave = lambda admin_id, today: False
     sys.modules["website.utility"] = util
+
+    # No leave in this isolated punch fixture. Keep the separate review workflow out of it.
+    changes = types.ModuleType("website.attendance_changes")
+    changes.stage_worked_during_leave = lambda admin_id, day, reason: None
+    patch = pytest.MonkeyPatch()
+    patch.setitem(sys.modules, "website.attendance_changes", changes)
+    request.addfinalizer(patch.undo)
 
     punch_agg = _load("website.punch_aggregate", _WEB / "punch_aggregate.py")
     punch_auto = _load("website.punch_auto_close", _WEB / "punch_auto_close.py")

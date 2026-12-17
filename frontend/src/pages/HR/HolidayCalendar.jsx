@@ -1,6 +1,7 @@
+import HrModuleHeader from './HrModuleHeader';
 import React, { useState } from "react";
 import { useRefreshOnNavigate } from "../../hooks/useRefreshOnNavigate";
-import { ArrowLeft, CalendarDays, Pencil, Plus, Trash2 } from "lucide-react";
+import { CalendarDays, Pencil, Plus, Trash2 } from "lucide-react";
 import "./HolidayCalendar.css";
 import { formatDate } from "../../utils/dateFormat";
 import { getAccessToken } from "../../utils/authSession";
@@ -398,57 +399,46 @@ export const HolidayCalendar = ({ onBack }) => {
   };
 
   const renderHolidayList = ({ title, subtitle }) => (
-    <div className="holiday-page">
-      <button type="button" className="btn-back-updates" onClick={goHub}>
-        <ArrowLeft size={16} /> Back to calendars
-      </button>
-
-      <div className="holiday-card">
-        <div className="holiday-header">
-          <div>
-            <h2>{title}</h2>
-            <p>
-              {manageMode
-                ? "Add new holidays or delete existing ones. Update dates and click Save on each row."
-                : subtitle}
-            </p>
-          </div>
-          <div className="holiday-header-actions">
-            <button
-              type="button"
-              className={`holiday-edit-mode-btn ${manageMode ? "holiday-edit-mode-btn--active" : ""}`}
-              onClick={() => {
-                if (manageMode) {
-                  exitManageMode();
-                } else {
-                  setManageMode(true);
-                  setSuccess("");
-                  setError("");
+    <div className="holiday-page hr-work">
+      <HrModuleHeader group="leave" title={title} onBack={goHub} backLabel="Calendars"
+        description={manageMode ? "Add or delete holidays, or save date changes on each row." : subtitle}>
+        <div className="holiday-header-actions">
+          <button
+            type="button"
+            className={`holiday-edit-mode-btn ${manageMode ? "holiday-edit-mode-btn--active" : ""}`}
+            onClick={() => {
+              if (manageMode) {
+                exitManageMode();
+              } else {
+                setManageMode(true);
+                setSuccess("");
+                setError("");
+              }
+            }}
+          >
+            <Pencil size={16} />
+            {manageMode ? "Done" : "Edit"}
+          </button>
+          <div className="holiday-year-input">
+            <label htmlFor="holiday-year">Year</label>
+            <input
+              id="holiday-year"
+              type="number"
+              min="2000"
+              max="2100"
+              value={year}
+              disabled={manageMode}
+              onChange={(e) => {
+                const parsed = Number(e.target.value);
+                if (!Number.isNaN(parsed) && parsed >= 2000 && parsed <= 2100) {
+                  setYear(parsed);
                 }
               }}
-            >
-              <Pencil size={16} />
-              {manageMode ? "Done" : "Edit"}
-            </button>
-            <div className="holiday-year-input">
-              <label htmlFor="holiday-year">Year</label>
-              <input
-                id="holiday-year"
-                type="number"
-                min="2000"
-                max="2100"
-                value={year}
-                disabled={manageMode}
-                onChange={(e) => {
-                  const parsed = Number(e.target.value);
-                  if (!Number.isNaN(parsed) && parsed >= 2000 && parsed <= 2100) {
-                    setYear(parsed);
-                  }
-                }}
-              />
-            </div>
+            />
           </div>
         </div>
+      </HrModuleHeader>
+      <div className="holiday-card">
 
         {manageMode && (
           <form className="holiday-add-form" onSubmit={handleAddHoliday}>
@@ -607,17 +597,9 @@ export const HolidayCalendar = ({ onBack }) => {
 
   if (screen === "hub") {
     return (
-      <div className="holiday-page">
-        <button type="button" className="btn-back-updates" onClick={onBack}>
-          <ArrowLeft size={16} /> Back to Updates
-        </button>
-        <div className="holiday-hub-head">
-          <div>
-            <h2>Holiday calendars</h2>
-            <p>
-              Company calendar applies to every circle unless you add a custom calendar for a client site.
-            </p>
-          </div>
+      <div className="holiday-page hr-work">
+        <HrModuleHeader group="leave" title="Holiday calendars" onBack={onBack}
+          description="The company calendar applies to every circle unless you create a site calendar.">
           <div className="holiday-year-input">
             <label htmlFor="holiday-year-hub">Year</label>
             <input
@@ -634,7 +616,7 @@ export const HolidayCalendar = ({ onBack }) => {
               }}
             />
           </div>
-        </div>
+        </HrModuleHeader>
         {error ? <p className="holiday-msg holiday-error">{error}</p> : null}
         <div className="holiday-hub-grid">
           <button type="button" className="holiday-picker-card" onClick={() => setScreen("company")}>

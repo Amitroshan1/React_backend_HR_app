@@ -1,12 +1,14 @@
+import HrModuleHeader from './HrModuleHeader';
 
-import React, { useState, useRef, useEffect, useMemo, useCallback } from 'react';
-import { createPortal } from 'react-dom';
-import { useNavigate, useLocation } from 'react-router-dom';
+import React, { useState, useEffect, useLayoutEffect, useMemo, useCallback } from 'react';
+import HrDashboard from './HrDashboard';
+import { useLocation } from 'react-router-dom';
 import { 
-  ContactRound, BriefcaseBusiness, CalendarDays, Users, UserPlus, UserCheck, Cake, RefreshCw,
+  ContactRound, BriefcaseBusiness, CalendarDays, Users, UserPlus, UserCheck,
   UserCog, Newspaper, FileText, MapPin, 
-  FileCheck, Search, ArrowLeft, ArrowRightLeft, Download, ChevronDown, Clock, Share2, Trash2,
-  TrendingDown, Inbox, Upload, AlertTriangle, BarChart3, ChevronRight, History, MailPlus
+  FileCheck, Search, ArrowLeft, ArrowRightLeft, Download, Clock, Share2, Trash2, Plus, Save, LogIn, LogOut, Eye,
+  ChevronDown, CircleCheck, TrendingDown, Inbox, Upload, AlertTriangle, BarChart3, History, MailPlus,
+  Landmark, Wallet, BadgeCheck
 } from 'lucide-react';
 import './Hr.css';
 import './SignUp.css';
@@ -20,7 +22,8 @@ import ExitEmployee from './ExitEmployee';
 import OffboardingDashboard from './OffboardingDashboard';
 import SeparationDetail from './SeparationDetail';
 import HrAdminRequest from './HrAdminRequest';
-import HrRequestHistory, { getRequestHistorySeenAt, markRequestHistorySeen } from './HrRequestHistory';
+import HrRequestHistory from './HrRequestHistory';
+import { getRequestHistorySeenAt, markRequestHistorySeen } from './hrRequestHistorySeen';
 import { LeaveAccrualSummary } from './LeaveAccrualSummary';
 import { HolidayCalendar } from './HolidayCalendar';
 import { LeaveApplicationUpdation } from './LeaveApplicationUpdation';
@@ -35,6 +38,7 @@ import { AddAssets } from './AddAssets';
 import { HRInbox } from './HRInbox';
 import HRNocApplicationRequests from './HRNocApplicationRequests';
 import { HREmployee360 } from './HREmployee360';
+import HrModulesHub from './HrModulesHub';
 import { BulkEmployeeImport } from './BulkEmployeeImport';
 import { OrgChart } from './OrgChart';
 import { HRPolicyCenter } from './HRPolicyCenter';
@@ -45,11 +49,12 @@ import { HRCompensation } from './HRCompensation';
 import { BiometricAttendance } from './BiometricAttendance';
 import { HRWorkforcePlan } from './HRWorkforcePlan';
 import HRLifecycleReport from './HRLifecycleReport';
-import { HR_MODULE_TABS, HR_SHOW_PAY_MODULES, isPayModuleTitle, isPayView, buildGroupedModules, resolvePinnedModules, enrichModuleOption, groupIdForTitle } from './hrModuleGroups';
-import { recordRecentModule, getRecentModuleTitles, resolveRecentModules, DASHBOARD_RECENT_LIMIT } from './hrModuleRecent';
+import AddDeptCircle from './AddDeptCircle';
+import { HR_SHOW_PAY_MODULES, isPayModuleTitle, isPayView, buildGroupedModules, resolvePinnedModules, enrichModuleOption, groupIdForTitle, readPinnedTitles, togglePin } from './hrModuleGroups';
+import { recordRecentModule, resolveRecentModules, DASHBOARD_RECENT_LIMIT } from './hrModuleRecent';
 import './HrUpdatesShared.css';
 import '../IT/ReturnRequests.css';
-import { hasFeature } from '../../utils/planFeatures';
+import { canAccessAccountPanel, hasFeature } from '../../utils/planFeatures';
 import { usePersistedView } from '../../hooks/usePersistedView';
 import { useRefreshOnNavigate } from '../../hooks/useRefreshOnNavigate';
 import { SearchableDesignationSelect } from '../../components/SearchableDesignationSelect';
@@ -57,8 +62,10 @@ import EmployeeIdentityDocsPanel from '../../components/EmployeeIdentityDocsPane
 import { formatDateDDMMYYYY } from '../../utils/dateFormat';
 import { scrollAppToTop } from '../../utils/scrollToTop';
 import { fetchAndOpenAuthenticatedFile } from '../../utils/openBlobFile';
-import { toAuthContentUrl } from '../../utils/secureFileUrl';
+import { useUser } from '../../components/layout/UserContext';
+import { toAccountsFileUrl, toAuthContentUrl } from '../../utils/secureFileUrl';
 import { getAccessToken } from "../../utils/authSession";
+import { readOverviewCache, writeOverviewCache } from './hrOverviewCache';
 
 const HR_PANEL_VIEWS = [
   'main',
@@ -141,38 +148,26 @@ function durationMonthsFromDates(startIso, endIso) {
   return '';
 }
 
-function emptySignupEmployment(doj = '') {
-  const duration = '6';
-  const start = doj || '';
-  return {
-    employment_status: 'probation',
-    probation_start_date: start,
-    probation_end_date: start ? addCalendarMonthsIso(start, duration) : '',
-    probation_duration_months: duration,
-  };
-}
-
 function readHrSearchFromUrl() {
   if (typeof window === 'undefined') {
-    return { showResults: false, circle: '', empType: '' };
+    return { circle: '', empType: '' };
   }
   try {
     const params = new URLSearchParams(window.location.search);
     return {
-      showResults: params.get(HR_SEARCH_RESULTS_PARAM) === '1',
       circle: params.get('circle') || '',
       empType: params.get('emp_type') || '',
     };
   } catch {
-    return { showResults: false, circle: '', empType: '' };
+    return { circle: '', empType: '' };
   }
 }
 
-function applyHrSearchToUrl(showResults, circle, empType, mode = 'replace') {
+function applyHrSearchToUrl(circle, empType) {
   if (typeof window === 'undefined') return;
   try {
     const params = new URLSearchParams(window.location.search);
-    if (showResults && circle && empType) {
+    if (circle || empType) {
       params.set(HR_SEARCH_RESULTS_PARAM, '1');
       params.set('circle', circle);
       params.set('emp_type', empType);
@@ -185,11 +180,7 @@ function applyHrSearchToUrl(showResults, circle, empType, mode = 'replace') {
     const nextUrl = `${window.location.pathname}${search ? `?${search}` : ''}${window.location.hash || ''}`;
     const current = `${window.location.pathname}${window.location.search}${window.location.hash || ''}`;
     if (nextUrl === current) return;
-    if (mode === 'push') {
-      window.history.pushState(window.history.state, '', nextUrl);
-    } else {
-      window.history.replaceState(window.history.state, '', nextUrl);
-    }
+    window.history.replaceState(window.history.state, '', nextUrl);
   } catch {
     /* ignore */
   }
@@ -285,10 +276,6 @@ function persistEmployee360Tab(tab) {
   }
 }
 
-function formatDateShort(isoDate) {
-  return formatDateDDMMYYYY(isoDate, '');
-}
-
 function getAuthHeaders() {
   const token = getAccessToken();
   return token ? { Authorization: `Bearer ${token}` } : {};
@@ -309,9 +296,8 @@ function isProfileFieldFilled(val) {
 }
 
 function hrProfileCompleteness(admin, employee, documents, education, previousEmployment) {
-  const missing = [];
-  let completedSections = 0;
-  const totalSections = 6;
+  const groups = [];
+  const check = (label, items) => groups.push({ label, items });
   const v = isProfileFieldFilled;
   const emp = employee || {};
   const doc = documents || {};
@@ -342,8 +328,7 @@ function hrProfileCompleteness(admin, employee, documents, education, previousEm
     { label: 'Emergency contact', val: emp.emergency_mobile },
   ];
   const personalMissing = personalFields.filter((f) => !v(f.val));
-  if (personalMissing.length === 0) completedSections += 1;
-  else personalMissing.forEach((f) => missing.push(`Personal: ${f.label}`));
+  check('Personal', personalMissing.map(field => field.label));
 
   // 2. Address
   const addrFields = [
@@ -357,8 +342,7 @@ function hrProfileCompleteness(admin, employee, documents, education, previousEm
     { label: 'Permanent state', val: emp.permanent_state },
   ];
   const addrMissing = addrFields.filter((f) => !v(f.val));
-  if (addrMissing.length === 0) completedSections += 1;
-  else addrMissing.forEach((f) => missing.push(`Address: ${f.label}`));
+  check('Address', addrMissing.map(field => field.label));
 
   // 3. Current Employment
   const empFields = [
@@ -369,8 +353,7 @@ function hrProfileCompleteness(admin, employee, documents, education, previousEm
     { label: 'Department', val: admin?.emp_type },
   ];
   const empMissing = empFields.filter((f) => !v(f.val));
-  if (empMissing.length === 0) completedSections += 1;
-  else empMissing.forEach((f) => missing.push(`Employment: ${f.label}`));
+  check('Employment', empMissing.map(field => field.label));
 
   // 4. Previous Employment — at least one company with name + designation
   const prevFilled = prev.some(
@@ -378,21 +361,21 @@ function hrProfileCompleteness(admin, employee, documents, education, previousEm
       v(pe.companyName || pe.com_name) &&
       v(pe.designation)
   );
-  if (prevFilled) completedSections += 1;
-  else missing.push('Previous employment: at least one company (name and designation)');
+  check('Previous employment', prevFilled ? [] : ['Company name and designation for at least one job']);
 
   // 5. Education — at least one complete entry
   const eduFilled = edu.some(
     (e) => v(e.qualification) && v(e.institution) && v(e.start) && v(e.end)
   );
-  if (eduFilled) completedSections += 1;
-  else missing.push('Education: at least one complete entry (qualification, institution, dates)');
+  check('Education', eduFilled ? [] : ['Qualification, institution and dates for at least one entry']);
 
   // 6. Documents (all 6)
   const docMissing = docKeys.filter((k) => !v(doc[k]));
-  if (docMissing.length === 0) completedSections += 1;
-  else docMissing.forEach((k) => missing.push(`Document: ${docLabels[k]}`));
+  check('Documents', docMissing.map(key => docLabels[key]));
 
+  const missing = groups.filter(group => group.items.length);
+  const totalSections = groups.length;
+  const completedSections = totalSections - missing.length;
   const score = Math.round((completedSections / totalSections) * 100);
   return { score, missing, completedSections, totalSections };
 }
@@ -403,6 +386,40 @@ function hrProfileVal(val) {
 }
 
 // ----- HR Employee Profile view (from Search Employee → Profile) -----
+function ProfileCompletion({ score, missing, completedSections, totalSections }) {
+  const count = missing.reduce((sum, group) => sum + group.items.length, 0);
+  const summary = (
+    <div className="hr-completion-row">
+      <span className="hr-completion-score" style={{ '--score': score + '%' }}>{score}%</span>
+      <span className="hr-completion-label">
+        <strong>Profile completion</strong>
+        <span>{completedSections} of {totalSections} sections complete</span>
+      </span>
+      {count ? (
+        <span className="hr-completion-toggle">
+          <span>{count}</span> Missing {count === 1 ? 'item' : 'items'} <ChevronDown size={17} aria-hidden />
+        </span>
+      ) : (
+        <span className="hr-completion-done"><CircleCheck size={17} aria-hidden />Profile complete</span>
+      )}
+    </div>
+  );
+  if (!count) return <div className="hr-completion">{summary}</div>;
+  return (
+    <details className="hr-completion">
+      <summary>{summary}</summary>
+      <div className="hr-completion-groups">
+        {missing.map(({ label, items }) => (
+          <div key={label}>
+            <strong>{label} ({items.length})</strong>
+            <ul>{items.map(item => <li key={item}>{item}</li>)}</ul>
+          </div>
+        ))}
+      </div>
+    </details>
+  );
+}
+
 function HrEmployeeProfileView({ employee, onBack, embedded = false }) {
   const [profile, setProfile] = useState(null);
   const [loading, setLoading] = useState(true);
@@ -416,7 +433,7 @@ function HrEmployeeProfileView({ employee, onBack, embedded = false }) {
         if (cancelled) return;
         if (res.ok && data.success) setProfile(data.profile);
         else setError(data.message || 'Failed to load profile');
-      } catch (e) {
+      } catch {
         if (!cancelled) setError('Network error');
       } finally {
         if (!cancelled) setLoading(false);
@@ -430,21 +447,29 @@ function HrEmployeeProfileView({ employee, onBack, embedded = false }) {
   const docs = p.documents || {};
   const education = p.education || [];
   const previousEmployment = p.previous_employment || [];
-  const docBase = (typeof window !== 'undefined' && window.__BACKEND_STATIC__) ? window.__BACKEND_STATIC__ : '';
+  const [openingDoc, setOpeningDoc] = useState(null);
   const openDoc = async (path) => {
     if (!path) return;
+    setOpeningDoc(path);
     try {
       await fetchAndOpenAuthenticatedFile(toAuthContentUrl(path), {
         fileName: String(path).split('/').pop() || 'document',
       });
     } catch (e) {
       alert(e.message || 'Unable to open file');
+    } finally {
+      setOpeningDoc(null);
     }
   };
-  // legacy helper kept for any remaining callers — prefer openDoc
-  const docUrl = (path) => (path ? `${docBase}/api/files/content/${String(path).replace(/^\/+/, '')}` : null);
 
-  const { score, missing, completedSections, totalSections } = hrProfileCompleteness(
+  const documentButton = (path, label, text = 'View') => (
+    <button type="button" className="doc-link" aria-label={'View ' + label}
+      disabled={openingDoc !== null} aria-busy={openingDoc === path} onClick={() => openDoc(path)}>
+      <Eye size={16} aria-hidden /> {openingDoc === path ? 'Opening…' : text}
+    </button>
+  );
+
+  const completion = hrProfileCompleteness(
     admin,
     emp,
     docs,
@@ -480,31 +505,7 @@ function HrEmployeeProfileView({ employee, onBack, embedded = false }) {
         {error && <p className="hr-error">{error}</p>}
         {profile && (
           <>
-            {/* Profile completeness block */}
-            <div className="hr-profile-completeness">
-              <div className="hr-profile-completeness-header">
-                <span className="hr-profile-completeness-title">Profile completion</span>
-                <span className="hr-profile-completeness-pct">{score}%</span>
-              </div>
-              <div className="hr-profile-progress-wrap">
-                <div className="hr-profile-progress-bar" style={{ width: `${score}%` }} />
-              </div>
-              <p className="hr-profile-completeness-meta">
-                {completedSections} of {totalSections} sections complete
-              </p>
-              <div className="hr-profile-missing-box">
-                <span className="hr-profile-missing-title">
-                  {missing.length === 0 ? 'Status' : `Missing (${missing.length})`}
-                </span>
-                {missing.length === 0 ? (
-                  <p className="hr-profile-missing-all-ok">All required fields and documents are provided.</p>
-                ) : (
-                  <ul className="hr-profile-missing-list">
-                    {missing.map((m, i) => <li key={i}>{m}</li>)}
-                  </ul>
-                )}
-              </div>
-            </div>
+            <ProfileCompletion key={employee.id} {...completion} />
 
             {/* 1. Personal Information */}
             <div className="profile-section">
@@ -582,7 +583,7 @@ function HrEmployeeProfileView({ employee, onBack, embedded = false }) {
                     <p><strong>{edu.qualification || notProvided}</strong> – {edu.institution || notProvided}</p>
                     <p>{edu.university || edu.board ? `Board/University: ${edu.university || edu.board}` : ''} {edu.start && edu.end ? `${edu.start} to ${edu.end}` : ''} {edu.marks ? ` • ${edu.marks}` : ''}</p>
                     {edu.doc_file ? (
-                      <button type="button" onClick={() => openDoc(edu.doc_file)} className="doc-link">View certificate</button>
+                      documentButton(edu.doc_file, (edu.qualification || 'education') + ' certificate', 'View certificate')
                     ) : (
                       <span className="hr-profile-value--missing">{notUploaded}</span>
                     )}
@@ -608,7 +609,7 @@ function HrEmployeeProfileView({ employee, onBack, embedded = false }) {
                   <div key={key} className="doc-item">
                     <span>{label}</span>
                     {docs[key] ? (
-                      <button type="button" onClick={() => openDoc(docs[key])} className="doc-link">View</button>
+                      documentButton(docs[key], label)
                     ) : (
                       <span className="hr-profile-value--missing">{notUploaded}</span>
                     )}
@@ -728,8 +729,29 @@ function HrEmployeeAttendanceView({ employee, onBack }) {
   );
 }
 
-// ----- HR Employee Accounts profile (from Search Employee -> Employee Accounts) -----
+// ----- Pay & statutory details (Search Employee / 360) -----
 const TAX_REGIME_OPTIONS = ['New Tax Regime', 'Old Tax Regime'];
+const BANK_ACCOUNT_TYPES = ['Savings', 'Current'];
+const EMPTY_BANK = {
+  account_holder: '',
+  bank_account_number: '',
+  bank_name: '',
+  ifsc_code: '',
+  bank_branch_code: '',
+  account_type: '',
+};
+
+function bankFromProfile(profile) {
+  const parsed = profile?.bank || {};
+  return {
+    account_holder: parsed.account_holder || '',
+    bank_account_number: parsed.bank_account_number || '',
+    bank_name: parsed.bank_name || '',
+    ifsc_code: parsed.ifsc_code || '',
+    bank_branch_code: parsed.bank_branch_code || '',
+    account_type: parsed.account_type || '',
+  };
+}
 
 /** Map spelling variants (e.g. "Old Tax regime") to the canonical dropdown labels. */
 function normalizeTaxRegimeLabel(value) {
@@ -741,36 +763,28 @@ function normalizeTaxRegimeLabel(value) {
   return raw;
 }
 
-function HrEmployeeAccountsView({ employee, onBack }) {
+function HrEmployeeAccountsView({ employee, onBack, embedded = false }) {
+  const accountsAccess = canAccessAccountPanel(useUser()?.userData?.user);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
   const [success, setSuccess] = useState('');
   const [documents, setDocuments] = useState({});
   const [form16Path, setForm16Path] = useState(null);
+  const [job, setJob] = useState({ function: '', designation: '', date_of_joining: '' });
   const [form, setForm] = useState({
-    function: '',
-    designation: '',
     location: '',
-    bank_details: '',
-    date_of_joining: '',
     tax_regime: '',
     pan: '',
     uan: '',
     pf_account_number: '',
     esi_number: '',
     pran: '',
+    bank: { ...EMPTY_BANK },
   });
 
-  const buildFileUrl = (filePath) => {
-    if (!filePath) return null;
-    if (filePath.startsWith('http://') || filePath.startsWith('https://')) return filePath;
-    const normalized = filePath.replace(/^\/+/, '');
-    return `${ACCOUNTS_API_BASE}/file/${normalized}`;
-  };
-
   const openProtectedFile = async (filePath) => {
-    const url = buildFileUrl(filePath);
+    const url = accountsAccess ? toAccountsFileUrl(filePath) : toAuthContentUrl(filePath);
     if (!url) return;
     try {
       await fetchAndOpenAuthenticatedFile(url, {
@@ -794,7 +808,9 @@ function HrEmployeeAccountsView({ employee, onBack }) {
             { headers: getAuthHeaders() }
           ),
           fetch(
-            `${ACCOUNTS_API_BASE}/employee-documents/${encodeURIComponent(employee.id)}`,
+            accountsAccess
+              ? `${ACCOUNTS_API_BASE}/employee-documents/${encodeURIComponent(employee.id)}`
+              : `${HR_API_BASE}/employee/profile/${encodeURIComponent(employee.id)}`,
             { headers: getAuthHeaders() }
           ),
         ]);
@@ -808,23 +824,25 @@ function HrEmployeeAccountsView({ employee, onBack }) {
         }
         const p = data.profile || {};
         if (!cancelled) {
-          setForm({
-            function: p.function || '',
+          setJob({
+            function: p.function || employee.type || '',
             designation: p.designation || '',
-            location: p.location || '',
-            bank_details: p.bank_details || '',
             date_of_joining: p.date_of_joining || '',
+          });
+          setForm({
+            location: p.location || '',
             tax_regime: normalizeTaxRegimeLabel(p.tax_regime),
             pan: p.pan || '',
             uan: p.uan || '',
             pf_account_number: p.pf_account_number || '',
             esi_number: p.esi_number || '',
             pran: p.pran || '',
+            bank: bankFromProfile(p),
           });
-          setDocuments(docsData.documents || {});
-          setForm16Path(docsData.form16_path || null);
-          if (!data.profile) {
-            setSuccess('No profile found. Fill details and Save.');
+          setDocuments((accountsAccess ? docsData.documents : docsData.profile?.documents) || {});
+          setForm16Path(accountsAccess ? docsData.form16_path || null : null);
+          if (!p.id) {
+            setSuccess('No pay record yet. Fill bank, PAN, and tax regime, then save.');
           }
         }
       } catch (e) {
@@ -834,7 +852,7 @@ function HrEmployeeAccountsView({ employee, onBack }) {
       }
     })();
     return () => { cancelled = true; };
-  }, [employee.id]);
+  }, [employee.id, accountsAccess]);
 
   const handleSave = async (e) => {
     e.preventDefault();
@@ -845,8 +863,17 @@ function HrEmployeeAccountsView({ employee, onBack }) {
       const payload = {
         admin_id: employee.id,
         employee_number: employee.emp_id || null,
-        ...form,
-        date_of_joining: form.date_of_joining || null,
+        location: form.location,
+        tax_regime: form.tax_regime,
+        pan: form.pan,
+        uan: form.uan,
+        pf_account_number: form.pf_account_number,
+        esi_number: form.esi_number,
+        pran: form.pran,
+        bank: {
+          ...form.bank,
+          ifsc_code: (form.bank.ifsc_code || '').trim().toUpperCase(),
+        },
       };
       const res = await fetch(`${ACCOUNTS_API_BASE}/employee-accounts-profile`, {
         method: 'PUT',
@@ -855,9 +882,16 @@ function HrEmployeeAccountsView({ employee, onBack }) {
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok || !data.success) {
-        throw new Error(data.message || 'Failed to save profile');
+        throw new Error(data.message || 'Failed to save pay and statutory details');
       }
-      setSuccess('Employee accounts profile saved successfully.');
+      if (data.profile) {
+        setForm((current) => ({
+          ...current,
+          bank: bankFromProfile(data.profile),
+          tax_regime: normalizeTaxRegimeLabel(data.profile.tax_regime) || current.tax_regime,
+        }));
+      }
+      setSuccess(data.message || 'Pay and statutory details saved.');
     } catch (e2) {
       setError(e2.message || 'Network error');
     } finally {
@@ -865,99 +899,191 @@ function HrEmployeeAccountsView({ employee, onBack }) {
     }
   };
 
-  return (
-    <div className="hr-sub-page">
-      <button type="button" className="btn-back-updates" onClick={onBack}><ArrowLeft size={16} /> Back to Search</button>
-      <div className="hr-card">
-        <h2>Employee Accounts – {employee.name}</h2>
-        <p style={{ color: '#64748b', marginTop: '-4px' }}>
-          Emp ID: {employee.emp_id || 'N/A'} {employee.email ? `• ${employee.email}` : ''}
-        </p>
-        {loading && <p className="hr-loading">Loading...</p>}
-        {error && <p className="hr-error">{error}</p>}
-        {success && <p style={{ color: '#166534', fontWeight: 600 }}>{success}</p>}
-        {!loading && (
-          <form onSubmit={handleSave} className="hr-employee-accounts-form">
-            <div className="form-row">
-              <div className="form-group">
-                <label>Function</label>
-                <input value={form.function} onChange={(e) => setForm((p) => ({ ...p, function: e.target.value }))} />
-              </div>
-              <div className="form-group">
-                <label>Designation</label>
-                <input value={form.designation} onChange={(e) => setForm((p) => ({ ...p, designation: e.target.value }))} />
-              </div>
-            </div>
-            <div className="form-row">
-              <div className="form-group">
-                <label>Location</label>
-                <input value={form.location} onChange={(e) => setForm((p) => ({ ...p, location: e.target.value }))} />
-              </div>
-              <div className="form-group">
-                <label>Date of Joining</label>
-                <input type="date" value={form.date_of_joining} onChange={(e) => setForm((p) => ({ ...p, date_of_joining: e.target.value }))} />
-              </div>
-            </div>
-            <div className="form-row">
-              <div className="form-group">
-                <label>Bank Details</label>
-                <textarea rows={3} value={form.bank_details} onChange={(e) => setForm((p) => ({ ...p, bank_details: e.target.value }))} />
-              </div>
-              <div className="form-group">
-                <label>Tax Regime</label>
-                <select
-                  value={form.tax_regime}
-                  onChange={(e) => setForm((p) => ({ ...p, tax_regime: e.target.value }))}
-                >
-                  <option value="">— Select —</option>
-                  {TAX_REGIME_OPTIONS.map((opt) => (
-                    <option key={opt} value={opt}>
-                      {opt}
-                    </option>
-                  ))}
-                  {form.tax_regime && !TAX_REGIME_OPTIONS.includes(normalizeTaxRegimeLabel(form.tax_regime)) ? (
-                    <option value={form.tax_regime}>{form.tax_regime}</option>
-                  ) : null}
-                </select>
-              </div>
-            </div>
-            <div className="form-row">
-              <div className="form-group">
-                <label>PAN</label>
-                <input value={form.pan} onChange={(e) => setForm((p) => ({ ...p, pan: e.target.value }))} />
-              </div>
-              <div className="form-group">
-                <label>UAN</label>
-                <input value={form.uan} onChange={(e) => setForm((p) => ({ ...p, uan: e.target.value }))} />
-              </div>
-            </div>
-            <div className="form-row">
-              <div className="form-group">
-                <label>PF Account Number</label>
-                <input value={form.pf_account_number} onChange={(e) => setForm((p) => ({ ...p, pf_account_number: e.target.value }))} />
-              </div>
-              <div className="form-group">
-                <label>ESI Number</label>
-                <input value={form.esi_number} onChange={(e) => setForm((p) => ({ ...p, esi_number: e.target.value }))} />
-              </div>
-            </div>
-            <div className="form-row">
-              <div className="form-group">
-                <label>PRAN</label>
-                <input value={form.pran} onChange={(e) => setForm((p) => ({ ...p, pran: e.target.value }))} />
-              </div>
-            </div>
-            <div className="form-actions">
-              <button type="submit" className="btn-create-account" disabled={saving}>
-                {saving ? 'Saving...' : 'Save Employee Accounts'}
-              </button>
-            </div>
+  const setBank = (key, value) => {
+    setForm((current) => ({ ...current, bank: { ...current.bank, [key]: value } }));
+  };
+  const readyChips = [
+    { label: 'PAN', ok: Boolean(String(form.pan || '').trim()) },
+    { label: 'Bank', ok: Boolean(String(form.bank.bank_account_number || '').trim() && String(form.bank.ifsc_code || '').trim()) },
+    { label: 'Tax regime', ok: Boolean(String(form.tax_regime || '').trim()) },
+    { label: 'PF / UAN', ok: Boolean(String(form.uan || '').trim() || String(form.pf_account_number || '').trim()) },
+  ];
 
-            <div className="profile-section hr-employee-docs-section">
-              <h4>Identity &amp; Documents</h4>
+  return (
+    <div className={`ea-page${embedded ? ' ea-page--embedded' : ''}`}>
+      <div className="ea-shell">
+        {!embedded ? (
+          <button type="button" className="ea-back" onClick={onBack}>
+            <ArrowLeft size={16} /> Back to Search
+          </button>
+        ) : null}
+        <div className="ea-editor">
+          <header className="ea-header">
+            <div>
+              <h1>Pay &amp; statutory details</h1>
+              <p>
+                {employee.name} · Emp ID {employee.emp_id || 'N/A'}
+                {employee.email ? ` · ${employee.email}` : ''}
+              </p>
+            </div>
+          </header>
+          {loading && <p className="ea-info" role="status">Loading pay and statutory details…</p>}
+          {error && <p className="ea-error" role="alert">{error}</p>}
+          {success && !loading && <p className="ea-success" role="status">{success}</p>}
+          {!loading && (
+          <form onSubmit={handleSave}>
+            <div className="ea-chips" aria-label="Payroll readiness">
+              {readyChips.map((chip) => (
+                <span key={chip.label} className={`ea-chip${chip.ok ? ' is-ready' : ' is-missing'}`}>
+                  {chip.ok ? 'Ready' : 'Missing'}: {chip.label}
+                </span>
+              ))}
+            </div>
+            <fieldset>
+            <section className="ea-section ea-job">
+              <h2><span><BriefcaseBusiness size={19} /></span> Employee</h2>
+              <p className="ea-hint">Job title and joining date come from the HR record. Edit them on Profile or Sign Up.</p>
+              <div className="ea-grid ea-three">
+                <div className="ea-field">
+                  <label>Function</label>
+                  <input value={job.function || '—'} readOnly />
+                </div>
+                <div className="ea-field">
+                  <label>Designation</label>
+                  <input value={job.designation || '—'} readOnly />
+                </div>
+                <div className="ea-field">
+                  <label>Date of joining</label>
+                  <input value={job.date_of_joining || '—'} readOnly />
+                </div>
+                <div className="ea-field">
+                  <label>Work location</label>
+                  <input
+                    value={form.location}
+                    onChange={(e) => setForm((p) => ({ ...p, location: e.target.value }))}
+                    placeholder="City or office"
+                  />
+                </div>
+              </div>
+            </section>
+            <section className="ea-section">
+              <h2><span><Landmark size={19} /></span> Bank for salary</h2>
+              <div className="ea-grid">
+                <div className="ea-field">
+                  <label>Account holder</label>
+                  <input
+                    value={form.bank.account_holder}
+                    onChange={(e) => setBank('account_holder', e.target.value)}
+                    placeholder={employee.name || 'Name on the account'}
+                  />
+                </div>
+                <div className="ea-field">
+                  <label>Account number</label>
+                  <input
+                    className="ea-mono"
+                    value={form.bank.bank_account_number}
+                    onChange={(e) => setBank('bank_account_number', e.target.value)}
+                    inputMode="numeric"
+                    autoComplete="off"
+                  />
+                </div>
+                <div className="ea-field">
+                  <label>IFSC</label>
+                  <input
+                    className="ea-mono"
+                    value={form.bank.ifsc_code}
+                    onChange={(e) => setBank('ifsc_code', e.target.value.toUpperCase())}
+                    placeholder="HDFC0001234"
+                    maxLength={11}
+                  />
+                </div>
+                <div className="ea-field">
+                  <label>Bank name</label>
+                  <input
+                    value={form.bank.bank_name}
+                    onChange={(e) => setBank('bank_name', e.target.value)}
+                  />
+                </div>
+                <div className="ea-field">
+                  <label>Account type</label>
+                  <select
+                    value={form.bank.account_type}
+                    onChange={(e) => setBank('account_type', e.target.value)}
+                  >
+                    <option value="">— Select —</option>
+                    {BANK_ACCOUNT_TYPES.map((opt) => (
+                      <option key={opt} value={opt}>{opt}</option>
+                    ))}
+                    {form.bank.account_type && !BANK_ACCOUNT_TYPES.includes(form.bank.account_type) ? (
+                      <option value={form.bank.account_type}>{form.bank.account_type}</option>
+                    ) : null}
+                  </select>
+                </div>
+                <div className="ea-field">
+                  <label>Branch code</label>
+                  <input
+                    className="ea-mono"
+                    value={form.bank.bank_branch_code}
+                    onChange={(e) => setBank('bank_branch_code', e.target.value)}
+                  />
+                </div>
+              </div>
+            </section>
+            <section className="ea-section ea-terms">
+              <h2><span><Wallet size={19} /></span> Statutory IDs &amp; tax</h2>
+              <div className="ea-grid">
+                <div className="ea-field">
+                  <label>Tax regime</label>
+                  <select
+                    value={form.tax_regime}
+                    onChange={(e) => setForm((p) => ({ ...p, tax_regime: e.target.value }))}
+                  >
+                    <option value="">— Select —</option>
+                    {TAX_REGIME_OPTIONS.map((opt) => (
+                      <option key={opt} value={opt}>{opt}</option>
+                    ))}
+                    {form.tax_regime && !TAX_REGIME_OPTIONS.includes(normalizeTaxRegimeLabel(form.tax_regime)) ? (
+                      <option value={form.tax_regime}>{form.tax_regime}</option>
+                    ) : null}
+                  </select>
+                </div>
+                <div className="ea-field">
+                  <label>PAN</label>
+                  <input
+                    className="ea-mono"
+                    value={form.pan}
+                    onChange={(e) => setForm((p) => ({ ...p, pan: e.target.value.toUpperCase() }))}
+                    placeholder="ABCDE1234F"
+                    maxLength={10}
+                  />
+                </div>
+                <div className="ea-field">
+                  <label>UAN</label>
+                  <input className="ea-mono" value={form.uan} onChange={(e) => setForm((p) => ({ ...p, uan: e.target.value }))} />
+                </div>
+                <div className="ea-field">
+                  <label>PF account number</label>
+                  <input className="ea-mono" value={form.pf_account_number} onChange={(e) => setForm((p) => ({ ...p, pf_account_number: e.target.value }))} />
+                </div>
+                <div className="ea-field">
+                  <label>ESI number</label>
+                  <input className="ea-mono" value={form.esi_number} onChange={(e) => setForm((p) => ({ ...p, esi_number: e.target.value }))} />
+                </div>
+                <div className="ea-field">
+                  <label>PRAN (NPS)</label>
+                  <input className="ea-mono" value={form.pran} onChange={(e) => setForm((p) => ({ ...p, pran: e.target.value }))} />
+                </div>
+              </div>
+            </section>
+            <section className="ea-section">
+              <h2><span><FileCheck size={19} /></span> Identity &amp; documents</h2>
               <EmployeeIdentityDocsPanel
                 documents={documents}
-                accountsProfile={form}
+                accountsProfile={{
+                  pan: form.pan,
+                  bank: form.bank,
+                  designation: job.designation,
+                }}
                 showFullDetails
                 onViewFile={openProtectedFile}
               />
@@ -976,9 +1102,16 @@ function HrEmployeeAccountsView({ employee, onBack }) {
                   </button>
                 </div>
               )}
+            </section>
+            <div className="ea-actions">
+              <button type="submit" className="ea-submit" disabled={saving}>
+                <BadgeCheck size={16} /> {saving ? 'Saving…' : 'Save pay & statutory details'}
+              </button>
             </div>
+            </fieldset>
           </form>
-        )}
+          )}
+        </div>
       </div>
     </div>
   );
@@ -988,9 +1121,11 @@ function HrEmployeeAccountsView({ employee, onBack }) {
 function HrPunchFormView({ employee, onBack }) {
   const today = new Date().toISOString().slice(0, 10);
   const [date, setDate] = useState(today);
-  const [punchIn, setPunchIn] = useState('00:00');
-  const [punchOut, setPunchOut] = useState('00:00');
+  const [punchIn, setPunchIn] = useState('');
+  const [punchOut, setPunchOut] = useState('');
   const [sessions, setSessions] = useState([]);
+  const [sessionIndex, setSessionIndex] = useState(0);
+  const session = sessions[sessionIndex];
   const [loadingPunch, setLoadingPunch] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [deleting, setDeleting] = useState(false);
@@ -1009,6 +1144,7 @@ function HrPunchFormView({ employee, onBack }) {
 
   const fetchPunchForDate = async (d) => {
     if (!employee?.id || !d) return;
+    setSessionIndex(0);
     setLoadingPunch(true);
     setMessage({ type: '', text: '' });
     try {
@@ -1019,8 +1155,8 @@ function HrPunchFormView({ employee, onBack }) {
       const data = await res.json().catch(() => ({}));
       if (!res.ok || !data.success) {
         setSessions([]);
-        setPunchIn('00:00');
-        setPunchOut('00:00');
+        setPunchIn('');
+        setPunchOut('');
         setMessage({ type: 'error', text: data.message || 'Failed to load punch data' });
         return;
       }
@@ -1036,13 +1172,12 @@ function HrPunchFormView({ employee, onBack }) {
           is_open: !!s.is_open,
         }))
       );
-      // Summary fields when there are no session rows: show API times or 00:00 (no 9–18 default)
-      setPunchIn(toTime(p.punch_in) || '00:00');
-      setPunchOut(toTime(p.punch_out) || '00:00');
+      setPunchIn(toTime(p.punch_in));
+      setPunchOut(toTime(p.punch_out));
     } catch {
       setSessions([]);
-      setPunchIn('00:00');
-      setPunchOut('00:00');
+      setPunchIn('');
+      setPunchOut('');
       setMessage({ type: 'error', text: 'Network error' });
     } finally {
       setLoadingPunch(false);
@@ -1074,6 +1209,7 @@ function HrPunchFormView({ employee, onBack }) {
   };
 
   const addSession = () => {
+    setSessionIndex(sessions.length);
     setSessions((prev) => [
       ...prev,
       { id: null, clock_in: '00:00', clock_out: '00:00', repeat_reason: '', extended_hours_reason: '', is_open: false },
@@ -1081,11 +1217,18 @@ function HrPunchFormView({ employee, onBack }) {
   };
 
   const removeSession = (idx) => {
+    setSessionIndex(Math.max(0, Math.min(idx, sessions.length - 2)));
     setSessions((prev) => prev.filter((_, i) => i !== idx));
   };
 
   const handleSubmit = async (e) => {
     e.preventDefault();
+    const missingIn = sessions.findIndex(s => !s.clock_in);
+    if (missingIn !== -1) {
+      setSessionIndex(missingIn);
+      setMessage({ type: 'error', text: `Enter a punch-in time for session ${missingIn + 1}.` });
+      return;
+    }
     setSubmitting(true);
     setMessage({ type: '', text: '' });
     try {
@@ -1148,181 +1291,90 @@ function HrPunchFormView({ employee, onBack }) {
     }
   };
   return (
-    <div className="hr-punch-page">
-      <div className="hr-punch-page__header">
-        <button type="button" className="hr-punch-page__back" onClick={onBack}>
-          <ArrowLeft size={18} /> Back to Search
+    <div className="hr-mint hr-punch-page">
+      <div className="hp-banner">
+        <button type="button" className="hp-back" onClick={onBack}>
+          <ArrowLeft size={17} /> Back
         </button>
-      </div>
-      <div className="hr-punch-page__container">
-        <div className="hr-punch-page__hero">
-          <div className="hr-punch-page__hero-icon">
-            <Clock size={32} strokeWidth={2} />
-          </div>
-          <h1 className="hr-punch-page__hero-title">Update Punch In/Out</h1>
-          <p className="hr-punch-page__hero-subtitle">
-            Correct or add punch times when an employee forgot to punch. Changes are saved to the database.
-          </p>
-          <div className="hr-punch-page__employee-badge">
-            <UserCheck size={18} />
-            <span>{employee.name || 'Employee'}</span>
+        <h1>Update punch in/out</h1>
+        <div className="hp-employee">
+          <span className="hm-avatar" aria-hidden="true">{employee.name?.trim()[0] || <UserCheck size={18} />}</span>
+          <div>
+            <strong>{employee.name || employee.email || 'Employee'}</strong>
+            <small>{[employee.emp_id, employee.circle, employee.type].filter(Boolean).join(' · ')}</small>
           </div>
         </div>
-        <div className="hr-punch-page__card">
-          <form onSubmit={handleSubmit} className="hr-punch-form">
-            <div className="hr-punch-form__grid">
-              <div className="hr-punch-form__field">
-                <label className="hr-punch-form__label" htmlFor="hr-punch-date">Date</label>
-                <input
-                  id="hr-punch-date"
-                  type="date"
-                  className="hr-punch-form__input"
-                  value={date}
-                  onChange={(e) => setDate(e.target.value)}
-                  required
-                />
-              </div>
-              <div className="hr-punch-form__field">
-                <label className="hr-punch-form__label" htmlFor="hr-punch-in">Punch In</label>
-                <input
-                  id="hr-punch-in"
-                  type="time"
-                  className="hr-punch-form__input hr-punch-form__input--time"
-                  value={punchSummary.punch_in || punchIn}
-                  readOnly
-                  disabled
-                />
-              </div>
-              <div className="hr-punch-form__field">
-                <label className="hr-punch-form__label" htmlFor="hr-punch-out">Punch Out</label>
-                <input
-                  id="hr-punch-out"
-                  type="time"
-                  className="hr-punch-form__input hr-punch-form__input--time"
-                  value={punchSummary.punch_out || punchOut}
-                  readOnly
-                  disabled
-                />
-              </div>
-            </div>
-
-            <div style={{ marginTop: 14 }}>
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', gap: 12 }}>
-                <div style={{ fontWeight: 700, color: '#1e293b' }}>Sessions</div>
-                <button
-                  type="button"
-                  onClick={addSession}
-                  disabled={submitting || loadingPunch}
-                  className="hr-punch-form__submit"
-                  style={{ width: 'auto', padding: '10px 14px', fontSize: 13 }}
-                >
-                  + Add session
-                </button>
-              </div>
-              {loadingPunch ? (
-                <p style={{ margin: '10px 0 0', color: '#64748b' }}>Loading sessions…</p>
-              ) : sessions.length === 0 ? (
-                <p style={{ margin: '10px 0 0', color: '#64748b' }}>
-                  No sessions found for this date. Add a session to create one.
-                </p>
-              ) : (
-                <div style={{ display: 'flex', flexDirection: 'column', gap: 10, marginTop: 10 }}>
-                  {sessions.map((s, idx) => (
-                    <div
-                      key={`${s.id ?? 'new'}-${idx}`}
-                      style={{
-                        border: '1px solid #e2e8f0',
-                        borderRadius: 10,
-                        padding: 12,
-                        background: '#fff',
-                      }}
-                    >
-                      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 10, alignItems: 'flex-end' }}>
-                        <div className="hr-punch-form__field" style={{ margin: 0 }}>
-                          <label className="hr-punch-form__label">In</label>
-                          <input
-                            type="time"
-                            className="hr-punch-form__input hr-punch-form__input--time"
-                            value={s.clock_in}
-                            onChange={(e) => updateSession(idx, { clock_in: e.target.value })}
-                            required
-                          />
-                        </div>
-                        <div className="hr-punch-form__field" style={{ margin: 0 }}>
-                          <label className="hr-punch-form__label">Out</label>
-                          <input
-                            type="time"
-                            className="hr-punch-form__input hr-punch-form__input--time"
-                            value={s.clock_out}
-                            onChange={(e) => updateSession(idx, { clock_out: e.target.value })}
-                          />
-                        </div>
-                        <button
-                          type="button"
-                          onClick={() => removeSession(idx)}
-                          disabled={submitting || loadingPunch}
-                          className="hr-punch-form__submit"
-                          style={{
-                            width: 'auto',
-                            padding: '10px 12px',
-                            fontSize: 13,
-                            background: '#ef4444',
-                            boxShadow: 'none',
-                          }}
-                        >
-                          Remove
-                        </button>
-                      </div>
-                      <div style={{ display: 'grid', gridTemplateColumns: '1fr', gap: 10, marginTop: 10 }}>
-                        <div className="hr-punch-form__field" style={{ margin: 0 }}>
-                          <label className="hr-punch-form__label">Repeat punch reason (optional)</label>
-                          <input
-                            type="text"
-                            className="hr-punch-form__input"
-                            value={s.repeat_reason}
-                            onChange={(e) => updateSession(idx, { repeat_reason: e.target.value })}
-                            placeholder="Only for 2nd+ punch-in same day"
-                          />
-                        </div>
-                        <div className="hr-punch-form__field" style={{ margin: 0 }}>
-                          <label className="hr-punch-form__label">Extended hours reason (optional)</label>
-                          <input
-                            type="text"
-                            className="hr-punch-form__input"
-                            value={s.extended_hours_reason}
-                            onChange={(e) => updateSession(idx, { extended_hours_reason: e.target.value })}
-                            placeholder="For long sessions crossing midnight"
-                          />
-                        </div>
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              )}
-            </div>
-
-            {message.text && (
-              <div className={`hr-punch-form__message hr-punch-form__message--${message.type}`} role="alert">
-                {message.text}
-              </div>
-            )}
-            <div className="hr-punch-form__actions-row">
-              <button type="submit" className="hr-punch-form__submit" disabled={submitting || deleting}>
-                {submitting ? 'Saving...' : 'Save Punch'}
-              </button>
-              <button
-                type="button"
-                className="hr-punch-form__submit hr-punch-form__submit--danger"
-                disabled={submitting || deleting || loadingPunch}
-                onClick={handleDeleteAttendanceForDate}
-              >
-                <Trash2 size={16} style={{ marginRight: 6, verticalAlign: 'middle' }} />
-                {deleting ? 'Removing…' : 'Delete attendance for this date'}
-              </button>
-            </div>
-          </form>
-        </div>
       </div>
+      <form onSubmit={handleSubmit} className="hm-panel hp-form">
+        <div className="hp-summary">
+          <label htmlFor="hr-punch-date">Attendance date
+            <input id="hr-punch-date" type="date" value={date} onChange={e => setDate(e.target.value)} required />
+          </label>
+          <div><span><LogIn size={16} /> Punch in</span>
+            <output>{loadingPunch ? '…' : punchSummary.punch_in || punchIn || '—'}</output>
+          </div>
+          <div><span><LogOut size={16} /> Punch out</span>
+            <output>{loadingPunch ? '…' : punchSummary.hasOpen ? 'Open' : punchSummary.punch_out || punchOut || '—'}</output>
+          </div>
+        </div>
+        <div className="hp-row hp-toolbar">
+          <h2>Sessions</h2>
+          {sessions.length > 1 && (
+            <select aria-label="Edit session" value={sessionIndex} onChange={e => setSessionIndex(Number(e.target.value))}>
+              {sessions.map((s, i) => (
+                <option key={i} value={i}>Session {i + 1} of {sessions.length} · {s.clock_in || '—'} – {s.clock_out || 'Open'}</option>
+              ))}
+            </select>
+          )}
+          {!loadingPunch && session && (
+            <button type="button" className="hp-remove" aria-label={`Remove session ${sessionIndex + 1}`}
+              onClick={() => removeSession(sessionIndex)} disabled={submitting}>
+              <Trash2 size={15} /> Remove
+            </button>
+          )}
+          <button type="button" onClick={addSession} disabled={submitting || loadingPunch}>
+            <Plus size={17} /> Add session
+          </button>
+        </div>
+        {loadingPunch ? (
+          <p className="hp-empty" role="status">Loading sessions…</p>
+        ) : !session ? (
+          <div className="hp-empty">
+            <span className="hm-icon"><Clock size={22} /></span>
+            <strong>No sessions for this date</strong>
+            <small>Choose Add session to enter punch times.</small>
+          </div>
+        ) : (
+          <section className="hp-session" aria-label={`Session ${sessionIndex + 1}`}>
+            <div className="hp-fields">
+              <label>Punch in
+                <input type="time" value={session.clock_in} onChange={e => updateSession(sessionIndex, { clock_in: e.target.value })} required />
+              </label>
+              <label>Punch out
+                <input type="time" value={session.clock_out} onChange={e => updateSession(sessionIndex, { clock_out: e.target.value })} />
+              </label>
+              <label>Repeat punch reason (optional)
+                <input type="text" value={session.repeat_reason} placeholder="For a repeat punch in"
+                  onChange={e => updateSession(sessionIndex, { repeat_reason: e.target.value })} />
+              </label>
+              <label>Extended hours reason (optional)
+                <input type="text" value={session.extended_hours_reason} placeholder="For sessions crossing midnight"
+                  onChange={e => updateSession(sessionIndex, { extended_hours_reason: e.target.value })} />
+              </label>
+            </div>
+          </section>
+        )}
+        {message.text && <div className={`hp-message hp-${message.type}`} role="alert">{message.text}</div>}
+        <div className="hp-row hp-actions">
+          <button type="button" className="hp-delete" disabled={submitting || deleting || loadingPunch}
+            onClick={handleDeleteAttendanceForDate}>
+            <Trash2 size={16} /> {deleting ? 'Removing…' : 'Delete attendance for this date'}
+          </button>
+          <button type="submit" className="hm-primary" disabled={submitting || deleting || loadingPunch}>
+            <Save size={16} /> {submitting ? 'Saving…' : sessions.length > 1 ? 'Save all sessions' : 'Save punch'}
+          </button>
+        </div>
+      </form>
     </div>
   );
 }
@@ -1344,8 +1396,9 @@ const EMPTY_SIGNUP_FORM = {
 };
 
 export const Hr = () => {
-  const navigate = useNavigate();
   const location = useLocation();
+  const hrUser = useUser()?.userData?.user;
+  const overviewUserKey = String(hrUser?.id || hrUser?.email || '');
   
   const [view, setView] = usePersistedView({
     storageKey: 'hr_panel_view',
@@ -1355,22 +1408,12 @@ export const Hr = () => {
   const [selectedSeparationId, setSelectedSeparationId] = useState(null);
   const [separationOrigin, setSeparationOrigin] = useState('offboarding_dashboard');
   const [nocRequestsOrigin, setNocRequestsOrigin] = useState('hr_inbox');
+  const [moduleOrigin, setModuleOrigin] = useState('updates');
   const initialHrSearch = readHrSearchFromUrl();
-  const [showSearchResults, setShowSearchResults] = useState(initialHrSearch.showResults);
   const [selectedCircle, setSelectedCircle] = useState(initialHrSearch.circle || '');
   const [selectedEmployeeType, setSelectedEmployeeType] = useState(initialHrSearch.empType || '');
-  const [openDropdownKey, setOpenDropdownKey] = useState(null);
-  const [dropdownPosition, setDropdownPosition] = useState(null);
-  const dropdownRef = useRef(null);
-  const dropdownEmployeeRef = useRef(null);
-  /** Bumped when leaving results / Employee 360 so stale search fetches cannot re-open results. */
-  const searchFetchGenerationRef = useRef(0);
-
+  const [directory, setDirectory] = useState({ term: '', page: 1 });
   const resetHrSearchFormNavigation = useCallback(() => {
-    searchFetchGenerationRef.current += 1;
-    setOpenDropdownKey(null);
-    setShowSearchResults(false);
-    setSearchResults([]);
     replaceHrUrlToSearchForm();
   }, []);
 
@@ -1390,11 +1433,15 @@ export const Hr = () => {
     request_history_new: 0,
     separations_attention: 0,
   });
-  const [birthdays, setBirthdays] = useState([]);
-  const [anniversaries, setAnniversaries] = useState([]);
+  const [celebrations, setCelebrations] = useState(null);
 
-  const [searchLoading, setSearchLoading] = useState(false);
-  const [searchResults, setSearchResults] = useState([]);
+  useLayoutEffect(() => {
+    const cached = readOverviewCache(overviewUserKey);
+    if (!cached?.counts) return;
+    setCounts((prev) => ({ ...prev, ...cached.counts }));
+    setDashboardLoading(false);
+  }, [overviewUserKey]);
+
   const [searchDownloadMonth, setSearchDownloadMonth] = useState(() => {
     const d = new Date();
     return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
@@ -1867,7 +1914,6 @@ export const Hr = () => {
     setSelectedEmployeeForAction(null);
     persistSelectedEmployee(null);
     setEmployee360InitialTab('profile');
-    setOpenDropdownKey(null);
     try {
       localStorage.removeItem(HR_EMPLOYEE_360_TAB_KEY);
     } catch {
@@ -1887,14 +1933,13 @@ export const Hr = () => {
   }, [clearEmployeeContext]);
 
   const syncHrSearchFromUrl = useCallback(() => {
-    const { showResults, circle, empType } = readHrSearchFromUrl();
-    setShowSearchResults(showResults);
-    if (circle) setSelectedCircle(circle);
-    if (empType) setSelectedEmployeeType(empType);
-    if (!showResults) {
-      setOpenDropdownKey(null);
+    const { circle, empType } = readHrSearchFromUrl();
+    setSelectedCircle(circle);
+    setSelectedEmployeeType(empType);
+    if (circle !== selectedCircle || empType !== selectedEmployeeType) {
+      setDirectory({ term: '', page: 1 });
     }
-  }, []);
+  }, [selectedCircle, selectedEmployeeType]);
 
   // Browser back/forward only — do not re-sync from URL on every render (fights in-app Back to Search).
   useEffect(() => {
@@ -1902,14 +1947,6 @@ export const Hr = () => {
     window.addEventListener('popstate', onPopState);
     return () => window.removeEventListener('popstate', onPopState);
   }, [syncHrSearchFromUrl]);
-
-  // If UI is on the search form but URL still has ?hr_search=, strip it (e.g. after usePersistedView push).
-  useEffect(() => {
-    if (view !== 'main' || showSearchResults) return;
-    const { showResults } = readHrSearchFromUrl();
-    if (!showResults) return;
-    replaceHrUrlToSearchForm();
-  }, [view, showSearchResults]);
 
   // If an employee-context view is restored without employee data, fall back to dashboard
   useEffect(() => {
@@ -1953,8 +1990,8 @@ export const Hr = () => {
   const stats = [
     { title: 'Employees', value: String(counts.enabled_employees ?? counts.total_employees), subtitle: 'Enabled', icon: Users, color: 'blue' },
     { title: 'New Hires', value: String(counts.new_joinees_last_30_days), subtitle: 'Last 30 days', icon: UserPlus, color: 'green', destination: 'new_hires_report' },
-    { title: 'Active', value: String(counts.today_punch_in_count), subtitle: 'Punched in', icon: UserCheck, color: 'teal' },
-    { title: 'OffBoard', value: String(counts.exits_this_month ?? 0), subtitle: 'This month', icon: TrendingDown, color: 'red', destination: 'exits_report', notificationCount: counts.separations_attention ?? 0, notificationLabel: 'separation requests awaiting HR action' },
+    { title: 'Punched in', value: String(counts.today_punch_in_count), subtitle: 'Today', icon: UserCheck, color: 'teal' },
+    { title: 'Offboarding', value: String(counts.exits_this_month ?? 0), subtitle: 'This month', icon: TrendingDown, color: 'red', destination: 'exits_report', notificationCount: counts.separations_attention ?? 0, notificationLabel: 'separation requests awaiting HR action' },
     { title: 'Probation', value: String(counts.probations_ending_30_days ?? 0), subtitle: '≤30 days', icon: AlertTriangle, color: 'amber', notificationCount: counts.inbox_probation ?? 0, notificationLabel: 'probation reviews awaiting HR action', destination: 'probation_reviews' },
     { title: 'Employee letters', value: String(counts.pending_employee_letter_count ?? 0), subtitle: 'Pending', icon: FileCheck, color: 'pink', notificationCount: (counts.pending_employee_letter_count ?? 0), notificationLabel: 'letter requests awaiting HR action', destination: 'noc_requests' },
   ];
@@ -2000,17 +2037,6 @@ export const Hr = () => {
 
   const [moduleSearch, setModuleSearch] = useState('');
   const [moduleCategory, setModuleCategory] = useState('all');
-  const [recentModuleTitles, setRecentModuleTitles] = useState(() => getRecentModuleTitles());
-
-  const refreshRecentModules = useCallback(() => {
-    setRecentModuleTitles(getRecentModuleTitles());
-  }, []);
-
-  useEffect(() => {
-    if (view === 'updates' || view === 'main') {
-      refreshRecentModules();
-    }
-  }, [view, refreshRecentModules]);
 
   useEffect(() => {
     if (!HR_SHOW_PAY_MODULES && moduleCategory === 'pay') {
@@ -2019,7 +2045,8 @@ export const Hr = () => {
   }, [moduleCategory]);
 
   useEffect(() => {
-    if (!HR_SHOW_PAY_MODULES && isPayView(view)) {
+    // Hub hides Pay cards, but Inbox still deep-links to Compensation for HR approval.
+    if (!HR_SHOW_PAY_MODULES && isPayView(view) && view !== 'compensation') {
       setView('updates');
     }
   }, [view, setView]);
@@ -2067,10 +2094,23 @@ export const Hr = () => {
     [groupedModules],
   );
 
-  const pinnedModules = useMemo(
-    () => resolvePinnedModules(visibleUpdateOptions, { isAllowed: isUpdateOptionAllowed }),
-    [visibleUpdateOptions],
-  );
+  const pinKey = overviewUserKey ? `hr-module-pins:v1:${hrUser?.tenant_id ?? ''}:${overviewUserKey}` : '';
+  const savedPins = useMemo(() => readPinnedTitles(pinKey), [pinKey]);
+  const [pinEdit, setPinEdit] = useState(null);
+  const pinTitles = pinEdit?.key === pinKey ? pinEdit.titles : savedPins;
+  const pinnedModules = resolvePinnedModules(visibleUpdateOptions, { titles: pinTitles });
+  const toggleModulePin = (title) => {
+    if (!visibleUpdateOptions.some(option => option.title === title)) return;
+    const titles = togglePin(pinTitles, title);
+    setPinEdit({ key: pinKey, titles });
+    if (pinKey) {
+      try {
+        localStorage.setItem(pinKey, JSON.stringify(titles));
+      } catch {
+        // Keep the selection in this panel even if storage is unavailable.
+      }
+    }
+  };
 
   const recentModulesHub = useMemo(() => {
     if (moduleSearch.trim() || moduleCategory !== 'all') return [];
@@ -2078,7 +2118,7 @@ export const Hr = () => {
       ...option,
       groupId: groupIdForTitle(option.title),
     }));
-  }, [visibleUpdateOptions, recentModuleTitles, moduleSearch, moduleCategory]);
+  }, [visibleUpdateOptions, moduleSearch, moduleCategory]);
 
   const dashboardRecentModules = useMemo(() => {
     const pinnedSet = new Set(pinnedModules.map((o) => o.title));
@@ -2089,87 +2129,7 @@ export const Hr = () => {
         ...option,
         groupId: groupIdForTitle(option.title),
       }));
-  }, [visibleUpdateOptions, pinnedModules, recentModuleTitles]);
-
-  const employeeDetailsOptions = [
-    'Employee 360',
-    'Punch In/Out',
-  ];
-
-  const fetchSearchResults = useCallback(async (circle, empType, { pushHistory = false } = {}) => {
-    if (!circle || !empType) {
-      alert('Please select both Circle and Employee Type');
-      return false;
-    }
-    const token = getAccessToken();
-    if (!token) {
-      alert('Please log in to search employees.');
-      return false;
-    }
-    const generation = searchFetchGenerationRef.current;
-    setSearchLoading(true);
-    try {
-      const res = await fetch(
-        `${HR_API_BASE}/search?circle=${encodeURIComponent(circle)}&emp_type=${encodeURIComponent(empType)}`,
-        { headers: { Authorization: `Bearer ${token}` } }
-      );
-      const data = await res.json();
-      if (generation !== searchFetchGenerationRef.current) return false;
-      if (res.ok && data.success && data.employees) {
-        setSearchResults(data.employees.map((e) => ({
-          name: e.name,
-          email: e.email,
-          emp_id: e.emp_id || '',
-          circle,
-          type: empType,
-          id: e.id,
-        })));
-      } else {
-        setSearchResults([]);
-        if (!data.success && data.message) alert(data.message);
-      }
-      if (generation !== searchFetchGenerationRef.current) return false;
-      setShowSearchResults(true);
-      if (pushHistory) {
-        applyHrSearchToUrl(true, circle, empType, 'push');
-      } else {
-        applyHrSearchToUrl(true, circle, empType, 'replace');
-      }
-      return true;
-    } catch (err) {
-      console.error(err);
-      if (generation !== searchFetchGenerationRef.current) return false;
-      setSearchResults([]);
-      setShowSearchResults(true);
-      if (pushHistory) {
-        applyHrSearchToUrl(true, circle, empType, 'push');
-      } else {
-        applyHrSearchToUrl(true, circle, empType, 'replace');
-      }
-      return false;
-    } finally {
-      if (generation === searchFetchGenerationRef.current) {
-        setSearchLoading(false);
-      }
-    }
-  }, []);
-
-  const handleSearch = () => {
-    fetchSearchResults(selectedCircle, selectedEmployeeType, { pushHistory: true });
-  };
-
-  const handleBackToSearch = () => {
-    resetHrSearchFormNavigation();
-    setView('main');
-    scrollAppToTop();
-  };
-
-  useEffect(() => {
-    if (view !== 'main' || !showSearchResults) return;
-    const { circle, empType } = readHrSearchFromUrl();
-    if (!circle || !empType || searchResults.length > 0) return;
-    fetchSearchResults(circle, empType, { pushHistory: false });
-  }, [view, showSearchResults, searchResults.length, fetchSearchResults]);
+  }, [visibleUpdateOptions, pinnedModules]);
 
   const handleDownloadAllFromSearch = async () => {
     if (!selectedCircle || !selectedEmployeeType) {
@@ -2261,18 +2221,24 @@ export const Hr = () => {
       setDashboardLoading(false);
       return;
     }
-    setDashboardLoading(true);
+    const cached = readOverviewCache(overviewUserKey);
+    if (cached?.counts) {
+      setCounts((prev) => ({ ...prev, ...cached.counts }));
+      setDashboardLoading(false);
+    } else {
+      setDashboardLoading(true);
+    }
+    const headers = { Authorization: `Bearer ${token}` };
     try {
-      const res = await fetch(`${HR_API_BASE}/dashboard`, {
-        headers: { Authorization: `Bearer ${token}` },
-      });
+      const res = await fetch(`${HR_API_BASE}/dashboard?celebrations=summary`, { headers });
       if (!res.ok) {
         setDashboardError('Failed to load dashboard');
+        setDashboardLoading(false);
         return;
       }
       const data = await res.json();
-      if (!data.success) return;
-      setCounts({
+      if (!data.success) throw new Error();
+      const nextCounts = {
         total_employees: 0,
         enabled_employees: 0,
         new_joinees_last_30_days: 0,
@@ -2287,61 +2253,55 @@ export const Hr = () => {
         request_history_new: 0,
         separations_attention: 0,
         ...(data.counts || {}),
-      });
-      setBirthdays(data.birthdays || []);
-      setAnniversaries(data.anniversaries || []);
+      };
+      setCounts(nextCounts);
+      setCelebrations(data.celebrations);
       setDashboardError(null);
-      try {
-        const inboxRes = await fetch(`${HR_API_BASE}/inbox`, {
-          headers: { Authorization: `Bearer ${token}` },
-        });
-        const inboxData = await inboxRes.json();
-        if (inboxRes.ok && inboxData.success) {
-          setCounts((prev) => ({
-            ...prev,
-            inbox_total: inboxData.summary?.total ?? 0,
-            inbox_probation: inboxData.summary?.probation ?? 0,
-          }));
+      setDashboardLoading(false);
+      writeOverviewCache(overviewUserKey, {
+        counts: nextCounts,
+      });
+
+      const [inboxRes, histRes, sepRes] = await Promise.allSettled([
+        fetch(`${HR_API_BASE}/inbox`, { headers }),
+        fetch(`${HR_API_BASE}/employee-change-requests/summary${getRequestHistorySeenAt() ? `?since=${encodeURIComponent(getRequestHistorySeenAt())}` : ''}`, { headers }),
+        fetch(`${HR_API_BASE}/separations?status=needs_attention`, { headers }),
+      ]);
+
+      const extras = {};
+      if (inboxRes.status === 'fulfilled') {
+        const inboxData = await inboxRes.value.json().catch(() => ({}));
+        if (inboxRes.value.ok && inboxData.success) {
+          extras.inbox_total = inboxData.summary?.total ?? 0;
+          extras.inbox_probation = inboxData.summary?.probation ?? 0;
         }
-      } catch {
-        /* optional */
       }
-      try {
-        const seen = getRequestHistorySeenAt();
-        const summaryQs = seen ? `?since=${encodeURIComponent(seen)}` : '';
-        const histRes = await fetch(`${HR_API_BASE}/employee-change-requests/summary${summaryQs}`, {
-          headers: { Authorization: `Bearer ${token}` },
-        });
-        const histData = await histRes.json().catch(() => ({}));
-        if (histRes.ok && histData.success) {
-          setCounts((prev) => ({
-            ...prev,
-            request_history_new: histData.summary?.new_decisions ?? 0,
-          }));
+      if (histRes.status === 'fulfilled') {
+        const histData = await histRes.value.json().catch(() => ({}));
+        if (histRes.value.ok && histData.success) {
+          extras.request_history_new = histData.summary?.new_decisions ?? 0;
         }
-      } catch {
-        /* optional */
       }
-      try {
-        const sepRes = await fetch(`${HR_API_BASE}/separations?status=needs_attention`, {
-          headers: { Authorization: `Bearer ${token}` },
-        });
-        const sepData = await sepRes.json().catch(() => ({}));
-        if (sepRes.ok && sepData.success) {
-          setCounts((prev) => ({
-            ...prev,
-            separations_attention: sepData.summary?.needs_attention ?? 0,
-          }));
+      if (sepRes.status === 'fulfilled') {
+        const sepData = await sepRes.value.json().catch(() => ({}));
+        if (sepRes.value.ok && sepData.success) {
+          extras.separations_attention = sepData.summary?.needs_attention ?? 0;
         }
-      } catch {
-        /* optional */
       }
-    } catch (err) {
+      if (Object.keys(extras).length) {
+        setCounts((prev) => {
+          const merged = { ...prev, ...extras };
+          writeOverviewCache(overviewUserKey, {
+            counts: merged,
+          });
+          return merged;
+        });
+      }
+    } catch {
       setDashboardError('Failed to load dashboard');
-    } finally {
       setDashboardLoading(false);
     }
-  }, []);
+  }, [overviewUserKey]);
 
   const fetchMasterOptions = useCallback(async () => {
     const token = getAccessToken();
@@ -2358,11 +2318,11 @@ export const Hr = () => {
         setMasterOptions({ departments, circles });
         setSelectedEmployeeType((prev) => {
           if (prev && departments.includes(prev)) return prev;
-          return departments[0] || '';
+          return '';
         });
         setSelectedCircle((prev) => {
           if (prev && circles.includes(prev)) return prev;
-          return circles[0] || '';
+          return '';
         });
         // Refresh dropdown source of truth; only fix empty/invalid form picks
         // so an in-progress Sign Up is not wiped on soft navigation.
@@ -2400,61 +2360,9 @@ export const Hr = () => {
       if (location && location.state && location.state.view) {
         setView(location.state.view);
       }
-    }, [location]);
+    }, [location, setView]);
 
-  // const searchResults = [
-  //   { name: 'Amit', email: 'akumar4@saffotech.com', circle: selectedCircle, type: selectedEmployeeType },
-  //   { name: 'Neha', email: 'nphatak@saffotech.com', circle: selectedCircle, type: selectedEmployeeType },
-  //   { name: 'Plasha', email: 'ppal@saffotech.com', circle: selectedCircle, type: selectedEmployeeType },
-  // ];
-
-  useEffect(() => {
-    const handleClickOutside = (event) => {
-      if (event.target.closest?.('.results-actions')) return;
-      if (event.target.closest?.('.dropdown-menu-list--fixed')) return;
-      if (dropdownRef.current && !dropdownRef.current.contains(event.target)) {
-        setOpenDropdownKey(null);
-      }
-    };
-    document.addEventListener("mousedown", handleClickOutside);
-    return () => document.removeEventListener("mousedown", handleClickOutside);
-  }, []);
-
-  useEffect(() => {
-    if (openDropdownKey === null) {
-      setDropdownPosition(null);
-      dropdownEmployeeRef.current = null;
-      return;
-    }
-    const emp = searchResults.find((row) => (row.id ?? row.email) === openDropdownKey);
-    if (emp) dropdownEmployeeRef.current = emp;
-    const updatePosition = () => {
-      const btn = dropdownRef.current?.querySelector('.btn-update-toggle');
-      if (!btn) return;
-      const rect = btn.getBoundingClientRect();
-      const w = 200;
-      setDropdownPosition({
-        top: rect.bottom + 4,
-        left: Math.min(rect.right - w, window.innerWidth - w - 8),
-      });
-    };
-    updatePosition();
-    window.addEventListener('scroll', updatePosition, true);
-    window.addEventListener('resize', updatePosition);
-    return () => {
-      window.removeEventListener('scroll', updatePosition, true);
-      window.removeEventListener('resize', updatePosition);
-    };
-  }, [openDropdownKey, searchResults]);
-
-  const toggleDropdown = (employeeKey) => {
-    setOpenDropdownKey(openDropdownKey === employeeKey ? null : employeeKey);
-  };
-
-  const handleOptionClick = (option, emp) => {
-    const employee = emp ?? dropdownEmployeeRef.current;
-    setOpenDropdownKey(null);
-    dropdownEmployeeRef.current = null;
+  const handleOptionClick = (option, employee) => {
     if (!employee) return;
     if (option === 'Employee 360') {
       openEmployeeView('employee_360', employee, 'profile');
@@ -2464,9 +2372,9 @@ export const Hr = () => {
       openEmployeeView('employee_attendance', employee);
     } else if (option === 'Punch In/Out') {
       openEmployeeView('punch_form', employee);
-    } else if (option === 'Employee Accounts') {
+    } else if (option === 'Employee Accounts' || option === 'Pay & statutory details') {
       if (!hasFeature('hr_employee_accounts')) {
-        alert('Employee Accounts is not included in your subscription plan.');
+        alert('Pay & statutory details is not included in your subscription plan.');
         return;
       }
       openEmployeeView('employee_accounts', employee);
@@ -2478,8 +2386,8 @@ export const Hr = () => {
       alert('This feature is not included in your subscription plan.');
       return;
     }
+    setModuleOrigin(view === 'main' ? 'main' : 'updates');
     recordRecentModule(title);
-    refreshRecentModules();
     if (title === 'Sign Up') {
       resetCreateSignupForm();
       setView('signup');
@@ -2542,7 +2450,7 @@ export const Hr = () => {
     setView('add_assets');
   }
   else if (title === 'Employee Letters') {
-    setNocRequestsOrigin('updates');
+    setNocRequestsOrigin(view === 'main' ? 'main' : 'updates');
     setView('noc_requests');
   }
   else if (title === 'Offboarding Dashboard') {
@@ -2579,6 +2487,16 @@ if (view === 'ex_employee_doc_share') {
     return (
       <HRInbox
         onBack={() => setView('main')}
+        onOpenModule={handleUpdateCardClick}
+        pinned={pinnedModules}
+        recent={dashboardRecentModules}
+        counts={counts}
+        onSummary={(summary) => setCounts((prev) => ({
+          ...prev,
+          inbox_total: summary.total ?? prev.inbox_total,
+          inbox_probation: summary.probation ?? prev.inbox_probation,
+          pending_employee_letter_count: summary.noc_applications ?? prev.pending_employee_letter_count,
+        }))}
         onNavigate={(targetView, ctx) => {
           if (targetView === 'employee_360' && ctx?.employee) {
             openEmployeeView('employee_360', ctx.employee, ctx.tab || 'profile');
@@ -2756,7 +2674,7 @@ if (view === 'separation_detail' && selectedSeparationId) {
 if (view === 'offboarding_dashboard' || view === 'separation_detail') {
   return (
     <OffboardingDashboard
-      onBack={() => setView('updates')}
+      onBack={() => setView(moduleOrigin)}
       onOpenExitEmployee={() => setView('exit_employee')}
       onOpenSeparationDetail={(id) => {
         setSeparationOrigin('offboarding_dashboard');
@@ -2796,7 +2714,7 @@ if (view === 'generate_official_email') {
 }
 
 if (view === 'probation_reviews') {
-  return <HRProbationReviews onBack={() => setView('updates')} />;
+  return <HRProbationReviews onBack={() => setView(moduleOrigin)} />;
 }
 
 if (view === 'new_hires_report' || view === 'exits_report') {
@@ -2814,22 +2732,11 @@ if (view === 'holiday_calendar') {
 }
 
 if (view === 'biometric_attendance') {
-  return <BiometricAttendance onBack={() => setView('updates')} />;
+  return <BiometricAttendance onBack={() => setView(moduleOrigin)} />;
 }
 
-// Simple placeholder view for Add Circle & Employee Type card
 if (view === 'add_circle_type') {
-  return (
-    <div className="add-circle-placeholder">
-      <button type="button" className="btn-back-updates" onClick={() => setView('updates')}>
-        <ArrowLeft size={16} /> Back to Updates
-      </button>
-      <div style={{padding:20}}>
-        <h2>Add Circle & Employee Type</h2>
-        <p>This view is a placeholder. Implement the add forms here when ready.</p>
-      </div>
-    </div>
-  );
+  return <AddDeptCircle onBack={() => setView(moduleOrigin)} backLabel="Back" />;
 }
 if (view === 'noc_requests') {
   return <HRNocApplicationRequests onBack={() => setView(nocRequestsOrigin)} />;
@@ -2912,27 +2819,17 @@ if (view === 'noc_requests') {
       setView(backToUpdateSignUpSearch ? "update_signup" : "updates");
     };
     return (
-      <div className="ea-page">
+      <div className="ea-page hr-work">
 
         <div className="ea-shell">
-          <button
-            type="button"
-            className="ea-back"
-            onClick={leaveSignup}
-          >
-            <ArrowLeft size={16} /> {isEditMode ? "Back to Search" : "Back to Updates"}
-          </button>
-
+          <HrModuleHeader group={isEditMode ? 'people' : 'hire'} onBack={leaveSignup}
+            title={isEditMode ? 'Edit employee details' : 'Create employee account'}
+            description={isEditMode
+              ? 'Job details and notice period changes follow your company’s approval policy.'
+              : 'If approval is required, the employee can sign in once an admin approves the account.'}>
+            {!isEditMode && <span className="hrm-required"><b>*</b> Required fields</span>}
+          </HrModuleHeader>
           <div className="ea-editor">
-            <header className="ea-header">
-              <div>
-                <h1>{isEditMode ? 'Edit employee details' : 'Create employee account'}</h1>
-                <p>{isEditMode
-                  ? 'Job details and notice period changes follow your company’s approval policy.'
-                  : 'If approval is required, the employee can sign in once an admin approves the account.'}</p>
-              </div>
-              {!isEditMode && <small><b>*</b> Required fields</small>}
-            </header>
             {signupRestoreLoading && <p className="ea-info" role="status">Loading employee details…</p>}
             {signupSuccess && (
               <p className="ea-success" role="status">
@@ -3114,499 +3011,56 @@ if (view === 'noc_requests') {
 
   if (view === 'updates') {
     return (
-      <div className="hr-main-container hr-modules-page">
-        <header className="hr-modules-sticky-head">
-          <div className="hr-modules-topbar">
-            <button type="button" className="btn-back hr-modules-back" onClick={() => setView('main')}>
-              <ArrowLeft size={18} /> Back to HR Management
-            </button>
-            <label className="hr-modules-search">
-              <Search size={17} strokeWidth={2.25} aria-hidden />
-              <input
-                type="search"
-                placeholder="Search modules (e.g. recruitment, leave, offboarding)…"
-                value={moduleSearch}
-                onChange={(e) => setModuleSearch(e.target.value)}
-                aria-label="Search HR modules"
-              />
-            </label>
-          </div>
-          <div className="hr-modules-tabs" role="tablist" aria-label="Module categories">
-            {HR_MODULE_TABS.map((tab) => (
-              <button
-                key={tab.id}
-                type="button"
-                role="tab"
-                aria-selected={moduleCategory === tab.id}
-                className={`hr-modules-tab${moduleCategory === tab.id ? ' is-active' : ''}`}
-                onClick={() => setModuleCategory(tab.id)}
-              >
-                {tab.label}
-              </button>
-            ))}
-          </div>
-        </header>
-
-        {recentModulesHub.length > 0 ? (
-          <section className="hr-modules-recent" aria-label="Recently used modules">
-            <header className="hr-modules-recent__head">
-              <Clock size={18} aria-hidden />
-              <h2>Recently used</h2>
-            </header>
-            <div className="hr-modules-recent__list">
-              {recentModulesHub.map((option) => (
-                <button
-                  key={option.title}
-                  type="button"
-                  className={`hr-modules-recent__chip hr-modules-recent__chip--${option.groupId}`}
-                  onClick={() => handleUpdateCardClick(option.title)}
-                >
-                  <option.icon size={16} strokeWidth={2.25} aria-hidden />
-                  <span>{option.label}</span>
-                </button>
-              ))}
-            </div>
-          </section>
-        ) : null}
-
-        {groupedModuleCount === 0 ? (
-          <div className="hr-modules-empty">
-            <Search size={32} strokeWidth={1.5} />
-            <h3>No modules match</h3>
-            <p>Try a different search term or category tab.</p>
-            <button
-              type="button"
-              className="hr-modules-empty__reset"
-              onClick={() => { setModuleSearch(''); setModuleCategory('all'); }}
-            >
-              Clear filters
-            </button>
-          </div>
-        ) : (
-          groupedModules.map((group) => (
-            <section key={group.id} className={`hr-modules-section hr-modules-section--${group.id}`}>
-              <header className="hr-modules-section__head">
-                <div>
-                  <h2 className="hr-modules-section__title">{group.fullLabel}</h2>
-                  <p className="hr-modules-section__desc">{group.description}</p>
-                </div>
-                <span className="hr-modules-section__count">{group.modules.length}</span>
-              </header>
-              <div className="updates-grid">
-                {group.modules.map((option) => {
-                  const cardBadge =
-                    option.title === 'Probation Reviews' && (counts.inbox_probation || 0) > 0
-                      ? counts.inbox_probation
-                      : option.title === 'Request History' && (counts.request_history_new || 0) > 0
-                        ? counts.request_history_new
-                        : option.title === 'Employee Letters' && (counts.pending_employee_letter_count ?? 0) > 0
-                          ? (counts.pending_employee_letter_count ?? 0)
-                        : option.title === 'Offboarding Dashboard' && (counts.separations_attention || 0) > 0
-                          ? counts.separations_attention
-                          : 0;
-                  return (
-                  <div
-                    key={option.title}
-                    className={`update-card update-card--${group.id}${cardBadge ? ' update-card--has-badge' : ''}`}
-                    onClick={() => handleUpdateCardClick(option.title)}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter' || e.key === ' ') {
-                        e.preventDefault();
-                        handleUpdateCardClick(option.title);
-                      }
-                    }}
-                    role="button"
-                    tabIndex={0}
-                  >
-                    {cardBadge > 0 ? (
-                      <span className="update-card__badge" aria-label={`${cardBadge} pending`}>
-                        {cardBadge > 99 ? '99+' : cardBadge}
-                      </span>
-                    ) : null}
-                    <div className="update-icon-box">
-                      <option.icon size={22} />
-                    </div>
-                    <div className="update-text">
-                      <h4>{option.label}</h4>
-                      <p>{option.description}</p>
-                    </div>
-                  </div>
-                  );
-                })}
-              </div>
-            </section>
-          ))
-        )}
-      </div>
+      <HrModulesHub
+        counts={counts}
+        pinned={pinnedModules}
+        onTogglePin={toggleModulePin}
+        recent={dashboardRecentModules}
+        groupedModules={groupedModules}
+        groupedModuleCount={groupedModuleCount}
+        recentModules={recentModulesHub}
+        search={moduleSearch}
+        onSearch={setModuleSearch}
+        category={moduleCategory}
+        onCategory={setModuleCategory}
+        onOpenModule={handleUpdateCardClick}
+        onOpenView={(destination) => {
+          setModuleOrigin('updates');
+          if (destination === 'noc_requests') setNocRequestsOrigin('updates');
+          setView(destination);
+        }}
+        onOverview={() => setView('main')}
+      />
     );
   }
 
-  // VIEW 3: MAIN HR PANEL
   return (
-    <div className="hr-main-container hr-dashboard">
-      {dashboardLoading && <p className="hr-loading">Loading dashboard...</p>}
-      {dashboardError && <p className="hr-error">{dashboardError}</p>}
-
-      {!dashboardLoading && (birthdays.length > 0 || anniversaries.length > 0) && (
-        <div className="birthday-anniversary-section">
-          {birthdays.length > 0 && (
-            <div className="birthday-anniversary-card">
-              <div className="card-icon-wrapper">
-                <div className="icon-circle">
-                  <Cake size={24} className="icon-gold" />
-                </div>
-              </div>
-              <div className="card-content-wrapper">
-                <div className="card-header-row">
-                  <span className="emoji-cake">🎂</span>
-                  <h3 className="card-title-text">Birthday (DOB)</h3>
-                </div>
-                {birthdays.map((b, i) => (
-                  <div key={i} className="employee-celebration-block">
-                    <h2 className="employee-name-text">{b.name}</h2>
-                    <div className="employee-details-row">
-                      <span className="detail-item"><strong className="detail-label">Date:</strong> {formatDateShort(b.dob)}</span>
-                      {b.designation && <span className="detail-item"><strong className="detail-label">Designation:</strong> {b.designation}</span>}
-                      <span className="detail-item"><strong className="detail-label">Email:</strong> {b.email}</span>
-                    </div>
-                  </div>
-                ))}
-              </div>
-            </div>
-          )}
-          {anniversaries.length > 0 && (
-            <div className="birthday-anniversary-card anniversary-card">
-              <div className="card-icon-wrapper">
-                <div className="icon-circle">
-                  <Cake size={24} className="icon-gold" />
-                </div>
-              </div>
-              <div className="card-content-wrapper">
-                <div className="card-header-row">
-                  <span className="emoji-cake">🎉</span>
-                  <h3 className="card-title-text">Work Anniversary (DOJ)</h3>
-                </div>
-                {anniversaries.map((a, i) => (
-                  <div key={i} className="employee-celebration-block">
-                    <h2 className="employee-name-text">{a.name}</h2>
-                    <div className="employee-details-row">
-                      <span className="detail-item"><strong className="detail-label">DOJ:</strong> {formatDateShort(a.doj)}</span>
-                      {a.designation && <span className="detail-item"><strong className="detail-label">Designation:</strong> {a.designation}</span>}
-                      <span className="detail-item"><strong className="detail-label">Email:</strong> {a.email}</span>
-                    </div>
-                  </div>
-                ))}
-              </div>
-            </div>
-          )}
-        </div>
-      )}
-
-      <div className="hr-dash-layout">
-        <section className="hr-dash-panel hr-dash-panel--overview" aria-label="Workforce overview">
-          <div className="hr-dash-panel__head">
-            <div>
-              <h2 className="hr-dash-panel__title">Workforce overview</h2>
-              <p className="hr-dash-panel__sub">Core people metrics updated from live HR data</p>
-            </div>
-          </div>
-          <div className="hr-dash-panel__body">
-            <div className="hr-stats-grid">
-              {stats.map((stat) => (
-                <article
-                  key={stat.title}
-                  className={`hr-metric-card hr-metric-card--${stat.color}${stat.destination ? ' hr-metric-card--actionable' : ''}`}
-                  role={stat.destination ? 'button' : undefined}
-                  tabIndex={stat.destination ? 0 : undefined}
-                  aria-label={stat.destination ? `${stat.title}: ${stat.value}. ${stat.notificationCount} ${stat.notificationLabel}. Open ${stat.destination === 'probation_reviews' ? 'probation reviews' : stat.destination === 'noc_requests' ? 'employee letters' : 'offboarding'}.` : undefined}
-                  onClick={stat.destination ? () => { if (stat.destination === 'noc_requests') setNocRequestsOrigin('updates'); setView(stat.destination); } : undefined}
-                  onKeyDown={stat.destination ? (event) => {
-                    if (event.key === 'Enter' || event.key === ' ') {
-                      event.preventDefault();
-                      if (stat.destination === 'noc_requests') setNocRequestsOrigin('updates');
-                      setView(stat.destination);
-                    }
-                  } : undefined}
-                >
-                  <div className="hr-metric-card__top">
-                    <p className="hr-metric-card__label">{stat.title}</p>
-                    <div className="hr-metric-card__actions">
-                      {stat.notificationCount > 0 && (
-                        <span className="hr-metric-card__notification" aria-hidden="true">{stat.notificationCount}</span>
-                      )}
-                      <div className={`hr-metric-card__icon hr-metric-card__icon--${stat.color}`}>
-                        <stat.icon size={15} strokeWidth={2.25} />
-                      </div>
-                    </div>
-                  </div>
-                  <p className="hr-metric-card__value">{stat.value}</p>
-                  <p className="hr-metric-card__sub">{stat.subtitle}</p>
-                </article>
-              ))}
-            </div>
-          </div>
-        </section>
-
-        <div className="hr-dash-main">
-          <section className="hr-dash-panel hr-dash-panel--search" aria-label="Employee search">
-            {!showSearchResults ? (
-              <div className="search-section-inner">
-                <div className="hr-dash-panel__head">
-                  <div>
-                    <h3 className="hr-dash-panel__title">Search employees</h3>
-                    <p className="hr-dash-panel__sub">Filter by circle and department to update records or export attendance</p>
-                  </div>
-                </div>
-                <div className="hr-dash-panel__body">
-                  <div className="hr-search-filters">
-                    <div className="hr-search-field">
-                      <label htmlFor="hr-dash-circle">Circle</label>
-                      <select id="hr-dash-circle" value={selectedCircle} onChange={(e) => setSelectedCircle(e.target.value)}>
-                        <option value="">Choose circle</option>
-                        {masterOptions.circles.map((item) => (
-                          <option key={item} value={item}>{item}</option>
-                        ))}
-                      </select>
-                    </div>
-                    <div className="hr-search-field">
-                      <label htmlFor="hr-dash-dept">Employee type</label>
-                      <select id="hr-dash-dept" value={selectedEmployeeType} onChange={(e) => setSelectedEmployeeType(e.target.value)}>
-                        <option value="">Select type</option>
-                        {masterOptions.departments.map((item) => (
-                          <option key={item} value={item}>{item}</option>
-                        ))}
-                      </select>
-                    </div>
-                    <button type="button" className="hr-search-button" onClick={handleSearch} disabled={searchLoading || masterLoading}>
-                      <Search size={16} /> {searchLoading || masterLoading ? 'Searching…' : 'Search'}
-                    </button>
-                  </div>
-                </div>
-              </div>
-            ) : (
-              <div className={`hr-search-card hr-search-card--results`}>
-                <div className="results-container">
-                  <div className="results-header">
-                    <h3>Results for {selectedCircle} ({selectedEmployeeType})</h3>
-                  </div>
-                  <div className="table-outer-wrapper">
-                    <div className="table-responsive">
-                      <table className="results-table">
-                        <thead>
-                          <tr>
-                            <th>Name</th>
-                            <th>Email</th>
-                            <th>Circle</th>
-                            <th>Type</th>
-                            <th>Action</th>
-                          </tr>
-                        </thead>
-                        <tbody>
-                          {searchResults.length === 0 ? (
-                            <tr>
-                              <td colSpan={5} className="hr-search-empty">
-                                {searchLoading
-                                  ? "Searching…"
-                                  : `No employee exists for ${selectedEmployeeType || "this department"} in ${selectedCircle || "this circle"}. Select a different department or circle and search again.`}
-                              </td>
-                            </tr>
-                          ) : searchResults.map((emp) => {
-                            const employeeKey = emp.id ?? emp.email;
-                            return (
-                              <tr key={employeeKey}>
-                                <td className="wrap-long">{emp.name}</td>
-                                <td className="wrap-long">{emp.email}</td>
-                                <td>{emp.circle}</td>
-                                <td>{emp.type}</td>
-                                <td>
-                                  <div className="dropdown-container" ref={openDropdownKey === employeeKey ? dropdownRef : null}>
-                                    <button className={`btn-update-toggle ${openDropdownKey === employeeKey ? 'active' : ''}`} onClick={() => toggleDropdown(employeeKey)}>
-                                      Update <ChevronDown size={14} className={openDropdownKey === employeeKey ? 'rotate-180' : ''} />
-                                    </button>
-                                  </div>
-                                </td>
-                              </tr>
-                            );
-                          })}
-                        </tbody>
-                      </table>
-                    </div>
-                  </div>
-                  <div className="results-actions">
-                    <button type="button" className="btn-outline" onClick={(e) => { e.stopPropagation(); handleBackToSearch(); }}>Back to Search</button>
-                    <input type="month" value={searchDownloadMonth} onChange={(e) => setSearchDownloadMonth(e.target.value)} style={{ marginRight: 8 }} />
-                    <button type="button" className="btn-success" onClick={(e) => { e.stopPropagation(); handleDownloadAllFromSearch(); }} disabled={searchDownloading}>
-                      <Download size={16}/> {searchDownloading ? 'Downloading...' : 'Download Attendance'}
-                    </button>
-                    {hasFeature('account_for_client') ? (
-                      <button
-                        type="button"
-                        className="btn-success"
-                        onClick={(e) => { e.stopPropagation(); handleDownloadClientAllFromSearch(); }}
-                        disabled={searchClientDownloading}
-                      >
-                        <Download size={16}/> {searchClientDownloading ? 'Downloading...' : 'For Client'}
-                      </button>
-                    ) : null}
-                  </div>
-                </div>
-              </div>
-            )}
-          </section>
-        </div>
-
-        <aside className="hr-dash-aside" aria-label="Quick actions">
-          <section className="hr-dash-panel hr-dash-panel--shortcuts">
-            <div className="hr-dash-panel__head">
-              <div>
-                <h2 className="hr-dash-panel__title">Shortcuts</h2>
-                <p className="hr-dash-panel__sub">Inbox, recent tools, and all HR modules</p>
-              </div>
-            </div>
-            <div className="hr-shortcuts">
-              <button
-                type="button"
-                className="hr-shortcut hr-shortcut--all-modules"
-                onClick={() => setView('updates')}
-              >
-                <div className="hr-shortcut__icon">
-                  <RefreshCw size={20} strokeWidth={2.25} />
-                </div>
-                <div className="hr-shortcut__text">
-                  <span className="hr-shortcut__title">All HR modules</span>
-                  <span className="hr-shortcut__desc">Browse by category</span>
-                </div>
-                <span className="hr-shortcut__badge">{visibleUpdateOptions.length}</span>
-                <ChevronRight size={18} className="hr-shortcut__arrow" aria-hidden />
-              </button>
-
-              <button
-                type="button"
-                className="hr-shortcut hr-shortcut--inbox"
-                onClick={() => setView('hr_inbox')}
-              >
-                <div className="hr-shortcut__icon">
-                  <Inbox size={20} strokeWidth={2.25} />
-                </div>
-                <div className="hr-shortcut__text">
-                  <span className="hr-shortcut__title">HR Inbox</span>
-                  <span className="hr-shortcut__desc">Approvals &amp; tasks</span>
-                </div>
-                <span className="hr-shortcut__badge">{counts.inbox_total ?? 0}</span>
-                <ChevronRight size={18} className="hr-shortcut__arrow" aria-hidden />
-              </button>
-
-              {dashboardRecentModules.length > 0 ? (
-                <p className="hr-shortcuts__label">Recent</p>
-              ) : null}
-
-              {dashboardRecentModules.map((option) => {
-                const recentBadge =
-                  option.title === 'Probation Reviews' && (counts.inbox_probation || 0) > 0
-                    ? counts.inbox_probation
-                    : option.title === 'Request History' && (counts.request_history_new || 0) > 0
-                      ? counts.request_history_new
-                      : option.title === 'Employee Letters' && (counts.pending_employee_letter_count ?? 0) > 0
-                        ? (counts.pending_employee_letter_count ?? 0)
-                      : option.title === 'Offboarding Dashboard' && (counts.separations_attention || 0) > 0
-                        ? counts.separations_attention
-                        : 0;
-                return (
-                <button
-                  key={`recent-${option.title}`}
-                  type="button"
-                  className={`hr-shortcut hr-shortcut--${option.groupId} hr-shortcut--compact`}
-                  onClick={() => handleUpdateCardClick(option.title)}
-                >
-                  <div className="hr-shortcut__icon">
-                    <option.icon size={18} strokeWidth={2.25} />
-                  </div>
-                  <div className="hr-shortcut__text">
-                    <span className="hr-shortcut__title">{option.label}</span>
-                  </div>
-                  {recentBadge > 0 ? (
-                    <span className="hr-shortcut__badge hr-shortcut__badge--alert">
-                      {recentBadge > 99 ? '99+' : recentBadge}
-                    </span>
-                  ) : (
-                    <ChevronRight size={16} className="hr-shortcut__arrow" aria-hidden />
-                  )}
-                </button>
-                );
-              })}
-
-              {pinnedModules.length > 0 ? (
-                <p className="hr-shortcuts__label">Pinned</p>
-              ) : null}
-
-              {pinnedModules.map((option) => {
-                const pinBadge =
-                  option.title === 'Probation Reviews' && (counts.inbox_probation || 0) > 0
-                    ? counts.inbox_probation
-                    : option.title === 'Request History' && (counts.request_history_new || 0) > 0
-                      ? counts.request_history_new
-                      : option.title === 'Employee Letters' && (counts.pending_employee_letter_count ?? 0) > 0
-                        ? (counts.pending_employee_letter_count ?? 0)
-                      : option.title === 'Offboarding Dashboard' && (counts.separations_attention || 0) > 0
-                        ? counts.separations_attention
-                        : 0;
-                return (
-                <button
-                  key={option.title}
-                  type="button"
-                  className={`hr-shortcut hr-shortcut--${option.groupId}`}
-                  onClick={() => handleUpdateCardClick(option.title)}
-                >
-                  <div className="hr-shortcut__icon">
-                    <option.icon size={20} strokeWidth={2.25} />
-                  </div>
-                  <div className="hr-shortcut__text">
-                    <span className="hr-shortcut__title">{option.label}</span>
-                    <span className="hr-shortcut__desc">{option.description}</span>
-                  </div>
-                  {pinBadge > 0 ? (
-                    <span className="hr-shortcut__badge hr-shortcut__badge--alert">
-                      {pinBadge > 99 ? '99+' : pinBadge}
-                    </span>
-                  ) : (
-                    <ChevronRight size={18} className="hr-shortcut__arrow" aria-hidden />
-                  )}
-                </button>
-                );
-              })}
-
-            </div>
-          </section>
-        </aside>
-      </div>
-      {showSearchResults && openDropdownKey !== null && dropdownPosition && createPortal(
-        <div
-          className="dropdown-menu-list dropdown-menu-list--fixed"
-          style={{
-            position: 'fixed',
-            top: dropdownPosition.top,
-            left: dropdownPosition.left,
-            width: 200,
-            minWidth: 160,
-            zIndex: 99999,
-          }}
-        >
-          {employeeDetailsOptions.map((option) => (
-            <div
-              key={option}
-              className="dropdown-item"
-              role="button"
-              tabIndex={0}
-              onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); handleOptionClick(option, dropdownEmployeeRef.current); } }}
-              onClick={(e) => { e.preventDefault(); e.stopPropagation(); handleOptionClick(option, dropdownEmployeeRef.current); }}
-            >
-              {option}
-            </div>
-          ))}
-        </div>,
-        document.body
-      )}
-    </div>
+    <HrDashboard
+      counts={counts} stats={[stats[0], stats[2], stats[1], ...stats.slice(3)]}
+      loading={dashboardLoading} error={dashboardError} retry={fetchDashboard}
+      celebrations={celebrations}
+      pinned={pinnedModules} recent={dashboardRecentModules}
+      openModule={handleUpdateCardClick}
+      openView={destination => {
+        setModuleOrigin('main');
+        if (destination === 'noc_requests') setNocRequestsOrigin('main');
+        setView(destination);
+      }}
+      directory={{
+        api: HR_API_BASE, getAuthHeaders, options: masterOptions, masterLoading,
+        circle: selectedCircle, type: selectedEmployeeType, ...directory,
+        update: (circle, type, term, page) => {
+          setSelectedCircle(circle);
+          setSelectedEmployeeType(type);
+          setDirectory({ term, page });
+          applyHrSearchToUrl(circle, type);
+        },
+        openEmployee: handleOptionClick,
+        month: searchDownloadMonth, setMonth: setSearchDownloadMonth,
+        download: handleDownloadAllFromSearch,
+        downloadClient: hasFeature('account_for_client') ? handleDownloadClientAllFromSearch : null,
+        downloading: searchDownloading || searchClientDownloading,
+      }}
+    />
   );
-}
-
+};

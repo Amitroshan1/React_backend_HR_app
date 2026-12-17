@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useState } from 'react';
+import HrModuleHeader from './HrModuleHeader';
+import { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { ArrowLeft, LogOut, Archive } from 'lucide-react';
+import { LogOut, Archive } from 'lucide-react';
 import SeparationRequests from './SeparationRequests';
 import { archiveReturnState } from './Archive/archiveReturn';
 import { getAccessToken } from '../../utils/authSession';
@@ -24,35 +25,40 @@ const OffboardingDashboard = ({
   const [overdueCount, setOverdueCount] = useState(0);
   const [alertError, setAlertError] = useState('');
 
-  const loadAlerts = useCallback(async () => {
-    try {
-      const res = await fetch(`${HR_API_BASE}/offboarding/dashboard`, { headers: authHeaders() });
-      const json = await res.json().catch(() => ({}));
-      if (!res.ok || !json.success) {
-        setAlertError(json.message || 'Could not load overdue exit clearances.');
-        return;
+  const [refresh, setRefresh] = useState(0);
+  useEffect(() => {
+    const controller = new AbortController();
+    async function loadAlerts() {
+      try {
+        const res = await fetch(`${HR_API_BASE}/offboarding/dashboard`, { headers: authHeaders(), signal: controller.signal });
+        const json = await res.json().catch(() => ({}));
+        if (controller.signal.aborted) return;
+        if (!res.ok || !json.success) {
+          setAlertError(json.message || 'Could not load overdue exit clearances.');
+          return;
+        }
+        setAlerts(json.sla?.noc_overdue || []);
+        setOverdueCount(json.summary?.noc_sla_overdue_count || 0);
+        setAlertError('');
+      } catch {
+        if (controller.signal.aborted) return;
+        setAlertError('Could not load overdue exit clearances.');
       }
-      setAlerts(json.sla?.noc_overdue || []);
-      setOverdueCount(json.summary?.noc_sla_overdue_count || 0);
-      setAlertError('');
-    } catch {
-      setAlertError('Could not load overdue exit clearances.');
     }
-  }, []);
-
-  useEffect(() => { void loadAlerts(); }, [loadAlerts]);
+    void loadAlerts();
+    return () => controller.abort();
+  }, [refresh]);
 
   return (
-    <section className="obx">
-      <header className="obx-head">
-        <div>
-          <button type="button" className="obx-back" onClick={onBack}>
-            <ArrowLeft size={16} />
-            Back
-          </button>
-          <h1>Offboarding</h1>
-          <p>Review resignations, exit clearances, and submit ready exits to Admin.</p>
-        </div>
+    <section className="obx hr-work">
+      <HrModuleHeader
+        group="exit"
+        title="Offboarding"
+        onBack={onBack}
+        backLabel="Back"
+        showCategory={false}
+        description="Track resignations and clearances, then submit completed exits to Admin."
+      >
         <div className="obx-actions">
           <button type="button" className="obx-btn" onClick={() => navigate('/archive-employees', { state: archiveReturnState('offboarding') })}>
             <Archive size={16} />
@@ -65,7 +71,7 @@ const OffboardingDashboard = ({
             </button>
           ) : null}
         </div>
-      </header>
+      </HrModuleHeader>
 
       {(alerts.length > 0 || overdueCount > 0 || alertError) && (
         <section className="obx-sla" aria-label="Overdue exit clearances">
@@ -99,7 +105,7 @@ const OffboardingDashboard = ({
       <SeparationRequests
         embedded
         overdueClearances={alerts}
-        onRefresh={loadAlerts}
+        onRefresh={() => setRefresh(value => value + 1)}
         onOpenDetail={(id) => onOpenSeparationDetail?.(id)}
       />
     </section>

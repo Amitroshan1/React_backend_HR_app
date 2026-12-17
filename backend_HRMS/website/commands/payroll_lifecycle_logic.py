@@ -10,11 +10,15 @@ from datetime import date
 
 def parse_bank_details_text(text: str | None) -> dict:
     out: dict[str, str] = {}
+    leftover: list[str] = []
     if not text:
         return out
     for line in str(text).split("\n"):
         trimmed = line.strip()
-        if not trimmed or ":" not in trimmed:
+        if not trimmed:
+            continue
+        if ":" not in trimmed:
+            leftover.append(trimmed)
             continue
         key, val = trimmed.split(":", 1)
         k = key.strip().lower()
@@ -25,11 +29,43 @@ def parse_bank_details_text(text: str | None) -> dict:
             out["bank_account_number"] = v
         elif k == "bank":
             out["bank_name"] = v
-        elif k == "branch code":
+        elif k in ("branch code", "branch"):
             out["bank_branch_code"] = v
         elif k == "ifsc":
             out["ifsc_code"] = v.upper()
+        elif k in ("holder", "name", "account holder"):
+            out["account_holder"] = v
+        elif k in ("type", "account type"):
+            out["account_type"] = v
+        elif k == "notes":
+            leftover.append(v)
+        else:
+            leftover.append(trimmed)
+    if leftover:
+        out["notes"] = "\n".join(leftover)
     return out
+
+
+def format_bank_details_text(parts: dict | None) -> str | None:
+    data = parts if isinstance(parts, dict) else {}
+    lines = []
+    mapping = (
+        ("account_holder", "Holder"),
+        ("bank_account_number", "Account"),
+        ("bank_name", "Bank"),
+        ("ifsc_code", "IFSC"),
+        ("bank_branch_code", "Branch Code"),
+        ("account_type", "Type"),
+        ("notes", "Notes"),
+    )
+    for key, label in mapping:
+        value = str(data.get(key) or "").strip()
+        if not value:
+            continue
+        if key == "ifsc_code":
+            value = value.upper()
+        lines.append(f"{label}: {value}")
+    return "\n".join(lines) or None
 
 
 def loan_emi_for_month(*, emi_monthly: float, balance_remaining: float) -> float:

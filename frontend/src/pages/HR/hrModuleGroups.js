@@ -141,8 +141,24 @@ export const HR_MODULE_GROUPS = [
   },
 ];
 
-/** Dashboard sidebar pins (Phase 2) — inbox only; browse all tools via “All HR modules”. */
-export const HR_DASHBOARD_PINNED_TITLES = [];
+export const HR_DASHBOARD_PINNED_TITLES = ['Employee Letters', 'Probation Reviews', 'Offboarding Dashboard'];
+
+export function readPinnedTitles(key) {
+  if (!key) return HR_DASHBOARD_PINNED_TITLES;
+  try {
+    const titles = JSON.parse(localStorage.getItem(key));
+    if (Array.isArray(titles) && titles.every(title => typeof title === 'string')) {
+      return [...new Set(titles)];
+    }
+  } catch {
+    // The browser may block storage.
+  }
+  return HR_DASHBOARD_PINNED_TITLES;
+}
+
+export function togglePin(titles, title) {
+  return titles.includes(title) ? titles.filter(item => item !== title) : [title, ...titles];
+}
 
 const PINNED_GROUP_BY_TITLE = {
   'Sign Up': 'hire',

@@ -1,5 +1,5 @@
+import HrModuleHeader from './HrModuleHeader';
 import { useState } from 'react';
-import { ArrowLeft } from 'lucide-react';
 import './HrAdminRequest.css';
 import { getAccessToken } from "../../utils/authSession";
 
@@ -43,20 +43,9 @@ export default function HrAdminRequest({ onBack }) {
   };
 
   return (
-    <div className="hr-admin-request">
-      <button type="button" className="hr-admin-request__back" onClick={onBack}>
-        <ArrowLeft size={16} />
-        Back
-      </button>
-      <header className="hr-admin-request__head">
-        <div>
-          <h1>Request to Admin</h1>
-          <p>
-            Write what you need. Admin sees it under Requests for approval and can approve or reject it.
-            Check outcomes on the Request History card.
-          </p>
-        </div>
-      </header>
+    <div className="hr-admin-request hr-work">
+      <HrModuleHeader group="people" title="Request to Admin" onBack={onBack}
+        description="Submit a written request for approval. Track the decision in Request history." />
       {error ? <p className="hr-admin-request__banner hr-admin-request__banner--error" role="alert">{error}</p> : null}
       {notice ? <p className="hr-admin-request__banner hr-admin-request__banner--ok" role="status">{notice}</p> : null}
       <form className="hr-admin-request__card" onSubmit={submit}>

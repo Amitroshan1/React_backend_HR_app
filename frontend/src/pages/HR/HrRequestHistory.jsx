@@ -1,23 +1,7 @@
+import HrModuleHeader from './HrModuleHeader';
 import { useEffect } from 'react';
 import EmployeeChangeRequests from '../Admin/EmployeeChangeRequests';
-
-export const HR_REQUEST_HISTORY_SEEN_KEY = 'hr_request_history_seen_at';
-
-export function markRequestHistorySeen() {
-  try {
-    localStorage.setItem(HR_REQUEST_HISTORY_SEEN_KEY, new Date().toISOString());
-  } catch {
-    /* ignore */
-  }
-}
-
-export function getRequestHistorySeenAt() {
-  try {
-    return localStorage.getItem(HR_REQUEST_HISTORY_SEEN_KEY) || '';
-  } catch {
-    return '';
-  }
-}
+import { markRequestHistorySeen } from './hrRequestHistorySeen';
 
 /**
  * Standalone Request History for HR (Admin approve/reject outcomes).
@@ -31,9 +15,8 @@ export default function HrRequestHistory({ onBack }) {
     <EmployeeChangeRequests
       mode="hr"
       onBack={onBack}
-      backLabel="Back to Updates"
-      title="Request history"
-      description="Every request HR has sent — written requests, signups, exits, rehires, leave/WFH changes, probation decisions, and profile changes — including Admin approvals and rejections."
+      header={<HrModuleHeader group="people" title="Request history" onBack={onBack}
+        description="Track requests sent to Admin, review decisions and inspect each change." />}
     />
   );
 }

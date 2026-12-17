@@ -20,6 +20,7 @@ export default function EmployeeChangeRequests({
   title,
   description,
   backLabel,
+  header,
 }) {
   const navigate = useNavigate();
   const detailRef = useRef(null);
@@ -99,21 +100,23 @@ export default function EmployeeChangeRequests({
   };
 
   return (
-    <div className="admin-list-container">
-      <button type="button" className="admin-master-back" onClick={goBack}>
-        <ArrowLeft size={16} />
-        {backLabel || (isAdmin ? 'Back to Request & Approval' : 'Back')}
-      </button>
-      <div className="admin-list-header">
-        <div>
-          <h1>{title || (isAdmin ? 'Requests for approval' : 'Change request history')}</h1>
-          <p className="admin-list-copy">
-            {description || (isAdmin
-              ? 'Written HR requests, new signups, exits, rehires, leave and WFH changes by HR, and changes to department, circle, designation, and employment status.'
-              : 'Written requests, signups, exits, rehires, leave and WFH changes, and profile changes, including who decided them.')}
-          </p>
+    <div className={header ? "admin-list-container hr-work" : "admin-list-container"}>
+      {header ?? (<>
+        <button type="button" className="admin-master-back" onClick={goBack}>
+          <ArrowLeft size={16} />
+          {backLabel || (isAdmin ? 'Back to Request & Approval' : 'Back')}
+        </button>
+        <div className="admin-list-header">
+          <div>
+            <h1>{title || (isAdmin ? 'Requests for approval' : 'Change request history')}</h1>
+            <p className="admin-list-copy">
+              {description || (isAdmin
+                ? 'Written HR requests, new signups, exits, rehires, leave and WFH changes by HR, and changes to department, circle, designation, and employment status.'
+                : 'Written requests, signups, exits, rehires, leave and WFH changes, and profile changes, including who decided them.')}
+            </p>
+          </div>
         </div>
-      </div>
+      </>)}
       <div className="admin-list-filters">
         <div className="status-buttons">
           {STATUSES.map((item) => (

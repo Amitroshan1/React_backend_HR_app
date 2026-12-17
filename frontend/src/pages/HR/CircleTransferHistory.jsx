@@ -1,6 +1,7 @@
+import HrModuleHeader from './HrModuleHeader';
 import React, { useCallback, useState } from "react";
 import { useRefreshOnNavigate } from "../../hooks/useRefreshOnNavigate";
-import { ArrowLeft, Search } from "lucide-react";
+import { Search } from "lucide-react";
 import "./CircleTransferHistory.css";
 import { formatDate } from "../../utils/dateFormat";
 import { getAccessToken } from "../../utils/authSession";
@@ -51,20 +52,14 @@ export function CircleTransferHistory({ onBack, circleOptions = [] }) {
   });
 
   return (
-    <div className="hr-main-container circle-transfer-page">
-      <button type="button" className="btn-back-updates" onClick={onBack}>
-        <ArrowLeft size={16} /> Back to Updates
-      </button>
-
-      <h2 style={{ marginTop: 8 }}>Circle Transfer History</h2>
-      <p className="circle-transfer-muted" style={{ marginTop: 0 }}>
-        When HR changes an employee&apos;s circle in Update Signup, the effective date (when they actually moved) and the recorded date are stored here.
-      </p>
+    <div className="hr-main-container circle-transfer-page hr-work">
+      <HrModuleHeader group="people" title="Circle transfers" onBack={onBack}
+        description="Compare the date an employee moved circles with the date HR recorded the change." />
 
       <div className="circle-transfer-filters">
         <div>
-          <label>Search employee</label>
-          <input
+          <label htmlFor="transfer-search">Search employee</label>
+          <input id="transfer-search"
             type="text"
             placeholder="Name, email, or emp ID"
             value={filters.q}
@@ -72,8 +67,8 @@ export function CircleTransferHistory({ onBack, circleOptions = [] }) {
           />
         </div>
         <div>
-          <label>Circle</label>
-          <select
+          <label htmlFor="transfer-circle">Circle</label>
+          <select id="transfer-circle"
             value={filters.circle}
             onChange={(e) => setFilters((p) => ({ ...p, circle: e.target.value }))}
           >
@@ -86,8 +81,8 @@ export function CircleTransferHistory({ onBack, circleOptions = [] }) {
           </select>
         </div>
         <div>
-          <label>Effective from</label>
-          <input
+          <label htmlFor="transfer-effective">Effective from</label>
+          <input id="transfer-effective"
             type="date"
             value={filters.effective_from}
             onChange={(e) => setFilters((p) => ({ ...p, effective_from: e.target.value }))}

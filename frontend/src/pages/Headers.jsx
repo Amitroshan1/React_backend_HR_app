@@ -367,8 +367,11 @@ export const Headers = ({ username, role, profilePic, hasManagerAccess, user, pr
     const isOrgWideAdmin = isCompanyAdmin(user) || isPlatformSuperAdmin(user);
     const isSuperAdmin = isPlatformSuperAdmin(user);
     const queryUser = { ...user, department: undefined };
-    const queryShortcutAllowed = !isAdminPage && !isOrgWideAdmin && (
-        canAccessHrPanel(queryUser) || canAccessAccountPanel(queryUser) || canAccessItPanel(queryUser)
+    // HR uses Query from the HR dashboard/sidebar — hide the top-nav shortcut.
+    // Accounts (and IT) keep the navbar Query button.
+    const hideQueryInHeaderForHr = canAccessHrPanel(queryUser);
+    const queryShortcutAllowed = !isAdminPage && !isOrgWideAdmin && !hideQueryInHeaderForHr && (
+        canAccessAccountPanel(queryUser) || canAccessItPanel(queryUser)
     );
 
     const panelRouteAllowed = (route) => {

@@ -1,10 +1,13 @@
-import { useCallback, useMemo, useState } from 'react';
-import { ArrowLeft, Download, Eye, RefreshCw, Upload } from 'lucide-react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  ArrowRight, Building2, CheckCircle2, ChevronLeft, Clock3, Download, Eye, FileText,
+  Globe2, RefreshCw, Search, Upload, XCircle,
+} from 'lucide-react';
 import { useRefreshOnNavigate } from '../../hooks/useRefreshOnNavigate';
 import { formatDateDDMMYYYY } from '../../utils/dateFormat';
-import './offboarding-ui.css';
+import { getAccessToken } from '../../utils/authSession';
+import './HrDashboard.css';
 import './HRNocApplicationRequests.css';
-import { getAccessToken } from "../../utils/authSession";
 
 const HR_API_BASE = '/api/HumanResource';
 
@@ -20,6 +23,30 @@ const WORKFLOW_LABELS = {
   rejected: 'Admin rejected',
 };
 
+const TYPE_META = {
+  banking_bonafide: { label: 'Banking', icon: Building2, tone: 'blue' },
+  travel_bonafide: { label: 'Visa', icon: Globe2, tone: 'amber' },
+  other: { label: 'Other', icon: FileText, tone: 'purple' },
+};
+
+const TYPE_ORDER = ['banking_bonafide', 'travel_bonafide', 'other'];
+
+const STATUS_FILTERS = [
+  { key: 'all', label: 'All' },
+  { key: 'pending', label: 'Pending HR' },
+  { key: 'pending_admin', label: 'Pending Admin' },
+  { key: 'approved', label: 'Approved' },
+  { key: 'rejected', label: 'Rejected' },
+  { key: 'responded', label: 'Responded' },
+];
+
+const HISTORY_FILTERS = [
+  { key: 'all', label: 'All' },
+  { key: 'pending', label: 'Pending' },
+  { key: 'approved', label: 'Approved' },
+  { key: 'rejected', label: 'Rejected' },
+];
+
 function requestStatus(request) {
   return WORKFLOW_LABELS[request.workflow_status] || (request.hr_document ? 'Document uploaded' : 'Pending HR');
 }
@@ -28,28 +55,22 @@ function statusCategory(request) {
   return request.workflow_status || 'pending_hr';
 }
 
-function statusClass(status) {
+function statusTone(status) {
   const normalized = String(status || '').toLowerCase();
-  if (normalized.includes('approved') || normalized.includes('uploaded') || normalized.includes('responded')) return 'obx-pill--ok';
-  if (normalized.includes('rejected')) return 'obx-pill--bad';
-  return 'obx-pill--warn';
+  if (normalized.includes('approved') || normalized.includes('uploaded') || normalized.includes('responded')) return 'ok';
+  if (normalized.includes('rejected')) return 'bad';
+  if (normalized.includes('admin')) return 'wait';
+  return 'warn';
 }
 
-const TYPE_FILTERS = [
-  ['all', 'All types'],
-  ['banking_bonafide', 'Banking'],
-  ['travel_bonafide', 'Visa'],
-  ['other', 'Other'],
-];
+function Avatar({ name }) {
+  const words = (name || '?').trim().split(/\s+/);
+  return <span className="hm-avatar" aria-hidden="true">{words[0][0]}{words.length > 1 && words.at(-1)[0]}</span>;
+}
 
-const STATUS_FILTERS = [
-  ['all', 'All'],
-  ['pending', 'Pending HR'],
-  ['pending_admin', 'Pending Admin'],
-  ['approved', 'Approved'],
-  ['rejected', 'Rejected'],
-  ['responded', 'Responded'],
-];
+function typeInfo(requestType) {
+  return TYPE_META[requestType] || TYPE_META.other;
+}
 
 export default function HRNocApplicationRequests({ onBack }) {
   const [requests, setRequests] = useState([]);
@@ -66,13 +87,27 @@ export default function HRNocApplicationRequests({ onBack }) {
   const [historyFilter, setHistoryFilter] = useState('all');
   const [historyLoading, setHistoryLoading] = useState(false);
   const [submittingAdmin, setSubmittingAdmin] = useState(false);
+  const [search, setSearch] = useState('');
+  const searchRef = useRef(null);
+
+  useEffect(() => {
+    const onKey = (event) => {
+      if (event.key !== '/' || event.defaultPrevented) return;
+      const tag = (event.target.tagName || '').toLowerCase();
+      if (tag === 'input' || tag === 'textarea' || event.target.isContentEditable) return;
+      event.preventDefault();
+      searchRef.current?.focus();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
 
   const loadHistory = useCallback(async (status = historyFilter) => {
     setHistoryLoading(true);
     try {
       const response = await fetch(
         `${HR_API_BASE}/noc-applications/history?status=${encodeURIComponent(status)}`,
-        { headers: authHeaders() }
+        { headers: authHeaders() },
       );
       const data = await response.json().catch(() => ({}));
       if (!response.ok || !data.success) throw new Error(data.message || 'Unable to load letter history.');
@@ -92,7 +127,7 @@ export default function HRNocApplicationRequests({ onBack }) {
       const response = await fetch(`${HR_API_BASE}/noc-applications?scope=letters`, { headers: authHeaders() });
       const data = await response.json().catch(() => ({}));
       if (!response.ok || !data.success) throw new Error(data.message || 'Unable to load employee letters.');
-      setRequests((data.requests || []).filter((item) => item.request_type !== "exit_no_dues"));
+      setRequests((data.requests || []).filter((item) => item.request_type !== 'exit_no_dues'));
       if (selectedRequest) {
         const latest = (data.requests || []).find((item) => String(item.id) === String(selectedRequest.id));
         if (latest) {
@@ -127,7 +162,11 @@ export default function HRNocApplicationRequests({ onBack }) {
     try {
       const formData = new FormData();
       formData.append('file', file);
-      const response = await fetch(`${HR_API_BASE}/noc-applications/${selectedRequest.id}/upload`, { method: 'POST', headers: authHeaders(), body: formData });
+      const response = await fetch(`${HR_API_BASE}/noc-applications/${selectedRequest.id}/upload`, {
+        method: 'POST',
+        headers: authHeaders(),
+        body: formData,
+      });
       const data = await response.json().catch(() => ({}));
       if (!response.ok || !data.success) throw new Error(data.message || 'Unable to upload the letter.');
       setNotice('Letter uploaded. Submit the response for Admin approval when it is ready.');
@@ -174,13 +213,13 @@ export default function HRNocApplicationRequests({ onBack }) {
       });
       const data = await response.json().catch(() => ({}));
       if (!response.ok || !data.success) throw new Error(data.message || 'Unable to submit to Admin.');
-      setSelectedRequest((current) => current?.id === selectedRequest.id ? {
+      setSelectedRequest((current) => (current?.id === selectedRequest.id ? {
         ...current,
         status: 'Pending Admin',
         workflow_status: data.workflow_status,
         hr_remarks: data.hr_remarks,
         can_submit_to_admin: false,
-      } : current);
+      } : current));
       setRemarks(data.hr_remarks || '');
       setNotice(data.message || 'Sent to Admin for approval.');
       await load();
@@ -191,120 +230,327 @@ export default function HRNocApplicationRequests({ onBack }) {
     }
   };
 
-  const visibleRequests = useMemo(() => requests.filter((request) => {
-    if (typeFilter !== 'all' && request.request_type !== typeFilter) return false;
-    if (filter === 'all') return true;
-    const cat = statusCategory(request);
-    if (filter === 'pending') return cat === 'pending' || cat === 'pending_hr';
-    if (filter === 'responded') return cat === 'approved' || cat === 'rejected' || cat === 'responded';
-    return cat === filter;
-  }), [requests, filter, typeFilter]);
-
-  if (selectedRequest) {
-    const responseLocked = ['pending_admin', 'approved'].includes(selectedRequest.workflow_status);
-    return (
-      <main className="obx hr-noc-layout">
-        <header className="obx-head">
-          <div>
-            <button type="button" className="obx-back" disabled={submittingAdmin || uploading || loading} onClick={() => { setSelectedRequest(null); setError(''); setNotice(''); }}>
-              <ArrowLeft size={16} /> Back to employee letters
-            </button>
-            <h1>Employee letter details</h1>
-            <p>Review the request and prepare the HR response.</p>
-          </div>
-          <div className="obx-actions">
-            <button type="button" className="obx-btn" disabled={submittingAdmin || uploading || loading} onClick={() => load({ preserveRemarks: true })}><RefreshCw size={16} /> Refresh</button>
-          </div>
-        </header>
-        {error ? <p className="obx-alert" role="alert">{error}</p> : null}
-        {notice ? <p className="obx-alert obx-alert--ok" role="status">{notice}</p> : null}
-
-        <section className="obx-panel">
-          <div className="obx-panel-head">
-            <h2>{selectedRequest.employee_name || 'Employee'} · {selectedRequest.request_label}</h2>
-            <span className={`obx-pill ${statusClass(requestStatus(selectedRequest))}`}>{requestStatus(selectedRequest)}</span>
-          </div>
-          <div className="obx-sep-detail-grid">
-            <div className="obx-sep-field"><span>Employee ID</span><strong>{selectedRequest.employee_id || '—'}</strong></div>
-            <div className="obx-sep-field"><span>Email</span><strong>{selectedRequest.email || '—'}</strong></div>
-            <div className="obx-sep-field"><span>Circle</span><strong>{selectedRequest.circle || '—'}</strong></div>
-            <div className="obx-sep-field"><span>Submitted</span><strong>{formatDateDDMMYYYY(selectedRequest.created_at, '—')}</strong></div>
-            {selectedRequest.other_reason ? <div className="obx-sep-field obx-sep-field--full"><span>Reason</span><strong>{selectedRequest.other_reason}</strong></div> : null}
-            <div className="obx-sep-field obx-sep-field--full"><span>Request details</span><strong className="obx-sep-reason">{selectedRequest.details || '—'}</strong></div>
-          </div>
-        </section>
-
-          <section className="obx-panel">
-            <div className="obx-panel-head"><h2>HR response document</h2></div>
-            {selectedRequest.hr_document ? (
-              <div className="obx-row-actions">
-                <span>{selectedRequest.hr_document.filename}</span>
-                <button type="button" className="obx-link" onClick={() => downloadFile(`${HR_API_BASE}/noc-applications/${selectedRequest.id}/download`, selectedRequest.hr_document.filename)}><Download size={14} /> View / download</button>
-              </div>
-            ) : <p className="obx-muted">No letter has been uploaded yet.</p>}
-            {responseLocked ? (
-              <p className="obx-muted">Document locked while with Admin / approved.</p>
-            ) : (
-              <label className="obx-link obx-upload-label"><Upload size={14} />{uploading ? 'Uploading…' : 'Upload letter'}<input type="file" accept=".pdf,.doc,.docx,.png,.jpg,.jpeg" hidden disabled={uploading || submittingAdmin} onChange={(event) => { uploadFile(event.target.files?.[0]); event.target.value = ''; }} /></label>
-            )}
-          </section>
-
-          <section className="obx-panel">
-            <div className="obx-panel-head"><h2>Submit to Admin</h2></div>
-            {selectedRequest.workflow_status === 'pending_admin' ? (
-              <p className="obx-alert obx-alert--ok" role="status">Waiting for Admin approval. The employee can view the response after approval.</p>
-            ) : selectedRequest.workflow_status === 'approved' ? (
-              <p className="obx-alert obx-alert--ok" role="status">Admin approved. The response is available to the employee.</p>
-            ) : selectedRequest.workflow_status === 'rejected' ? (
-              <p className="obx-alert" role="alert">Admin rejected this submission. Update the document/remarks and submit again. See History for the decision.</p>
-            ) : !selectedRequest.hr_document ? (
-              <p className="obx-muted">Upload the letter first, then submit to Admin.</p>
-            ) : null}
-            <label className="obx-sep-remarks">
-              HR remarks (optional)
-              <textarea rows={4} maxLength={2000} value={remarks} onChange={(event) => setRemarks(event.target.value)} placeholder="Add an update or instructions for the employee." aria-describedby="hr-noc-remarks-help" disabled={responseLocked || submittingAdmin} />
-            </label>
-            <p id="hr-noc-remarks-help" className="obx-muted">Remarks become visible to the employee after Admin approval.</p>
-            {!responseLocked && <div className="obx-actions" style={{ marginTop: 12 }}>
-              <button
-                type="button"
-                className="obx-btn obx-btn--primary"
-                disabled={submittingAdmin || uploading || !selectedRequest.can_submit_to_admin}
-                onClick={submitToAdmin}
-              >
-                {submittingAdmin ? 'Submitting…' : 'Submit to Admin for approval'}
-              </button>
-            </div>}
-          </section>
-      </main>
-    );
-  }
-
-  const summary = {
+  const summary = useMemo(() => ({
     all: requests.length,
     pending: requests.filter((r) => ['pending', 'pending_hr'].includes(statusCategory(r))).length,
     pending_admin: requests.filter((r) => statusCategory(r) === 'pending_admin').length,
     approved: requests.filter((r) => statusCategory(r) === 'approved').length,
     rejected: requests.filter((r) => statusCategory(r) === 'rejected').length,
     responded: requests.filter((r) => ['approved', 'rejected', 'responded'].includes(statusCategory(r))).length,
-  };
+  }), [requests]);
+
+  const visibleRequests = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return requests.filter((request) => {
+      if (typeFilter !== 'all' && request.request_type !== typeFilter) return false;
+      if (filter !== 'all') {
+        const cat = statusCategory(request);
+        if (filter === 'pending') {
+          if (!(cat === 'pending' || cat === 'pending_hr')) return false;
+        } else if (filter === 'responded') {
+          if (!['approved', 'rejected', 'responded'].includes(cat)) return false;
+        } else if (cat !== filter) {
+          return false;
+        }
+      }
+      if (!q) return true;
+      return [
+        request.employee_name,
+        request.employee_id,
+        request.email,
+        request.request_label,
+        request.other_reason,
+        request.details,
+        typeInfo(request.request_type).label,
+      ].join(' ').toLowerCase().includes(q);
+    });
+  }, [requests, filter, typeFilter, search]);
+
+  const groupedRequests = useMemo(() => {
+    const groups = TYPE_ORDER.map((id) => ({
+      id,
+      ...typeInfo(id),
+      items: visibleRequests.filter((r) => (r.request_type || 'other') === id
+        || (!(r.request_type in TYPE_META) && id === 'other')),
+    })).filter((group) => group.items.length > 0);
+
+    if (typeFilter !== 'all') {
+      return groups.filter((group) => group.id === typeFilter);
+    }
+    return groups;
+  }, [visibleRequests, typeFilter]);
+
+  const visibleHistory = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    if (!q) return history;
+    return history.filter((item) => [
+      item.employee_name,
+      item.employee_id,
+      item.email,
+      item.noc_request_label,
+      item.status,
+      item.decision_note,
+      item.hr_document_filename,
+    ].join(' ').toLowerCase().includes(q));
+  }, [history, search]);
+
+  if (selectedRequest) {
+    const responseLocked = ['pending_admin', 'approved'].includes(selectedRequest.workflow_status);
+    const meta = typeInfo(selectedRequest.request_type);
+    const TypeIcon = meta.icon;
+    const status = requestStatus(selectedRequest);
+    return (
+      <div className="hr-mint hr-mint--letters hr-mint--full">
+        <header className="hm-hero hm-letters-hero">
+          <div>
+            <button
+              type="button"
+              className="hm-crumb"
+              disabled={submittingAdmin || uploading || loading}
+              onClick={() => { setSelectedRequest(null); setError(''); setNotice(''); }}
+            >
+              <ChevronLeft size={18} aria-hidden /> Employee letters
+            </button>
+            <h2>{selectedRequest.employee_name || 'Employee'}</h2>
+            <span>{selectedRequest.request_label} · Prepare the response and send it for Admin approval.</span>
+          </div>
+          <div className="hm-letters-hero__meta">
+            <span className={`hm-letters-status hm-letters-status--${statusTone(status)}`}>{status}</span>
+            <button
+              type="button"
+              disabled={submittingAdmin || uploading || loading}
+              onClick={() => load({ preserveRemarks: true })}
+            >
+              <RefreshCw size={16} /> Refresh
+            </button>
+          </div>
+        </header>
+
+        {error ? <p className="hm-letters-alert" role="alert">{error}</p> : null}
+        {notice ? <p className="hm-letters-alert hm-letters-alert--ok" role="status">{notice}</p> : null}
+
+        <section className="hm-panel">
+          <div className="hm-row">
+            <div className="hm-letters-identity">
+              <Avatar name={selectedRequest.employee_name} />
+              <div>
+                <h2>{selectedRequest.employee_name || 'Employee'}</h2>
+                <small>{[selectedRequest.employee_id, selectedRequest.email].filter(Boolean).join(' · ') || '—'}</small>
+              </div>
+            </div>
+            <span className={`hm-icon hm-${meta.tone}`}><TypeIcon /></span>
+          </div>
+          <div className="hm-letters-facts">
+            <div><span>Circle</span><b>{selectedRequest.circle || '—'}</b></div>
+            <div><span>Submitted</span><b>{formatDateDDMMYYYY(selectedRequest.created_at, '—')}</b></div>
+            <div><span>Type</span><b>{meta.label}</b></div>
+            <div><span>Letter</span><b>{selectedRequest.hr_document ? 'Uploaded' : 'Not uploaded'}</b></div>
+          </div>
+          {selectedRequest.other_reason ? (
+            <p className="hm-letters-note"><span>Reason</span>{selectedRequest.other_reason}</p>
+          ) : null}
+          <p className="hm-letters-note"><span>Request details</span>{selectedRequest.details || '—'}</p>
+        </section>
+
+        <div className="hm-letters-detail-grid">
+          <section className="hm-panel">
+            <h2>HR response document</h2>
+            {selectedRequest.hr_document ? (
+              <div className="hm-letters-file">
+                <FileText size={18} />
+                <div>
+                  <b>{selectedRequest.hr_document.filename}</b>
+                  <small>Ready for Admin review once submitted</small>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => downloadFile(
+                    `${HR_API_BASE}/noc-applications/${selectedRequest.id}/download`,
+                    selectedRequest.hr_document.filename,
+                  )}
+                >
+                  <Download size={14} /> View
+                </button>
+              </div>
+            ) : (
+              <p className="hm-letters-empty-inline">No letter uploaded yet.</p>
+            )}
+            {responseLocked ? (
+              <p className="hm-letters-empty-inline">Document locked while with Admin / approved.</p>
+            ) : (
+              <label className="hm-letters-upload">
+                <Upload size={15} />
+                {uploading ? 'Uploading…' : 'Upload letter'}
+                <input
+                  type="file"
+                  accept=".pdf,.doc,.docx,.png,.jpg,.jpeg"
+                  hidden
+                  disabled={uploading || submittingAdmin}
+                  onChange={(event) => {
+                    uploadFile(event.target.files?.[0]);
+                    event.target.value = '';
+                  }}
+                />
+              </label>
+            )}
+          </section>
+
+          <section className="hm-panel">
+            <h2>Submit to Admin</h2>
+            {selectedRequest.workflow_status === 'pending_admin' ? (
+              <p className="hm-letters-alert hm-letters-alert--ok" role="status">
+                Waiting for Admin approval. The employee can view the response after approval.
+              </p>
+            ) : selectedRequest.workflow_status === 'approved' ? (
+              <p className="hm-letters-alert hm-letters-alert--ok" role="status">
+                Admin approved. The response is available to the employee.
+              </p>
+            ) : selectedRequest.workflow_status === 'rejected' ? (
+              <p className="hm-letters-alert" role="alert">
+                Admin rejected this submission. Update the document/remarks and submit again. See History for the decision.
+              </p>
+            ) : !selectedRequest.hr_document ? (
+              <p className="hm-letters-empty-inline">Upload the letter first, then submit to Admin.</p>
+            ) : null}
+            <label className="hm-letters-remarks">
+              HR remarks (optional)
+              <textarea
+                rows={4}
+                maxLength={2000}
+                value={remarks}
+                onChange={(event) => setRemarks(event.target.value)}
+                placeholder="Add an update or instructions for the employee."
+                aria-describedby="hr-noc-remarks-help"
+                disabled={responseLocked || submittingAdmin}
+              />
+            </label>
+            <small id="hr-noc-remarks-help">Remarks become visible to the employee after Admin approval.</small>
+            {!responseLocked ? (
+              <button
+                type="button"
+                className="hm-primary hm-letters-submit"
+                disabled={submittingAdmin || uploading || !selectedRequest.can_submit_to_admin}
+                onClick={submitToAdmin}
+              >
+                {submittingAdmin ? 'Submitting…' : 'Submit to Admin for approval'}
+                <ArrowRight size={16} />
+              </button>
+            ) : null}
+          </section>
+        </div>
+      </div>
+    );
+  }
 
   return (
-    <main className="obx hr-noc-layout">
-      <header className="obx-head">
-        <div><button type="button" className="obx-back" onClick={onBack}><ArrowLeft size={16} /> Back to HR</button><h1>Employee letters</h1><p>Prepare letters and track Admin approval.</p></div>
-        <div className="obx-actions"><button type="button" className="obx-btn" onClick={() => { load(); if (tab === 'history') loadHistory(); }} disabled={loading}><RefreshCw size={16} /> Refresh</button></div>
+    <div className="hr-mint hr-mint--letters hr-mint--full">
+      <header className="hm-hero hm-letters-hero">
+        <div>
+          <button type="button" className="hm-crumb" onClick={onBack}>
+            <ChevronLeft size={18} aria-hidden /> Back
+          </button>
+          <h2>Employee letters</h2>
+          <span>Prepare response documents and track Admin approval. Press / to search.</span>
+        </div>
+        <label className="hm-letters-search">
+          <Search size={17} aria-hidden />
+          <input
+            ref={searchRef}
+            type="search"
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            placeholder="Employee, letter type, reason…"
+            aria-label="Search employee letters"
+          />
+        </label>
       </header>
 
-      <div className="obx-tabs" role="tablist" aria-label="NOC sections">
-        <button type="button" role="tab" aria-selected={tab === 'requests'} className={tab === 'requests' ? 'is-active' : ''} onClick={() => setTab('requests')}>Requests</button>
-        <button type="button" role="tab" aria-selected={tab === 'history'} className={tab === 'history' ? 'is-active' : ''} onClick={() => { setTab('history'); loadHistory(historyFilter); }}>History</button>
-      </div>
+      <section className="hm-panel hm-letters-attention" aria-label="Needs attention">
+        <div className="hm-row">
+          <h2>Needs attention</h2>
+          <button
+            type="button"
+            onClick={() => { load(); if (tab === 'history') loadHistory(); }}
+            disabled={loading || historyLoading}
+          >
+            <RefreshCw size={16} /> Refresh
+          </button>
+        </div>
+        <div className="hm-letters-chips">
+          <button
+            type="button"
+            className={filter === 'pending' && tab === 'requests' ? 'is-active' : ''}
+            onClick={() => { setTab('requests'); setFilter('pending'); }}
+          >
+            <Clock3 size={16} /> Pending HR <b>{summary.pending}</b>
+          </button>
+          <button
+            type="button"
+            className={filter === 'pending_admin' && tab === 'requests' ? 'is-active' : ''}
+            onClick={() => { setTab('requests'); setFilter('pending_admin'); }}
+          >
+            <Eye size={16} /> With Admin <b>{summary.pending_admin}</b>
+          </button>
+          <button
+            type="button"
+            className={filter === 'approved' && tab === 'requests' ? 'is-active' : ''}
+            onClick={() => { setTab('requests'); setFilter('approved'); }}
+          >
+            <CheckCircle2 size={16} /> Approved <b>{summary.approved}</b>
+          </button>
+          <button
+            type="button"
+            className={filter === 'rejected' && tab === 'requests' ? 'is-active' : ''}
+            onClick={() => { setTab('requests'); setFilter('rejected'); }}
+          >
+            <XCircle size={16} /> Rejected <b>{summary.rejected}</b>
+          </button>
+        </div>
+      </section>
 
-      {tab === 'history' ? (
-        <>
-          <div className="obx-sep-filters" role="tablist" aria-label="letter history filters">
-            {[['all', 'All'], ['pending', 'Pending'], ['approved', 'Approved'], ['rejected', 'Rejected']].map(([key, label]) => (
+      <div className="hm-letters-toolbar">
+        <div className="hm-letters-tabs" role="tablist" aria-label="Letter sections">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={tab === 'requests'}
+            className={tab === 'requests' ? 'is-active' : ''}
+            onClick={() => setTab('requests')}
+          >
+            Requests
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={tab === 'history'}
+            className={tab === 'history' ? 'is-active' : ''}
+            onClick={() => { setTab('history'); loadHistory(historyFilter); }}
+          >
+            History
+          </button>
+        </div>
+        {tab === 'requests' ? (
+          <div className="hm-letters-filters" role="tablist" aria-label="Letter type filters">
+            <button type="button" className={typeFilter === 'all' ? 'is-active' : ''} onClick={() => setTypeFilter('all')}>
+              All types
+            </button>
+            {TYPE_ORDER.map((key) => {
+              const meta = typeInfo(key);
+              return (
+                <button
+                  key={key}
+                  type="button"
+                  className={typeFilter === key ? 'is-active' : ''}
+                  onClick={() => setTypeFilter(key)}
+                >
+                  <meta.icon size={14} /> {meta.label}
+                </button>
+              );
+            })}
+          </div>
+        ) : (
+          <div className="hm-letters-filters" role="tablist" aria-label="Letter history filters">
+            {HISTORY_FILTERS.map(({ key, label }) => (
               <button
                 key={key}
                 type="button"
@@ -315,58 +561,140 @@ export default function HRNocApplicationRequests({ onBack }) {
               </button>
             ))}
           </div>
-          {error ? <p className="obx-alert" role="alert">{error}</p> : null}
-          {historyLoading ? <p className="obx-loading">Loading history…</p> : (
-            <div className="obx-table-wrap hr-noc-layout__table-wrap">
-              <table className="obx-table hr-noc-layout__table hr-noc-layout__table--history">
-                <thead><tr><th scope="col">Employee</th><th scope="col">Request</th><th scope="col">File</th><th scope="col">Admin decision</th><th scope="col">Decided</th><th scope="col">Actions</th></tr></thead>
-                <tbody>{history.length ? history.map((item) => (
-                  <tr key={item.id}>
-                    <td data-label="Employee"><strong>{item.employee_name || 'Employee'}</strong><span className="obx-sub">{[item.employee_id, item.email].filter(Boolean).join(' · ') || '—'}</span></td>
-                    <td data-label="Request">{item.noc_request_label}</td>
-                    <td data-label="File">{item.hr_document_filename || '—'}</td>
-                    <td data-label="Admin decision"><span className={`obx-pill ${statusClass(item.status)}`}>{item.status}</span>{item.decision_note ? <span className="obx-sub">{item.decision_note}</span> : null}</td>
-                    <td data-label="Decided">{item.decided_by_name || '—'}{item.decided_at ? <span className="obx-sub">{formatDateDDMMYYYY(item.decided_at, '—')}</span> : null}</td>
-                    <td data-label="Actions">{item.hr_download_url ? <button type="button" className="obx-link" onClick={() => downloadFile(item.hr_download_url, item.hr_document_filename)}><Download size={14} /> View file</button> : '—'}</td>
-                  </tr>
-                )) : <tr><td colSpan="6" className="obx-empty">No letter history for this filter.</td></tr>}</tbody>
-              </table>
+        )}
+      </div>
+
+      {tab === 'requests' ? (
+        <div className="hm-letters-status-row" role="tablist" aria-label="Letter request status filters">
+          {STATUS_FILTERS.map(({ key, label }) => (
+            <button
+              key={key}
+              type="button"
+              className={filter === key ? 'is-active' : ''}
+              onClick={() => setFilter(key)}
+            >
+              {label}
+              {typeof summary[key] === 'number' && summary[key] > 0 ? <em>{summary[key]}</em> : null}
+            </button>
+          ))}
+        </div>
+      ) : null}
+
+      {error ? <p className="hm-letters-alert" role="alert">{error}</p> : null}
+
+      {tab === 'history' ? (
+        <section className="hm-panel">
+          <div className="hm-row">
+            <h2>Decision history</h2>
+            <small>{visibleHistory.length} record{visibleHistory.length === 1 ? '' : 's'}</small>
+          </div>
+          {historyLoading ? (
+            <p className="hm-letters-empty-inline" role="status">Loading history…</p>
+          ) : visibleHistory.length === 0 ? (
+            <div className="hm-letters-empty">
+              <FileText size={28} />
+              <div>
+                <b>No letter history for this filter</b>
+                <small>Try another decision status or clear search.</small>
+              </div>
+            </div>
+          ) : (
+            <div className="hm-table hm-letters-table">
+              {visibleHistory.map((item) => (
+                <div key={item.id} className="hm-person hm-letters-row">
+                  <div>
+                    <Avatar name={item.employee_name} />
+                    <div>
+                      <b>{item.employee_name || 'Employee'}</b>
+                      <small>{[item.employee_id, item.email].filter(Boolean).join(' · ') || '—'}</small>
+                    </div>
+                  </div>
+                  <div>
+                    <b>{item.noc_request_label}</b>
+                    <small>{item.hr_document_filename || 'No file'}</small>
+                  </div>
+                  <div>
+                    <span className={`hm-letters-status hm-letters-status--${statusTone(item.status)}`}>{item.status}</span>
+                    {item.decision_note ? <small>{item.decision_note}</small> : null}
+                  </div>
+                  <div>
+                    <b>{item.decided_by_name || '—'}</b>
+                    <small>{formatDateDDMMYYYY(item.decided_at, '—')}</small>
+                  </div>
+                  {item.hr_download_url ? (
+                    <button type="button" onClick={() => downloadFile(item.hr_download_url, item.hr_document_filename)}>
+                      <Download size={14} /> File
+                    </button>
+                  ) : <span />}
+                </div>
+              ))}
             </div>
           )}
-        </>
+        </section>
+      ) : loading ? (
+        <section className="hm-panel">
+          <p className="hm-letters-empty-inline" role="status">Loading employee letters…</p>
+        </section>
+      ) : groupedRequests.length === 0 ? (
+        <section className="hm-panel hm-letters-empty">
+          <FileText size={28} />
+          <div>
+            <b>No employee letters for this filter</b>
+            <small>Try another status, type, or search term.</small>
+          </div>
+          <button type="button" className="hm-primary" onClick={() => { setFilter('all'); setTypeFilter('all'); setSearch(''); }}>
+            Clear filters
+          </button>
+        </section>
       ) : (
-      <>
-      <div className="obx-sep-filters" role="tablist" aria-label="letter request status filters">
-        {STATUS_FILTERS.map(([key, label]) => (
-          <button key={key} type="button" className={filter === key ? 'is-active' : ''} onClick={() => setFilter(key)}>{label}{typeof summary[key] === 'number' && summary[key] > 0 ? <em>{summary[key]}</em> : null}</button>
-        ))}
-      </div>
-      <div className="obx-sep-filters" role="tablist" aria-label="letter request type filters">
-        {TYPE_FILTERS.map(([key, label]) => (
-          <button key={key} type="button" className={typeFilter === key ? 'is-active' : ''} onClick={() => setTypeFilter(key)}>{label}</button>
-        ))}
-      </div>
-      {error ? <p className="obx-alert" role="alert">{error}</p> : null}
-      {loading ? <p className="obx-loading">Loading employee letters…</p> : (
-        <div className="obx-table-wrap hr-noc-layout__table-wrap">
-          <table className="obx-table hr-noc-layout__table hr-noc-layout__table--requests">
-            <thead><tr><th scope="col">Employee</th><th scope="col">Request</th><th scope="col">Submitted</th><th scope="col">Letter</th><th scope="col">Status</th><th scope="col">Actions</th></tr></thead>
-            <tbody>{visibleRequests.length ? visibleRequests.map((request) => {
-              const status = requestStatus(request);
-              return <tr key={request.id}>
-                <td data-label="Employee"><strong>{request.employee_name || 'Employee'}</strong><span className="obx-sub">{[request.employee_id, request.email].filter(Boolean).join(' · ') || '—'}</span></td>
-                <td data-label="Request">{request.request_label}{request.other_reason ? <span className="obx-sub">{request.other_reason}</span> : null}</td>
-                <td data-label="Submitted">{formatDateDDMMYYYY(request.created_at, '—')}</td>
-                <td data-label="Letter">{request.hr_document ? 'Uploaded' : '—'}</td>
-                <td data-label="Status"><span className={`obx-pill ${statusClass(status)}`}>{status}</span></td>
-                <td data-label="Actions"><button type="button" className="obx-btn obx-btn--primary" onClick={() => openDetails(request)}><Eye size={14} /> View details</button></td>
-              </tr>;
-            }) : <tr><td colSpan="6" className="obx-empty">No employee letters for this filter.</td></tr>}</tbody>
-          </table>
-        </div>
+        groupedRequests.map((group) => {
+          const TypeIcon = group.icon;
+          return (
+            <section key={group.id} className="hm-panel" aria-labelledby={`letter-group-${group.id}`}>
+              <div className="hm-row">
+                <div className="hm-letters-group-head">
+                  <span className={`hm-icon hm-${group.tone}`}><TypeIcon /></span>
+                  <div>
+                    <h2 id={`letter-group-${group.id}`}>{group.label}</h2>
+                    <small>{group.items.length} request{group.items.length === 1 ? '' : 's'}</small>
+                  </div>
+                </div>
+              </div>
+              <div className="hm-table hm-letters-table">
+                {group.items.map((request) => {
+                  const status = requestStatus(request);
+                  return (
+                    <button
+                      key={request.id}
+                      type="button"
+                      className="hm-person hm-letters-row"
+                      onClick={() => openDetails(request)}
+                    >
+                      <div>
+                        <Avatar name={request.employee_name} />
+                        <div>
+                          <b>{request.employee_name || 'Employee'}</b>
+                          <small>{[request.employee_id, request.email].filter(Boolean).join(' · ') || '—'}</small>
+                        </div>
+                      </div>
+                      <div>
+                        <b>{request.request_label}</b>
+                        <small>{request.other_reason || formatDateDDMMYYYY(request.created_at, '—')}</small>
+                      </div>
+                      <div>
+                        <b>{request.hr_document ? 'Uploaded' : 'No letter'}</b>
+                        <small>{formatDateDDMMYYYY(request.created_at, '—')}</small>
+                      </div>
+                      <span className={`hm-letters-status hm-letters-status--${statusTone(status)}`}>{status}</span>
+                      <span className="hm-letters-go">Open <ArrowRight size={15} /></span>
+                    </button>
+                  );
+                })}
+              </div>
+            </section>
+          );
+        })
       )}
-      </>
-      )}
-    </main>
+    </div>
   );
 }

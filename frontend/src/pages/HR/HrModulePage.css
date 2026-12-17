@@ -1,0 +1,226 @@
+/* HR module pages share the dashboard palette without styling other roles. */
+.app-layout > .content-area:has(.hr-work) { background: #f5f8fa; }
+.app-layout:has(.hr-work) .header-left .welcome-title.page-heading {
+  font: 600 16px/1.4 Inter, 'Segoe UI', sans-serif;
+  color: #475569;
+  background: none;
+  -webkit-text-fill-color: currentColor;
+}
+.hr-work[class] {
+  --hrm-ink: #10203a;
+  --hrm-green: #007661;
+  --hrm-line: #dfe8ee;
+  --hrm-muted: #52647c;
+  --hr-primary: var(--hrm-green);
+  width: 100%;
+  max-width: 1440px;
+  min-height: 0;
+  box-sizing: border-box;
+  margin: 0 auto;
+  padding: clamp(10px, 1.6vw, 24px);
+  color: var(--hrm-ink);
+  background: transparent;
+  font: 14px/1.5 Inter, 'Segoe UI', sans-serif;
+}
+.hr-work *, .hr-work *::before, .hr-work *::after { box-sizing: border-box; }
+.hr-work .hrm-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 16px;
+  padding: clamp(16px, 2vw, 26px);
+  border: 0;
+  border-radius: 18px;
+  margin: 0 0 16px;
+  background: linear-gradient(110deg,#edf9e7,#e5f6d9 60%,#dff6ef);
+  text-align: left;
+}
+.hr-work .hrm-intro { flex: 1 1 320px; min-width: 0; }
+.hr-work .hrm-back {
+  display: inline-flex; align-items: center; gap: 2px;
+  min-height: 0; width: auto; margin: 0 0 8px; padding: 0;
+  border: 0; border-radius: 0; background: transparent; box-shadow: none;
+  color: #3f6a5e; font: 600 13px/1.4 Inter, 'Segoe UI', sans-serif; cursor: pointer;
+}
+.hr-work .hrm-back:hover:enabled { background: transparent; color: #005847; border-color: transparent; }
+.hr-work .hrm-back:disabled { opacity: .55; cursor: default; }
+.hr-work .hrm-category {
+  display: flex; align-items: center; gap: 6px;
+  font: 650 13px/1.4 Inter, 'Segoe UI', sans-serif; color: #09624f;
+}
+.hr-work .hrm-banner h1 {
+  font: 760 clamp(22px,2.1vw,32px)/1.2 Inter,'Segoe UI',sans-serif;
+  letter-spacing: -.035em; color: var(--hrm-ink); margin: 4px 0 0;
+  overflow-wrap: anywhere;
+}
+.hr-work .hrm-banner p { font: 400 14px/1.5 Inter,'Segoe UI',sans-serif; color: #42576b; margin: 6px 0 0; max-width: 82ch; }
+.hr-work .hrm-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; max-width: 100%; }
+.hr-work .hrm-actions button,
+.hr-work .hrm-banner .obx-btn {
+  display: inline-flex; align-items: center; justify-content: center; gap: 7px;
+  min-height: 40px; width: auto; padding: 8px 13px; margin: 0;
+  color: var(--hrm-green); background: white; border: 1px solid #c7dbd6; border-radius: 9px;
+  font: 600 14px/1.4 Inter,'Segoe UI',sans-serif; cursor: pointer; box-shadow: none;
+}
+.hr-work .hrm-actions button:hover:enabled,
+.hr-work .hrm-banner .obx-btn:hover:enabled { background: #f4fffb; border-color: var(--hrm-green); }
+.hr-work .hrm-actions button:disabled,
+.hr-work .hrm-banner .obx-btn:disabled { opacity: .55; cursor: default; }
+.hr-work :is(button,a,input,select,textarea,summary):focus-visible { outline: 3px solid #2376c9; outline-offset: 2px; }
+@media (max-width: 640px) {
+  .hr-work .hrm-banner { gap: 12px; border-radius: 14px; }
+  .hr-work .hrm-intro { flex-basis: 100%; }
+  .hr-work .hrm-actions { width: 100%; }
+}
+
+/* Shared form and data surfaces */
+.hr-work :is(.ea-section,.obx-panel,.bulk-import-card,.assessment-invite-form,.hr-probation-card,
+.us-card,.hr-admin-request__card,.admin-list-table-wrap,.um-card,.um-choice__card,.orgx-canvas,
+.circle-transfer-filters,.lau-filters,.lx-action,.hr-change-card,.leave-accrual-card,.holiday-card,
+.holiday-picker-card,.ex-doc-share__card,.geo-panel,.location-card,.announcement-card,.geo-analytics__filters) {
+  border: 1px solid var(--hrm-line);
+  border-radius: 16px;
+  background: white;
+  box-shadow: 0 3px 12px #10203a04;
+  min-width: 0;
+}
+.hr-work :is(.location-card,.announcement-card,.leave-accrual-card,.holiday-card)::before { content: none; }
+.hr-work :is(.bulk-import-card,.location-card,.announcement-card,.leave-accrual-card,.hr-probation-card,.hr-change-card,.assessment-invite-form,.holiday-card,.ex-doc-share__card) {
+  padding: clamp(14px,2vw,26px);
+}
+.hr-work :is(.bulk-import-card,.announcement-card,.location-card) > h2,
+.hr-work .leave-accrual-card h3, .hr-work .newsfeed-history h3, .hr-work .results-section h2 {
+  display: flex; align-items: center; gap: 9px; color: var(--hrm-ink);
+  font: 720 19px/1.3 Inter, 'Segoe UI', sans-serif; letter-spacing: -.025em; margin: 0 0 14px;
+}
+.hr-work :is(.circle-transfer-filters,.assessment-invite-form,.search-section,.geo-analytics__filters,
+.newsfeed-form,.us-filters,.ea-field,.oer-field,.hr-admin-request__field,.hr-change-period,.lau-filters,.ex-doc-share__form)
+:is(input:not([type=checkbox],[type=file],[type=radio],[type=hidden]),select,textarea) {
+  min-width: 0; max-width: 100%; min-height: 42px; border-radius: 9px;
+  color: var(--hrm-ink); background-color: white; border: 1px solid #cbd8df;
+  font: 400 14px/1.45 Inter, 'Segoe UI', sans-serif;
+}
+.hr-work :is(.assessment-invite-field,.search-section,.newsfeed-form,.circle-transfer-filters,.us-filters,.ea-field,.lau-filters,.hr-change-period) label,
+.hr-work .oer-field {
+  color: #415269; font: 600 13px/1.45 Inter, 'Segoe UI', sans-serif; letter-spacing: normal; text-transform: none;
+}
+.hr-work :is(.obx-table-wrap,.assessment-invite-table-wrap,.circle-transfer-table-wrap,.lau-table-wrap,.geo-table-wrap,.holiday-table-wrap,.newsfeed-history-table-wrapper,.table-responsive) {
+  border: 1px solid var(--hrm-line); border-radius: 13px; overflow-x: auto; background: white;
+}
+.hr-work table thead th {
+  color: #455970; background: #f4f8fa; font: 650 13px/1.5 Inter, 'Segoe UI', sans-serif;
+  text-transform: none; letter-spacing: normal;
+}
+.hr-work tbody tr:hover { background-color: #f5fbf9; }
+.hr-work :is(.hr-change-empty,.hr-probation-empty,.us-state,.location-empty,.obx-empty,.lau-empty) {
+  padding: 28px 14px; color: var(--hrm-muted); background: #f8fbfc; text-align: center;
+}
+.hr-work :is(.hr-change-filters,.hr-probation-filters,.geo-analytics__tabs,.status-buttons,.obx-tabs,.obx-sep-filters) button {
+  border-radius: 9px; min-height: 38px; font-weight: 600;
+}
+.hr-work :is(.hr-change-filters,.hr-probation-filters,.geo-analytics__tabs,.status-buttons,.obx-tabs,.obx-sep-filters) button:is(.active,.geo-tab--active,.is-active),
+.hr-work .hrm-banner button:is(.obx-btn--primary,.bio-primary,.holiday-edit-mode-btn--active),
+.hr-work button:is(.assessment-invite-submit,.hr-probation-decide-btn,.hr-admin-request__submit,
+.us-search,.orgx-btn:not(.orgx-btn--ghost),.circle-transfer-search-btn,.lau-search-btn,.hr-change-approve,
+.holiday-add-submit-btn,.ex-doc-share__submit,.btn-add-blue,.geo-btn:not(.geo-btn--secondary),.btn-post,.ea-submit,.obx-btn--primary) {
+  color: white; background: var(--hrm-green); border-color: var(--hrm-green);
+  border-radius: 9px; box-shadow: none; font-weight: 600;
+}
+.hr-work .hrm-banner button:is(.obx-btn--primary,.bio-primary,.holiday-edit-mode-btn--active):enabled:hover,
+.hr-work button:is(.assessment-invite-submit,.us-search,.circle-transfer-search-btn,.lau-search-btn,.btn-post,.btn-add-blue,.ex-doc-share__submit,.geo-btn:not(.geo-btn--secondary),.ea-submit,.obx-btn--primary):enabled:hover {
+  background: #005c4c; color: white;
+}
+
+/* Hire and onboard */
+.hr-work.ea-page { --ea-accent: var(--hrm-green); --ea-border: var(--hrm-line); }
+.hr-work .ea-shell { max-width: 1180px; }
+.hr-work .hrm-required { border-radius: 8px; background: white; padding: 7px 12px; color: #415269; font-size: 13px; }
+.hr-work .ea-section h2 span, .hr-work .us-icon, .hr-work .holiday-picker-card__icon {
+  background: #def7ee; color: var(--hrm-green);
+}
+.hr-work.obx { --obx-primary: var(--hrm-green); --obx-text: var(--hrm-ink); --obx-border: var(--hrm-line); }
+.hr-work .oer-form .obx-actions { justify-content: flex-end; }
+.hr-work.bulk-import-page,.hr-work.hr-admin-request { max-width: 960px; }
+.hr-work .bulk-import-card > p:not([class]), .hr-work .hrm-guidance { color: var(--hrm-muted); margin: 0 0 16px; }
+.hr-work .bulk-import-file-label {
+  position: relative; flex-direction: column; padding: 30px 14px; border: 2px dashed #9acbbe;
+  background: #f5fcf9; color: var(--hrm-green); font-weight: 650; gap: 6px; overflow-wrap: anywhere;
+}
+.hr-work .file-input-wrapper { position: relative; }
+.hr-work .bulk-import-file-label input, .hr-work #news-file {
+  display: block; position: absolute; inset: 0; height: 100%; width: 100%; opacity: 0; cursor: pointer;
+}
+.hr-work :is(.bulk-import-file-label,.file-input-wrapper):focus-within { outline: 3px solid #2376c9; }
+.hr-work .bulk-import-file-label small { color: var(--hrm-muted); font-weight: 400; }
+.hr-work .bulk-import-actions { justify-content: flex-end; flex-wrap: wrap; }
+.hr-work .assessment-invite-submit { min-height: 42px; }
+.hr-work .hr-probation-summary, .hr-work .hr-change-summary, .hr-work .hrm-credit-grid {
+  display: grid; grid-template-columns: repeat(4,minmax(0,1fr)); gap: 12px; margin: 0 0 18px;
+}
+.hr-work :is(.hr-probation-summary__chip,.hr-change-chip,.hrm-credit-grid > div,.geo-metric-card) {
+  border-radius: 12px; padding: 14px; min-width: 0; overflow-wrap: anywhere;
+}
+.hr-work :is(.hr-probation-summary__chip,.hr-change-chip).is-hot { background: #e7f8f1; border-color: #bde7d8; }
+.hr-work .hr-probation-summary__chip.is-hot .hr-probation-summary__value { color: var(--hrm-green); }
+
+/* Employee records */
+.hr-work.update-signup-page { --us-accent: var(--hrm-green); }
+.hr-work .us-shell,.hr-work .um-page { max-width: 1040px; }
+.hr-work .um-page--wide { max-width: 1200px; }
+.hr-work .um-choice__card:hover,.hr-work .holiday-picker-card:hover { border-color: #69b9a5; background: #f6fcfa; }
+.hr-work .orgx-stats { display: flex; flex-wrap: wrap; gap: 10px; }
+.hr-work .orgx-stats > span { border-radius: 10px; background: white; border: 1px solid var(--hrm-line); padding: 10px 16px; }
+.hr-work .circle-transfer-filters, .hr-work .geo-analytics__filters { padding: 16px; }
+.hr-work .circle-transfer-filters { grid-template-columns: 1.4fr 1fr 1fr auto; }
+.hr-work .circle-transfer-filters > div { min-width: 0; }
+.hr-work .circle-transfer-search-btn { min-height: 42px; }
+.hr-work .admin-list-filters { padding: 12px; background: white; border-radius: 14px; border: 1px solid var(--hrm-line); }
+
+/* Time, leave and exit */
+.hr-work .lx-action::before { content: none; }
+.hr-work :is(.lp-icon,.lob-icon,.lp-rule-icon) { background: #e0f6ee; color: #007661; box-shadow: none; }
+.hr-work .lx-action:nth-child(2) .lob-icon { background: #e9f1ff; color: #235ac4; }
+.hr-work .lx-action:nth-child(3) .lob-icon { background: #f1edff; color: #6741bb; }
+.hr-work button:is(.lp-btn:not(.is-ghost),.lob-find) {
+  background: var(--hrm-green); color: white; box-shadow: none; border-radius: 9px;
+}
+.hr-work .lx-action-foot .lp-btn { border: 1px solid #c7dbd6; color: var(--hrm-green); background: white; }
+.hr-work .lx-action-foot .lp-btn:hover:enabled { background: #eaf8f2; box-shadow: none; }
+.hr-work .lau-stat-pill.active { background: #e0f6ee; color: #075f50; border-color: #86ceba; }
+.hr-work .lx-subpage :is(.lp-head,.lob-head) { background: #edf9e7; }
+.hr-work.bio-att-page .hrm-banner { margin: 0; }
+.hr-work .hrm-credit-grid > div { background: #f6fafb; border: 1px solid var(--hrm-line); }
+.hr-work .hrm-credit-grid .has-issues { background: #fff7ed; border-color: #fed7aa; }
+.hr-work .hrm-credit-grid > div > div:last-child { font-size: 19px; font-weight: 700; margin-top: 6px; }
+.hr-work .holiday-picker-card--add { border: 1px dashed #77bfa9; background: #effaf6; color: #056451; }
+.hr-work .lau-back-btn, .hr-work .lau-edit-btn:not(.assessment-invite-delete-btn), .hr-work .hr-change-refresh,
+.hr-work .ex-doc-share__btn-add, .hr-work .ex-doc-share__choose-btn, .hr-work .bulk-import-template-btn {
+  color: var(--hrm-green); background: white; border: 1px solid #c7dbd6; border-radius: 9px;
+}
+.hr-work .ex-doc-share__row { background: #f6fafb; border-radius: 12px; }
+.hr-work .obx-sla { border-radius: 14px; }
+
+/* Admin and setup */
+.hr-work .location-container,.hr-work .newsfeed-content { max-width: 1100px; }
+.hr-work .results-section h2 { margin-top: 22px; }
+.hr-work .newsfeed-form { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 16px; }
+.hr-work .newsfeed-form > :not(.hrm-audience) { grid-column: 1 / -1; min-width: 0; }
+.hr-work .newsfeed-send-email-row { background: #f4faf8; padding: 12px; border-radius: 10px; }
+.hr-work .choose-btn { background: #ddf6eb; color: #08634e; }
+.hr-work .geo-metric-value { color: var(--hrm-green); }
+@media (min-width: 950px) {
+  .hr-work .oer-grid { grid-template-columns: repeat(3,minmax(0,1fr)); }
+  .hr-work .location-card { display: grid; grid-template-columns: minmax(300px, 2fr) minmax(0, 3fr); column-gap: 24px; }
+  .hr-work .location-card .results-section { grid-area: 1 / 2 / 3 / 3; margin: 0; padding: 0 0 0 22px; border: 0; border-left: 1px solid var(--hrm-line); min-width: 0; }
+  .hr-work .location-card .input-group { min-width: 0; }
+  .hr-work .location-card .results-section h2 { margin-top: 0; }
+}
+@media (max-width: 860px) {
+  .hr-work :is(.circle-transfer-filters,.assessment-invite-form,.hr-probation-summary,.hr-change-summary,.hrm-credit-grid) { grid-template-columns: repeat(2,minmax(0,1fr)); }
+}
+@media (max-width: 580px) {
+  .hr-work :is(.circle-transfer-filters,.assessment-invite-form,.newsfeed-form,.us-filters,.um-choice,.oer-grid) { grid-template-columns: minmax(0,1fr); }
+  .hr-work .bulk-import-actions button { flex: 1 1 100%; }
+  .hr-work .hrm-credit-grid > div > div:last-child { font-size: 16px; }
+  .hr-work .holiday-header-actions { flex-wrap: wrap; }
+}

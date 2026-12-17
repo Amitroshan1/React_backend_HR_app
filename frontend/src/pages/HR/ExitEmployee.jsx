@@ -1,6 +1,7 @@
+import HrModuleHeader from './HrModuleHeader';
 import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
 import { createPortal } from 'react-dom';
-import { ArrowLeft, Archive, RotateCcw, X } from 'lucide-react';
+import { Archive, RotateCcw, X } from 'lucide-react';
 import { useNavigate, useLocation } from 'react-router-dom';
 import { useRefreshOnNavigate } from '../../hooks/useRefreshOnNavigate';
 import { useAdminVisitNav } from '../../hooks/useAdminVisitNav';
@@ -392,10 +393,6 @@ const ExitEmployee = ({onBack}) => {
     returnToHrExitCard(navigate, 'offboarding');
   };
 
-  const exitBackLabel = sourceFrom === 'archive'
-    ? 'Back to Archive'
-    : (onBack || fromAdmin ? 'Back to Offboarding' : 'Back to Updates');
-
   const resetFilters = () => {
     setEmployeeType('');
     setCircle('');
@@ -405,27 +402,22 @@ const ExitEmployee = ({onBack}) => {
   };
 
   return (
-    <section className="obx" ref={wrapperRef}>
-      <header className="obx-head">
-        <div>
-          <button
-            type="button"
-            className="obx-back"
-            onClick={handleExitBack}
-          >
-            <ArrowLeft size={16} />
-            {exitBackLabel}
-          </button>
-          <h1>Exit an employee</h1>
-          <p>The request goes to Admin. The person stays active until it is approved.</p>
-        </div>
+    <section className="obx hr-work" ref={wrapperRef}>
+      <HrModuleHeader
+        group="exit"
+        title="Exit an employee"
+        onBack={handleExitBack}
+        backLabel="Back"
+        showCategory={false}
+        description="The employee stays active until Admin approves the exit request."
+      >
         <div className="obx-actions">
           <button type="button" className="obx-btn" onClick={() => navigate('/archive-employees', { state: archiveReturnState(onBack ? 'hr-exit' : 'exit-route') })}>
             <Archive size={16} />
             Archive
           </button>
         </div>
-      </header>
+      </HrModuleHeader>
       {error && !showConfirm ? <p className="obx-alert" role="alert">{error}</p> : null}
 
       <div className="obx-toolbar">

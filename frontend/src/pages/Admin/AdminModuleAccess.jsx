@@ -1,6 +1,6 @@
-import { useEffect, useState } from 'react';
+import { createElement, useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { ArrowLeft, Search, ShieldCheck } from 'lucide-react';
+import { ArrowLeft, ArrowRight, Ban, BookOpen, CalendarClock, ChevronRight, Eye, History, ListChecks, Search, ShieldCheck, SlidersHorizontal, UserRound, Users } from 'lucide-react';
 import { getAccessToken } from '../../utils/authSession';
 import { formatDateTime } from '../../utils/dateFormat';
 import './AdminModuleAccess.css';
@@ -30,6 +30,65 @@ function saveAccess(employeeId, version, changes) {
     method: 'PUT', headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ version, changes }),
   });
+}
+
+const accessGuide = [
+  ['default', UserRound, 'Role default', 'Follow the permissions set by the employee’s role.'],
+  ['view', Eye, 'View', 'Read information without making changes.'],
+  ['manage', SlidersHorizontal, 'Manage', 'View and update records within the module.'],
+  ['blocked', Ban, 'Block', 'Deny access even if the role normally allows it.'],
+];
+
+function EmployeeBadge({ employee }) {
+  const initials = employee.name.trim().split(/\s+/).slice(0, 2).map(word => word[0]).join('').toUpperCase();
+  return <span className="ma-avatar" aria-hidden="true">{initials || <UserRound size={18} />}</span>;
+}
+
+function AccessGuide() {
+  return (
+    <div className="ma-guide">
+      <h2><BookOpen aria-hidden />Access levels</h2>
+      <p>Choose a setting for each module after selecting an employee.</p>
+      <dl>
+        {accessGuide.map(([mode, icon, title, description]) => (
+          <div key={mode} className={`ma-level ma-level--${mode}`}>
+            <dt>{createElement(icon, { size: 18, 'aria-hidden': true })}{title}</dt>
+            <dd>{description}</dd>
+          </div>
+        ))}
+      </dl>
+      <p className="ma-note"><CalendarClock size={18} aria-hidden />You can set an expiry date for any custom setting. Access returns to the role default after that date.</p>
+    </div>
+  );
+}
+
+function AccessReview({ record, changes, saving, onBack, onSave, error }) {
+  const dialog = useRef(null);
+  useEffect(() => {
+    dialog.current.showModal();
+  }, []);
+  return (
+    <dialog className="ma-review" ref={dialog} aria-labelledby="ma-review-title"
+      onCancel={event => { event.preventDefault(); if (!saving) onBack(); }}>
+      <h2 id="ma-review-title"><ShieldCheck aria-hidden />Review access changes</h2>
+      <p>{[record.employee.name, record.employee.emp_id, record.employee.department].filter(Boolean).join(' · ')}</p>
+      <div className="ma-review-lines">
+        {changes.map(([key, value]) => (
+          <div key={key}>
+            <h3>{record.modules[key].label}</h3>
+            <div>{selectionLabel(record.modules[key])} <ArrowRight size={15} aria-label="changes to" /> <strong>{selectionLabel(value)}</strong></div>
+            {key === 'admin' && value.mode === 'manage' && <p className="ma-warning">This gives company Admin permissions across all modules available on your plan.</p>}
+          </div>
+        ))}
+      </div>
+      <p>Expiry dates apply through the end of the selected day in IST.</p>
+      {error && <div className="module-access-alert" role="alert">{error}</div>}
+      <div className="module-access-actions">
+        <button type="button" disabled={saving} onClick={onBack}>Back to editing</button>
+        <button type="button" className="module-access-primary" disabled={saving} onClick={onSave}>{saving ? 'Saving…' : 'Save access'}</button>
+      </div>
+    </dialog>
+  );
 }
 
 function AssignedAccess({ onEdit, onRestore, saving, setSaving }) {
@@ -91,7 +150,7 @@ function AssignedAccess({ onEdit, onRestore, saving, setSaving }) {
   return (
     <section className="module-access-card module-access-assigned" aria-label="Assigned access">
       <div className="module-access-editor__heading">
-        <h2>Assigned access</h2>
+        <h2><ListChecks aria-hidden />Assigned access</h2>
         <p>Review saved grants and blocks. Restoring a role default removes that module’s custom setting.</p>
       </div>
       {error && <div className="module-access-alert" role="alert">{error} <button type="button" onClick={() => loadAssignments(null)}>Reload assignments</button></div>}
@@ -100,6 +159,7 @@ function AssignedAccess({ onEdit, onRestore, saving, setSaving }) {
       {assignments.map(({ employee, version, modules }) => (
         <article className="module-access-assignment" key={employee.id}>
           <header>
+            <EmployeeBadge employee={employee} />
             <div>
               <h3>{employee.name}</h3>
               <small>{[employee.emp_id, employee.department, employee.email].filter(Boolean).join(' · ')}</small>
@@ -113,7 +173,7 @@ function AssignedAccess({ onEdit, onRestore, saving, setSaving }) {
                 <li key={key}>
                   <div>
                     <strong>{module.label}</strong>
-                    <small>{ASSIGNED_MODES[module.mode]}{module.expired ? ` · Expired ${module.expires_on}` : module.expires_on ? ` · Until ${module.expires_on}` : ''}</small>
+                    <small><span className={`module-access-status module-access-status--${module.expired ? "expired" : module.mode}`}>{ASSIGNED_MODES[module.mode]}</span>{module.expired ? ` · Expired ${module.expires_on}` : module.expires_on ? ` · Until ${module.expires_on}` : ''}</small>
                     {!module.available && <small>Unavailable on the current plan</small>}
                   </div>
                   {confirming ? (
@@ -223,13 +283,17 @@ export default function AdminModuleAccess() {
     <main className="module-access-page">
       <header className="module-access-page__header">
         <Link to="/admin/mailboxes"><ArrowLeft size={16} /> Company policy</Link>
-        <h1><ShieldCheck size={27} /> Module access</h1>
-        <p>Grant or block multiple modules for an employee in one save.</p>
+        <div className="ma-heading">
+          <div>
+            <h1>Module access</h1>
+            <p>Choose which modules an employee can view or manage.</p>
+          </div>
+          <nav className="module-access-tabs" aria-label="Module access views">
+            <button type="button" aria-pressed={tab === 'search'} disabled={saving} onClick={() => setTab('search')}><Search size={16} aria-hidden />Find employee</button>
+            <button type="button" aria-pressed={tab === 'assigned'} disabled={saving} onClick={() => setTab('assigned')}><ListChecks size={17} aria-hidden />Assigned access</button>
+          </nav>
+        </div>
       </header>
-      <nav className="module-access-tabs" aria-label="Module access views">
-        <button type="button" aria-pressed={tab === 'search'} disabled={saving} onClick={() => setTab('search')}>Find employee</button>
-        <button type="button" aria-pressed={tab === 'assigned'} disabled={saving} onClick={() => setTab('assigned')}>Assigned access</button>
-      </nav>
       {tab === 'assigned' ? <AssignedAccess saving={saving} setSaving={setSaving} onRestore={(updated, previousVersion, key) => {
         if (updated.employee.id === selected && record?.version === previousVersion) {
           setRecord(updated);
@@ -247,26 +311,39 @@ export default function AdminModuleAccess() {
         setTab('search');
       }} /> : <div className="module-access-layout">
         <aside className="module-access-card module-access-people" aria-label="Choose an employee">
-          <h2>Employees</h2>
+          <h2><Users aria-hidden />Employees</h2>
           <label className="module-access-search">
             <Search size={16} aria-hidden="true" />
-            <input type="search" aria-label="Search employees" placeholder="Name, employee ID or email" maxLength={100}
+            <input type="search" aria-label="Search employees" aria-describedby="ma-search-hint" placeholder="Name, employee ID or email" maxLength={100}
               value={search} onChange={(event) => {
                 const value = event.target.value;
                 setSearch(value);
                 if (value.trim() !== term) setResult(null);
               }} />
           </label>
-          {term.length < 2 && <p>Enter at least 2 characters to search.</p>}
+          <p id="ma-search-hint">Enter at least 2 characters to search.</p>
+          {!term && !selected && (
+            <div className="ma-start">
+              <div className="ma-illustration" aria-hidden="true">
+                <span><UserRound size={26} /><i /><i /></span>
+                <Search size={38} />
+              </div>
+              <h3>Find an employee</h3>
+              <p>Select a search result to see current permissions and make changes.</p>
+            </div>
+          )}
+          {list && !list.error && list.employees.length > 0 && <p role="status">{list.employees.length}{list.has_more ? '+' : ''} {list.employees.length === 1 ? 'match' : 'matches'}</p>}
           {listing && <p role="status">Finding employees…</p>}
           {list?.error && <p role="alert">{list.error}</p>}
           {list && !list.error && !list.employees.length && <p>No matching employees.</p>}
           <div className="module-access-people__results">
             {list?.employees.map((employee) => (
               <button key={employee.id} type="button" aria-pressed={selected === employee.id} disabled={saving} onClick={() => chooseEmployee(employee.id)}>
+                <EmployeeBadge employee={employee} />
                 <strong>{employee.name}</strong>
                 <small>{[employee.emp_id, employee.department].filter(Boolean).join(' · ')}</small>
                 <small>{employee.email}</small>
+                <ChevronRight size={16} aria-hidden />
               </button>
             ))}
           </div>
@@ -278,33 +355,36 @@ export default function AdminModuleAccess() {
             setError(''); setRecord(null); setDraft({}); setReview(false); setRefresh((value) => value + 1);
           }}>Reload access</button></div>}
           {message && <p role="status" className="module-access-success">{message}</p>}
-          {!record && !error && <p className="module-access-empty">{selected ? 'Loading employee access…' : 'Select an employee to review their access.'}</p>}
+          {!record && !error && (selected ? <p role="status">Loading employee access…</p> : <AccessGuide />)}
           {record && (
             <>
-              <div className="module-access-editor__heading">
+              <div className="module-access-editor__heading ma-person">
+                <EmployeeBadge employee={record.employee} />
+                <div>
                 <h2>{record.employee.name}</h2>
                 <p>{[record.employee.emp_id, record.employee.department, record.employee.email].filter(Boolean).join(' · ')}</p>
+                </div>
               </div>
               {record.protected ? <p>Company Admin permissions are managed separately.</p> : (
                 <>
-                  <p className="module-access-help">Grants apply company-wide. Manage access allows routine work. Approval, payroll and sensitive-data rules still apply.</p>
-                  <p className="module-access-help">Admin view access includes the dashboard, leave applications and resignations.</p>
+                  <p className="ma-note"><ShieldCheck size={18} aria-hidden />Grants apply company-wide. Approval, payroll and sensitive data restrictions still apply.</p>
                   <div className="module-access-rows">
                     {Object.entries(record.modules).map(([key, module]) => {
                       const selection = draft[key] || module;
                       const disabled = saving || review;
                       return (
-                        <div className="module-access-row" key={key}>
+                        <div className="module-access-row" key={key} data-changed={changes.some(([id]) => id === key)}>
                           <div>
                             <h3>{module.label}</h3>
                             <span className={`module-access-status module-access-status--${module.effective}`}>{EFFECTIVE[module.effective]}</span>
-                            {module.mode !== 'default' && <small>Saved · {selectionLabel(module)}</small>}
+                            {module.mode !== 'default' && <small>{module.expired ? "Expired" : "Saved"} · {selectionLabel(module)}</small>}
                           </div>
                           <label>
                             <span>Access setting</span>
                             <select aria-label={`${module.label} access setting`} value={selection.mode} disabled={disabled} onChange={(event) => change(key, { mode: event.target.value, expires_on: null })}>
                               {Object.entries(MODES).map(([mode, text]) => <option key={mode} value={mode} disabled={!module.available && ['view', 'manage'].includes(mode)}>{text}</option>)}
                             </select>
+                            {key === 'admin' && selection.mode === 'view' && <small>Includes the Admin dashboard, leave applications and resignations.</small>}
                             {key === 'admin' && selection.mode === 'manage' && (
                               <small>Grants company Admin permissions across the company’s available modules.</small>
                             )}
@@ -319,23 +399,20 @@ export default function AdminModuleAccess() {
                       );
                     })}
                   </div>
-                  {review && (
-                    <div className="module-access-review">
-                      <h3>Review access changes</h3>
-                      <ul>{changes.map(([key, value]) => <li key={key}><strong>{record.modules[key].label}</strong> {selectionLabel(record.modules[key])} → {selectionLabel(value)}</li>)}</ul>
-                    </div>
-                  )}
+                  {review && <AccessReview record={record} changes={changes} error={error} saving={saving}
+                    onBack={() => setReview(false)} onSave={save} />}
                   <div className="module-access-actions">
-                    {!!changes.length && <button type="button" disabled={saving} onClick={() => review ? setReview(false) : setDraft({})}>{review ? 'Back to editing' : 'Discard changes'}</button>}
-                    {review
-                      ? <button type="button" className="module-access-primary" disabled={saving} onClick={save}>{saving ? 'Saving…' : 'Save access'}</button>
-                      : <button type="button" className="module-access-primary" disabled={!changes.length} onClick={() => setReview(true)}>Review {changes.length || ''} {changes.length === 1 ? 'change' : 'changes'}</button>}
+                    {!!changes.length && <button type="button" disabled={saving} onClick={() => setDraft({})}>Discard changes</button>}
+                    <button type="button" className="module-access-primary" disabled={!changes.length || saving}
+                      onClick={() => { setError(''); setReview(true); }}>
+                      Review {changes.length || ''} {changes.length === 1 ? 'change' : 'changes'} <ArrowRight size={16} aria-hidden />
+                    </button>
                   </div>
                 </>
               )}
               {!!record.history?.length && (
                 <details className="module-access-history">
-                  <summary>Recent access changes</summary>
+                  <summary><History size={16} aria-hidden /> Recent access changes</summary>
                   {record.history.map((event) => (
                     <div key={event.id}>
                       <strong>{event.actor}</strong> <time dateTime={event.at}>{formatDateTime(event.at)}</time>

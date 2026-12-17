@@ -169,6 +169,7 @@ def _serialize_noc_for_hr(row: NocDepartmentRequest, resignation: Resignation) -
         "department_key": dk,
         "department_label": NOC_DEPT_LABELS.get(dk, dk),
         "status": eff,
+        "cleared": _norm(eff) in NOC_DONE_STATUSES,
         "has_file": has_file,
         "filename": os.path.basename(row.file_path) if has_file else None,
         "requested_at": isoformat_api(row.requested_at) if row.requested_at else None,
@@ -277,6 +278,73 @@ def serialize_separation_detail(resignation: Resignation) -> dict:
             "last_working_day": _serialize_date(resignation.resignation_date) or date.today().isoformat(),
             "resignation_date": _serialize_date(resignation.resignation_date),
         },
+    }
+
+
+def employee_offboarding(admin: Admin) -> dict:
+    """Employee-level checks plus clearance history for this tenant-scoped employee."""
+    from .models.Admin_models import EmployeeExitHistory
+    from .models.exit_interview import ExitInterview
+    from .it import _serialize_emp_assets
+    from .leave_attendence import _serialize_notice
+    from .offboarding_service import (
+        count_pending_leave, count_pending_wfh, count_unreturned_assets,
+        get_latest_fnf_status, get_leave_balance_snapshot,
+    )
+
+    requests = Resignation.query.filter_by(admin_id=admin.id).order_by(Resignation.id.desc()).all()
+    latest = requests[0] if requests else None
+    detail = serialize_separation_detail(latest) if latest else None
+    if latest:
+        detail["notice"] = _serialize_notice(latest, admin)
+
+    previous = []
+    if len(requests) > 1:
+        by_case = {row.id: row for row in requests[1:]}
+        rows = NocDepartmentRequest.query.filter(
+            NocDepartmentRequest.admin_id == admin.id,
+            NocDepartmentRequest.resignation_id.in_(by_case.keys()),
+        ).order_by(NocDepartmentRequest.id).all()
+        grouped = {}
+        for row in rows:
+            case = by_case[row.resignation_id]
+            grouped.setdefault(case.id, []).append(_serialize_noc_for_hr(row, case))
+        previous = [
+            {"resignation_id": case.id, "resignation_date": _serialize_date(case.resignation_date),
+             "manager_status": case.status, "reason": case.reason, "noc_items": grouped.get(case.id, [])}
+            for case in by_case.values()
+        ]
+
+    interview = ExitInterview.query.filter_by(admin_id=admin.id).first()
+    exit_record = None
+    if admin.is_exited:
+        exit_record = EmployeeExitHistory.query.filter_by(admin_id=admin.id).order_by(
+            EmployeeExitHistory.id.desc()
+        ).first()
+    pending = _pending_exit_request(admin)
+    scheduled = {}
+    if pending:
+        from .employee_profile_change_service import _signup_payload
+        scheduled = _signup_payload(pending)
+    exit_date = _serialize_date(exit_record.exit_date) if exit_record else scheduled.get("exit_date")
+    last_day = _serialize_date(exit_record.last_working_day) if exit_record else scheduled.get("last_working_day")
+    return {
+        "separation": detail,
+        "previous": previous,
+        "is_exited": bool(admin.is_exited),
+        "pending_exit": bool(pending),
+        "exit_type": exit_record.exit_type if exit_record else scheduled.get("exit_type") or admin.exit_type,
+        "exit_date": exit_date or _serialize_date(admin.exit_date),
+        "last_working_day": last_day,
+        "fnf_status": get_latest_fnf_status(admin.id),
+        "assets_pending": count_unreturned_assets(admin.id),
+        "it_assignments": len(_serialize_emp_assets(admin)),
+        "leave_pending": count_pending_leave(admin.id),
+        "wfh_pending": count_pending_wfh(admin.id),
+        "leave_balance": get_leave_balance_snapshot(admin.id),
+        "feedback_submitted": bool(interview and interview.submitted_at),
+        "interview_completed": bool(interview and interview.hr_interview_completed),
+        "interview_date": _serialize_date(interview.hr_interview_date) if interview else None,
     }
 
 

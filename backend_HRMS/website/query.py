@@ -957,7 +957,7 @@ def reply_query(query_id):
     if not _can_access_query(admin, query_obj, write=True):
         return jsonify({"success": False, "message": "Unauthorized"}), 403
 
-    data = request.get_json() or {}
+    data = request.get_json(silent=True, force=True) or {}
     reply_text = data.get("reply_text")
 
     if not reply_text:

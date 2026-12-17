@@ -1,6 +1,7 @@
+import HrModuleHeader from './HrModuleHeader';
 import React, { useCallback, useMemo, useState } from 'react';
 import { useRefreshOnNavigate } from '../../hooks/useRefreshOnNavigate';
-import { ArrowLeft, Mail, Plus, Trash2, Send } from 'lucide-react';
+import { Plus, Trash2, Send } from 'lucide-react';
 import { personalEmailValidationError } from '../../utils/emailDomain';
 import './ExEmployeeDocumentSharing.css';
 import { formatDateTimeDDMMYYYY } from '../../utils/dateFormat';
@@ -176,23 +177,10 @@ export function ExEmployeeDocumentSharing({ onBack }) {
   }, [historyRows, historyStatus, historyQuery]);
 
   return (
-    <div className="ex-doc-share">
-      <button type="button" className="ex-doc-share__back" onClick={onBack}>
-        <ArrowLeft size={18} /> Back to Updates
-      </button>
+    <div className="ex-doc-share hr-work">
+      <HrModuleHeader group="exit" title="Ex-employee documents" onBack={onBack}
+        description="Email a secure download link to a former employee. The link expires in 48 hours and opens without an HRMS login." />
       <div className="ex-doc-share__card">
-        <div className="ex-doc-share__header">
-          <div className="ex-doc-share__icon">
-            <Mail size={28} />
-          </div>
-          <div>
-            <h1 className="ex-doc-share__title">Ex-Employee Document Sharing</h1>
-            <p className="ex-doc-share__subtitle">
-              Send a secure download link (48 hours) to a former employee&apos;s email. No HRMS login
-              required for them.
-            </p>
-          </div>
-        </div>
 
         <form className="ex-doc-share__form" onSubmit={handleSubmit}>
           <label className="ex-doc-share__label">

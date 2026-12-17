@@ -34,6 +34,29 @@ import { errorFromApiResponse, getApiErrorMessage, readJsonResponse } from '../.
 import { isLikelyNetworkError, NO_INTERNET_MESSAGE } from '../../utils/networkStatus';
 
 const TAX_REGIME_OPTIONS = ['New Tax Regime', 'Old Tax Regime'];
+const BANK_ACCOUNT_TYPES = ['Savings', 'Current'];
+
+function accountsFormFromProfile(p) {
+  const bank = p.bank || {};
+  return {
+    function: p.function || '',
+    designation: p.designation || '',
+    location: p.location || '',
+    date_of_joining: p.date_of_joining || '',
+    tax_regime: normalizeTaxRegimeLabel(p.tax_regime),
+    pan: p.pan || '',
+    uan: p.uan || '',
+    pf_account_number: p.pf_account_number || '',
+    esi_number: p.esi_number || '',
+    pran: p.pran || '',
+    bank_account_holder: bank.account_holder || '',
+    bank_account_number: bank.bank_account_number || '',
+    bank_name: bank.bank_name || '',
+    bank_ifsc: bank.ifsc_code || '',
+    bank_branch_code: bank.bank_branch_code || '',
+    bank_account_type: bank.account_type || '',
+  };
+}
 const BULK_PAYROLL_MONTHS = [
   'January', 'February', 'March', 'April', 'May', 'June',
   'July', 'August', 'September', 'October', 'November', 'December',
@@ -527,7 +550,6 @@ export const Account = ()  => {
     function: '',
     designation: '',
     location: '',
-    bank_details: '',
     date_of_joining: '',
     tax_regime: '',
     pan: '',
@@ -535,6 +557,12 @@ export const Account = ()  => {
     pf_account_number: '',
     esi_number: '',
     pran: '',
+    bank_account_holder: '',
+    bank_account_number: '',
+    bank_name: '',
+    bank_ifsc: '',
+    bank_branch_code: '',
+    bank_account_type: '',
   });
   const [accountsProfileLoading, setAccountsProfileLoading] = useState(false);
   const [accountsProfileSaving, setAccountsProfileSaving] = useState(false);
@@ -1151,19 +1179,7 @@ export const Account = ()  => {
       }
 
       const p = profileJson.profile || {};
-      setAccountsProfileForm({
-        function: p.function || '',
-        designation: p.designation || '',
-        location: p.location || '',
-        bank_details: p.bank_details || '',
-        date_of_joining: p.date_of_joining || '',
-        tax_regime: normalizeTaxRegimeLabel(p.tax_regime),
-        pan: p.pan || '',
-        uan: p.uan || '',
-        pf_account_number: p.pf_account_number || '',
-        esi_number: p.esi_number || '',
-        pran: p.pran || '',
-      });
+      setAccountsProfileForm(accountsFormFromProfile(p));
       setRegimeOverrideForm({
         tax_regime: normalizeTaxRegimeLabel(p.active_tax_regime_override || p.tax_regime),
         reason: p.active_tax_regime_override ? (p.tax_regime_override_reason || '') : '',
@@ -1796,19 +1812,7 @@ export const Account = ()  => {
         if (cancelled) return;
 
         const p = profileJson.profile || {};
-        setAccountsProfileForm({
-          function: p.function || '',
-          designation: p.designation || '',
-          location: p.location || '',
-          bank_details: p.bank_details || '',
-          date_of_joining: p.date_of_joining || '',
-          tax_regime: p.tax_regime || '',
-          pan: p.pan || '',
-          uan: p.uan || '',
-          pf_account_number: p.pf_account_number || '',
-          esi_number: p.esi_number || '',
-          pran: p.pran || '',
-        });
+        setAccountsProfileForm(accountsFormFromProfile(p));
         if (!profileJson.profile) {
           setAccountsProfileSuccess('No Accounts Profile yet. Fill details and click Save.');
         }
@@ -4531,8 +4535,8 @@ export const Account = ()  => {
                 <p className="tds-rules-note">
                   Rules: {p.regime_label || p.rules_version}
                   {p.employee?.tax_regime
-                    ? ' · Tax regime from Employee Accounts profile'
-                    : ' · Set tax regime in Employee Accounts profile'}
+                    ? ' · Tax regime from pay & statutory details'
+                    : ' · Set tax regime in pay & statutory details'}
                 </p>
               </>
             )}
@@ -7134,15 +7138,65 @@ export const Account = ()  => {
                 <section className="accounts-profile-section">
                   <h5 className="accounts-profile-section__title">Bank &amp; Tax</h5>
                   <div className="accounts-profile-grid accounts-profile-grid--stack">
-                    <div className="input-group accounts-field-full">
-                      <label>Bank Details</label>
-                      <textarea
+                    <div className="input-group">
+                      <label>Account holder</label>
+                      <input
                         className="custom-select"
-                        rows={2}
-                        value={accountsProfileForm.bank_details}
-                        onChange={(e) => setAccountsProfileForm((p) => ({ ...p, bank_details: e.target.value }))}
+                        value={accountsProfileForm.bank_account_holder || ''}
+                        onChange={(e) => setAccountsProfileForm((p) => ({ ...p, bank_account_holder: e.target.value }))}
                         disabled={!canEditAccountsProfile}
-                        placeholder="—"
+                      />
+                    </div>
+                    <div className="input-group">
+                      <label>Account number</label>
+                      <input
+                        className="custom-select accounts-field-mono"
+                        value={accountsProfileForm.bank_account_number || ''}
+                        onChange={(e) => setAccountsProfileForm((p) => ({ ...p, bank_account_number: e.target.value }))}
+                        disabled={!canEditAccountsProfile}
+                      />
+                    </div>
+                    <div className="input-group">
+                      <label>IFSC</label>
+                      <input
+                        className="custom-select accounts-field-mono"
+                        value={accountsProfileForm.bank_ifsc || ''}
+                        onChange={(e) => setAccountsProfileForm((p) => ({ ...p, bank_ifsc: e.target.value.toUpperCase() }))}
+                        disabled={!canEditAccountsProfile}
+                        placeholder="HDFC0001234"
+                        maxLength={11}
+                      />
+                    </div>
+                    <div className="input-group">
+                      <label>Bank name</label>
+                      <input
+                        className="custom-select"
+                        value={accountsProfileForm.bank_name || ''}
+                        onChange={(e) => setAccountsProfileForm((p) => ({ ...p, bank_name: e.target.value }))}
+                        disabled={!canEditAccountsProfile}
+                      />
+                    </div>
+                    <div className="input-group">
+                      <label>Account type</label>
+                      <select
+                        className="custom-select"
+                        value={accountsProfileForm.bank_account_type || ''}
+                        onChange={(e) => setAccountsProfileForm((p) => ({ ...p, bank_account_type: e.target.value }))}
+                        disabled={!canEditAccountsProfile}
+                      >
+                        <option value="">— Select —</option>
+                        {BANK_ACCOUNT_TYPES.map((opt) => (
+                          <option key={opt} value={opt}>{opt}</option>
+                        ))}
+                      </select>
+                    </div>
+                    <div className="input-group">
+                      <label>Branch code</label>
+                      <input
+                        className="custom-select accounts-field-mono"
+                        value={accountsProfileForm.bank_branch_code || ''}
+                        onChange={(e) => setAccountsProfileForm((p) => ({ ...p, bank_branch_code: e.target.value }))}
+                        disabled={!canEditAccountsProfile}
                       />
                     </div>
                     <div className="input-group">
@@ -7246,8 +7300,24 @@ export const Account = ()  => {
                           body: JSON.stringify({
                             admin_id: selectedEmployee.adminId,
                             employee_number: selectedEmployee.id || null,
-                            ...accountsProfileForm,
+                            function: accountsProfileForm.function,
+                            designation: accountsProfileForm.designation,
+                            location: accountsProfileForm.location,
                             date_of_joining: accountsProfileForm.date_of_joining || null,
+                            tax_regime: accountsProfileForm.tax_regime,
+                            pan: accountsProfileForm.pan,
+                            uan: accountsProfileForm.uan,
+                            pf_account_number: accountsProfileForm.pf_account_number,
+                            esi_number: accountsProfileForm.esi_number,
+                            pran: accountsProfileForm.pran,
+                            bank: {
+                              account_holder: accountsProfileForm.bank_account_holder,
+                              bank_account_number: accountsProfileForm.bank_account_number,
+                              bank_name: accountsProfileForm.bank_name,
+                              ifsc_code: accountsProfileForm.bank_ifsc,
+                              bank_branch_code: accountsProfileForm.bank_branch_code,
+                              account_type: accountsProfileForm.bank_account_type,
+                            },
                           }),
                         });
                         const data = await res.json().catch(() => ({}));

@@ -1,5 +1,6 @@
+import HrModuleHeader from './HrModuleHeader';
 import React, { useState, useCallback, useEffect, useRef } from 'react';
-import { ArrowLeft, Search, UserPlus, Users, MapPin, Building2 } from 'lucide-react';
+import { Search, UserPlus, Users, MapPin, Building2 } from 'lucide-react';
 import './UpdateManager.css';
 import { usePersistedView } from '../../hooks/usePersistedView';
 import { useRefreshOnNavigate } from '../../hooks/useRefreshOnNavigate';
@@ -21,16 +22,10 @@ const LEVELS = [
 
 function PageShell({ onBack, backLabel, kicker, title, subtitle, wide, children }) {
   return (
-    <div className="um-shell">
+    <div className="um-shell hr-work">
       <div className={`um-page${wide ? ' um-page--wide' : ''}`}>
-        <button type="button" className="um-back" onClick={onBack}>
-          <ArrowLeft size={16} /> {backLabel}
-        </button>
-        <header className="um-head">
-          <p className="um-kicker">{kicker || 'HR · Updates'}</p>
-          <h1>{title}</h1>
-          {subtitle ? <p className="um-sub">{subtitle}</p> : null}
-        </header>
+        <HrModuleHeader group="people" onBack={onBack} backLabel={backLabel}
+          context={kicker} title={title} description={subtitle} />
         {children}
       </div>
     </div>
@@ -473,8 +468,8 @@ export const UpdateManager = ({ onBack, circleOptions: propCircleOptions, empTyp
     return (
       <PageShell
         onBack={onBack}
-        backLabel="Back to Updates"
-        title="Update Manager"
+        backLabel="Back"
+        title="Update manager"
         subtitle="Assign the approval chain for a whole circle and department, or for one employee."
       >
         <div className="um-choice">

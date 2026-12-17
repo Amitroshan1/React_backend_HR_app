@@ -1,531 +1,246 @@
-.hr-probation-wrapper {
-  padding: 1rem 1rem 2rem;
-  max-width: 1100px;
-  margin: 0 auto;
-}
+.app-layout:has(.hr-mint--probation) .page-heading::after { content: '  /  Probation reviews'; color: #122139; font-weight: 700; white-space: pre; }
 
-.hr-probation-wrapper .btn-back-updates {
-  margin-bottom: 1rem;
+.hm-probation-hero {
+  grid-template-columns: minmax(0, 1.15fr) minmax(240px, 1fr);
+  min-height: 0;
+  padding: 22px 24px;
+  align-items: center;
+}
+.hm-probation-hero h2 { max-width: none; }
+.hm-probation-hero span { display: block; margin-top: 6px; color: #3f6a5e; max-width: 42rem; }
+.hm-probation-hero .hm-crumb {
   display: inline-flex;
   align-items: center;
-  gap: 0.4rem;
-  border: 1px solid #e2e8f0;
-  background: #fff;
-  color: #334155;
-  border-radius: 8px;
-  padding: 0.45rem 0.85rem;
-  cursor: pointer;
-  font-size: 0.9rem;
-}
-
-.hr-probation-wrapper .btn-back-updates:hover {
-  background: #f8fafc;
-  border-color: #cbd5e1;
-}
-
-.hr-probation-card {
-  background: #fff;
-  border: 1px solid #e2e8f0;
-  border-radius: 14px;
-  padding: 1.35rem 1.5rem 1.5rem;
-  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
-}
-
-.hr-probation-header {
-  display: flex;
-  justify-content: space-between;
-  gap: 1rem;
-  align-items: flex-start;
-  margin-bottom: 1.15rem;
-  padding-bottom: 1rem;
-  border-bottom: 1px solid #f1f5f9;
-}
-
-.hr-probation-header h3 {
-  margin: 0 0 0.35rem;
-  font-size: 1.25rem;
-  color: #0f172a;
-  letter-spacing: -0.01em;
-}
-
-.hr-probation-header p {
-  margin: 0;
-  color: #64748b;
-  font-size: 0.9rem;
-  line-height: 1.45;
-  max-width: 52rem;
-}
-
-.hr-probation-refresh {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.4rem;
-  flex-shrink: 0;
-  border: 1px solid #e2e8f0;
-  background: #f8fafc;
-  color: #334155;
-  border-radius: 8px;
-  padding: 0.5rem 0.85rem;
-  cursor: pointer;
-  font-size: 0.88rem;
-  white-space: nowrap;
-}
-
-.hr-probation-refresh:hover:not(:disabled) {
-  background: #eef2ff;
-  border-color: #c7d2fe;
-  color: #4338ca;
-}
-
-.hr-probation-refresh:disabled {
-  opacity: 0.6;
-  cursor: not-allowed;
-}
-
-.hr-probation-alert {
-  display: flex;
-  align-items: flex-start;
-  gap: 0.75rem;
-  margin-bottom: 1rem;
-  padding: 0.85rem 1rem;
-  border-radius: 10px;
-  border: 1px solid #c7d2fe;
-  background: linear-gradient(135deg, #eef2ff 0%, #f8fafc 100%);
-  color: #312e81;
-}
-
-.hr-probation-alert__icon {
-  flex-shrink: 0;
-  width: 2rem;
-  height: 2rem;
-  border-radius: 999px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  background: #4f46e5;
-  color: #fff;
-  font-size: 0.85rem;
-  font-weight: 700;
-}
-
-.hr-probation-alert strong {
-  display: block;
-  margin-bottom: 0.15rem;
-  font-size: 0.95rem;
-}
-
-.hr-probation-alert span {
-  font-size: 0.88rem;
-  color: #4338ca;
-  line-height: 1.4;
-}
-
-.hr-probation-summary {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
-  gap: 0.65rem;
-  margin-bottom: 1rem;
-}
-
-.hr-probation-summary__chip {
-  display: flex;
-  flex-direction: column;
-  gap: 0.2rem;
-  padding: 0.7rem 0.85rem;
-  border-radius: 10px;
-  border: 1px solid #e2e8f0;
-  background: #f8fafc;
-  min-width: 0;
-}
-
-.hr-probation-summary__chip.is-hot {
-  border-color: #c7d2fe;
-  background: #eef2ff;
-}
-
-.hr-probation-summary__chip.is-warn {
-  border-color: #fcd34d;
-  background: #fffbeb;
-}
-
-.hr-probation-summary__chip.is-danger {
-  border-color: #fca5a5;
-  background: #fef2f2;
-}
-
-.hr-probation-summary__label {
-  font-size: 0.75rem;
-  font-weight: 600;
-  letter-spacing: 0.02em;
-  text-transform: uppercase;
-  color: #64748b;
-}
-
-.hr-probation-summary__value {
-  font-size: 1.35rem;
-  font-weight: 700;
-  color: #0f172a;
-  line-height: 1.1;
-}
-
-.hr-probation-summary__chip.is-hot .hr-probation-summary__value {
-  color: #4338ca;
-}
-
-.hr-probation-summary__chip.is-danger .hr-probation-summary__value {
-  color: #b91c1c;
-}
-
-.hr-probation-filters {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.5rem;
-  margin-bottom: 1.1rem;
-}
-
-.hr-probation-filters button {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.4rem;
-  border: 1px solid #e2e8f0;
-  background: #fff;
-  color: #334155;
-  border-radius: 999px;
-  padding: 0.4rem 0.85rem;
-  cursor: pointer;
-  font-size: 0.88rem;
-}
-
-.hr-probation-filters button:hover {
-  border-color: #c7d2fe;
-  background: #f8fafc;
-}
-
-.hr-probation-filters button.active {
-  background: #4f46e5;
-  border-color: #4f46e5;
-  color: #fff;
-}
-
-.hr-probation-filter-count {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  min-width: 1.35rem;
-  height: 1.35rem;
-  padding: 0 0.35rem;
-  border-radius: 999px;
-  font-size: 0.72rem;
-  font-weight: 700;
-  background: #e2e8f0;
-  color: #334155;
-}
-
-.hr-probation-filters button.active .hr-probation-filter-count {
-  background: rgba(255, 255, 255, 0.25);
-  color: #fff;
-}
-
-.hr-probation-filter-count.is-hot {
-  background: #dc2626;
-  color: #fff;
-}
-
-.hr-probation-filters button.active .hr-probation-filter-count.is-hot {
-  background: #fff;
-  color: #b91c1c;
-}
-
-.hr-probation-loading,
-.hr-probation-empty {
-  color: #64748b;
-  padding: 1.5rem 0.25rem;
-  text-align: center;
-}
-
-.hr-probation-error {
-  color: #b91c1c;
-  background: #fef2f2;
-  border: 1px solid #fecaca;
-  border-radius: 8px;
-  padding: 0.65rem 0.85rem;
-  margin-bottom: 0.75rem;
-}
-
-.hr-probation-success {
-  color: #047857;
-  background: #ecfdf5;
-  border: 1px solid #a7f3d0;
-  border-radius: 8px;
-  padding: 0.65rem 0.85rem;
-  margin-bottom: 0.75rem;
-}
-
-.hr-probation-list {
-  display: grid;
-  gap: 0.9rem;
-}
-
-.hr-probation-item {
-  position: relative;
-  border: 1px solid #e2e8f0;
-  border-radius: 12px;
-  padding: 1rem 1.1rem;
-  background: #fff;
-  transition: border-color 0.15s ease, box-shadow 0.15s ease;
-}
-
-.hr-probation-item:hover {
-  border-color: #cbd5e1;
-  box-shadow: 0 4px 12px rgba(15, 23, 42, 0.05);
-}
-
-.hr-probation-item.awaiting-hr {
-  border-color: #a5b4fc;
-  background: linear-gradient(180deg, #eef2ff 0%, #ffffff 48%);
-}
-
-.hr-probation-item.overdue {
-  border-color: #fca5a5;
-  background: #fff7f7;
-}
-
-.hr-probation-item-head {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.5rem 1rem;
-  align-items: center;
-}
-
-.hr-probation-item-head strong {
-  color: #0f172a;
-  font-size: 1.02rem;
-}
-
-.hr-probation-item-head span {
-  color: #64748b;
-  font-size: 0.9rem;
-}
-
-.hr-probation-item-badges {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.4rem;
-  margin-left: auto;
-}
-
-.hr-probation-pill {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.25rem;
-  border-radius: 999px;
-  padding: 0.2rem 0.55rem;
-  font-size: 0.72rem;
-  font-weight: 700;
-  letter-spacing: 0.01em;
-  text-transform: uppercase;
-}
-
-.hr-probation-pill--new {
-  background: #4f46e5;
-  color: #fff;
-}
-
-.hr-probation-pill--admin {
-  background: #fef3c7;
-  color: #92400e;
-}
-
-.hr-probation-pill--overdue {
-  background: #fee2e2;
-  color: #991b1b;
-}
-
-.hr-probation-meta {
-  margin-top: 0.4rem;
-  color: #475569;
-  font-size: 0.9rem;
-}
-
-.hr-probation-feedback {
-  margin: 0.65rem 0 0;
-  padding: 0.75rem 0.85rem;
-  background: #f8fafc;
-  border: 1px solid #e2e8f0;
-  border-radius: 8px;
-  color: #334155;
-  font-size: 0.92rem;
-  line-height: 1.45;
-}
-
-.hr-probation-feedback__label {
-  display: block;
-  margin-bottom: 0.25rem;
-  font-size: 0.72rem;
-  font-weight: 700;
-  text-transform: uppercase;
-  letter-spacing: 0.03em;
-  color: #64748b;
-}
-
-.hr-probation-decide-btn {
-  margin-top: 0.85rem;
-  background: #4f46e5;
-  color: #fff;
-  border: none;
-  border-radius: 8px;
-  padding: 0.55rem 1rem;
-  cursor: pointer;
-  font-weight: 600;
-  font-size: 0.9rem;
-}
-
-.hr-probation-decide-btn:hover {
-  background: #4338ca;
-}
-
-.hr-probation-close-btn {
-  margin-top: 0.85rem;
-  background: #b45309;
-  color: #fff;
-  border: none;
-  border-radius: 8px;
-  padding: 0.55rem 1rem;
-  cursor: pointer;
-  font-weight: 600;
-  font-size: 0.9rem;
-}
-
-.hr-probation-close-btn:hover:not(:disabled) {
-  background: #9a3412;
-}
-
-.hr-probation-close-btn:disabled {
-  opacity: 0.65;
-  cursor: not-allowed;
-}
-
-.hr-probation-decision-form {
-  margin-top: 0.9rem;
-  display: grid;
-  gap: 0.75rem;
-  padding: 0.9rem;
-  border-radius: 10px;
-  border: 1px solid #e2e8f0;
-  background: #f8fafc;
-}
-
-.hr-probation-decision-form label {
-  display: grid;
-  gap: 0.35rem;
-  font-size: 0.9rem;
-  color: #334155;
+  gap: 2px;
+  margin: 0 0 8px;
+  padding: 0;
+  min-height: 0;
+  border: 0;
+  background: transparent;
+  color: #3f6a5e;
+  font-size: 13px;
   font-weight: 600;
 }
-
-.hr-probation-decision-form select,
-.hr-probation-decision-form textarea,
-.hr-probation-decision-form input[type="date"] {
+.hm-probation-hero .hm-crumb:enabled:hover {
+  background: transparent;
+  color: #005847;
+}
+.hm-probation-search { position: relative; display: block; }
+.hm-probation-search svg {
+  position: absolute;
+  left: 12px;
+  top: 50%;
+  transform: translateY(-50%);
+  color: #3f6a5e;
+}
+.hm-probation-search input {
   width: 100%;
-  box-sizing: border-box;
-  border: 1px solid #cbd5e1;
-  border-radius: 8px;
-  padding: 0.55rem 0.7rem;
-  font-size: 0.92rem;
-  font-weight: 400;
-  color: #0f172a;
+  height: 46px;
+  padding-left: 38px;
+  border-radius: 12px;
+  border: 1px solid #c6e4d6;
   background: #fff;
 }
 
-.hr-probation-decision-form select:focus,
-.hr-probation-decision-form textarea:focus,
-.hr-probation-decision-form input[type="date"]:focus {
-  outline: none;
-  border-color: #818cf8;
-  box-shadow: 0 0 0 3px rgba(79, 70, 229, 0.15);
-}
-
-.hr-probation-pending-admin {
-  margin: 0.75rem 0 0;
-  padding: 0.7rem 0.85rem;
-  background: #fffbeb;
-  border: 1px solid #fcd34d;
-  border-radius: 8px;
-  color: #92400e;
-  font-size: 0.9rem;
-  line-height: 1.4;
-}
-
-.hr-probation-actions {
+.hm-probation-attention h2 { margin: 0 0 4px; }
+.hm-probation-chips {
   display: flex;
   flex-wrap: wrap;
-  gap: 0.5rem;
+  gap: 8px;
+  margin-top: 14px;
 }
-
-.hr-probation-actions button {
-  border-radius: 8px;
-  padding: 0.55rem 0.95rem;
-  cursor: pointer;
-  font-size: 0.9rem;
+.hm-probation-chips button {
+  border-radius: 999px;
+  background: #eaf7f1;
+  border-color: #c6e4d6;
+  color: #005847;
 }
-
-.hr-probation-actions button:first-child {
-  border: 1px solid #cbd5e1;
-  background: #fff;
-  color: #334155;
-}
-
-.hr-probation-actions button:last-child {
-  border: none;
-  background: #4f46e5;
+.hm-probation-chips button.is-active,
+.hm-probation-filters button.is-active {
+  background: var(--green);
+  border-color: var(--green);
   color: #fff;
-  font-weight: 600;
+}
+.hm-probation-chips button b,
+.hm-probation-filters button em {
+  margin-left: 6px;
+  background: #fff4d9;
+  color: #82460a;
+  border-radius: 20px;
+  padding: 1px 8px;
+  font-size: 12px;
+  font-style: normal;
+}
+.hm-probation-chips button.is-active b,
+.hm-probation-filters button.is-active em {
+  background: #ffffff2e;
+  color: #fff;
+}
+.hm-probation-filters button em.is-hot { background: #ffedeb; color: #d13d41; }
+.hm-probation-filters button.is-active em.is-hot { background: #fff; color: #b91c1c; }
+
+.hm-probation-filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.hm-probation-filters button {
+  border-radius: 999px;
+  background: #fff;
 }
 
-.hr-probation-actions button:last-child:hover:not(:disabled) {
-  background: #4338ca;
+.hm-probation-alert {
+  margin: 0;
+  padding: 12px 14px;
+  border-radius: 12px;
+  background: #ffedeb;
+  color: #9f2d2d;
+  border: 1px solid #f3c7c4;
+}
+.hm-probation-alert--ok {
+  background: #def7ef;
+  color: #005847;
+  border-color: #b7e4d3;
 }
 
-.hr-probation-actions button:disabled {
-  opacity: 0.65;
-  cursor: not-allowed;
+.hm-probation-empty {
+  display: flex;
+  align-items: center;
+  gap: 14px;
 }
-
-.hr-probation-letter-btn {
+.hm-probation-empty-inline {
+  margin: 0;
+  color: #556478;
+}
+.hm-probation-group-head,
+.hm-probation-identity {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.hm-probation-table { border: 0; display: grid; gap: 12px; }
+.hm-probation-card {
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  padding: 14px;
+  background: #fff;
+}
+.hm-probation-card.is-awaiting {
+  border-color: #b7d4ff;
+  background: linear-gradient(180deg, #f3f8ff 0%, #fff 55%);
+}
+.hm-probation-card.is-overdue {
+  border-color: #f3c7c4;
+  background: #fff8f7;
+}
+.hm-probation-card.is-open {
+  border-color: #7bbda8;
+  box-shadow: 0 8px 24px #1736510a;
+}
+.hm-probation-card__top {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  justify-content: space-between;
+  align-items: center;
+}
+.hm-probation-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.hm-probation-pill {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  margin-top: 8px;
-  padding: 6px 12px;
-  border: 1px solid #cbd5e1;
-  border-radius: 8px;
-  background: #f8fafc;
+  min-height: 26px;
+  padding: 2px 10px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 700;
+}
+.hm-probation-pill--new { background: #e8f2ff; color: #2666cb; }
+.hm-probation-pill--admin { background: #fff4d9; color: #82460a; }
+.hm-probation-pill--overdue { background: #ffedeb; color: #d13d41; }
+
+.hm-probation-facts {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+  margin-top: 14px;
+}
+.hm-probation-facts span,
+.hm-probation-feedback span {
+  display: block;
+  color: #556478;
+  font-size: 12px;
+  font-weight: 600;
+  margin-bottom: 4px;
+}
+.hm-probation-feedback,
+.hm-probation-pending,
+.hm-probation-meta {
+  margin: 12px 0 0;
+  padding: 12px;
+  border-radius: 12px;
+  background: #f5f8fa;
   color: #334155;
-  font-size: 0.85rem;
-  cursor: pointer;
 }
-
-.hr-probation-letter-btn:hover {
-  background: #eef2ff;
-  border-color: #818cf8;
-  color: #3730a3;
+.hm-probation-pending {
+  background: #fff8e8;
+  color: #82460a;
+  border: 1px solid #f0d9a0;
 }
+.hm-probation-meta { background: transparent; padding: 8px 0 0; }
 
-@media (max-width: 640px) {
-  .hr-probation-wrapper {
-    padding: 0.75rem;
-  }
+.hm-probation-form {
+  display: grid;
+  gap: 12px;
+  margin-top: 14px;
+  padding: 14px;
+  border-radius: 12px;
+  background: #f4faf8;
+  border: 1px solid #c6e4d6;
+}
+.hm-probation-form label {
+  display: grid;
+  gap: 6px;
+  color: #556478;
+  font-weight: 600;
+}
+.hm-probation-form :is(select, textarea, input[type='date']) {
+  width: 100%;
+  border: 1px solid #cbd8df;
+  border-radius: 10px;
+  padding: 10px 12px;
+  font: inherit;
+  color: var(--ink);
+  background: #fff;
+}
+.hm-probation-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.hm-probation-decide,
+.hm-probation-secondary,
+.hm-probation-close {
+  margin-top: 12px;
+}
+.hm-probation-secondary {
+  background: #fff;
+  border-color: #c6e4d6;
+}
+.hm-probation-close {
+  background: #fff4d9;
+  border-color: #f0d9a0;
+  color: #82460a;
+}
+.hm-teal { background: #def7ef; color: #007662; }
 
-  .hr-probation-card {
-    padding: 1rem;
-  }
-
-  .hr-probation-header {
-    flex-direction: column;
-  }
-
-  .hr-probation-item-badges {
-    margin-left: 0;
-    width: 100%;
-  }
+@media (max-width: 980px) {
+  .hm-probation-facts { grid-template-columns: 1fr 1fr; }
+}
+@media (max-width: 720px) {
+  .hm-probation-hero { grid-template-columns: 1fr; }
+  .hm-probation-facts { grid-template-columns: 1fr; }
 }

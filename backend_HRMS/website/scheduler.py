@@ -73,7 +73,9 @@ def run_daily_hr_jobs_for_tenant(today, tenant_id, log):
 
     try:
         reminder_summary = run_offboarding_reminders(today, tenant_id=tenant_id)
-        if reminder_summary.get("lwd_reminders_sent"):
+        if any(reminder_summary.get(key) for key in (
+            "lwd_reminders_sent", "noc_reminders_sent", "noc_failed", "noc_unrouted",
+        )):
             log.info("scheduler: offboarding reminders tenant %s %s", tenant_id, reminder_summary)
     except Exception as e:
         log.exception("scheduler: offboarding-reminders failed for tenant %s: %s", tenant_id, e)
@@ -246,6 +248,15 @@ def run_daily_checkout_job():
             from . import db
 
             db.session.rollback()
+
+
+def run_celebration_wishes():
+    if _app is not None:
+        from .celebration_mail import deliver_due
+        from .tenant_jobs import run_for_each_tenant
+
+        with _app.app_context():
+            run_for_each_tenant(deliver_due, logger=_app.logger, label="celebration wishes")
 
 
 def run_return_mail():

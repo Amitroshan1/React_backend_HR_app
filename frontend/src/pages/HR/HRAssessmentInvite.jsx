@@ -1,5 +1,6 @@
+import HrModuleHeader from './HrModuleHeader';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ArrowLeft, Mail, Play, ShieldAlert, Trash2 } from "lucide-react";
+import { Mail, Play, ShieldAlert, Trash2 } from "lucide-react";
 import {
   formatAssessmentQuestionHeading,
   getAssessmentFigureSrc,
@@ -675,19 +676,8 @@ export function HRAssessmentInvite({ onBack, empTypeOptions = [] }) {
 
   if (selected) {
     return (
-      <div className="hr-main-container" style={{ maxWidth: 1200, margin: "0 auto" }}>
-        <div
-          style={{
-            display: "flex",
-            flexWrap: "wrap",
-            alignItems: "center",
-            gap: 10,
-            marginBottom: 12,
-          }}
-        >
-          <button type="button" className="btn-back-updates" onClick={() => setSelected(null)}>
-            <ArrowLeft size={16} /> Back to Invite List
-          </button>
+      <div className="hr-main-container hr-work">
+        <HrModuleHeader group="hire" title="Review submission" onBack={() => setSelected(null)}>
           <button
             type="button"
             className="lau-edit-btn"
@@ -703,7 +693,7 @@ export function HRAssessmentInvite({ onBack, empTypeOptions = [] }) {
             <Mail size={16} aria-hidden />
             {emailingHrReport ? "Sending…" : "Email report to HR"}
           </button>
-        </div>
+        </HrModuleHeader>
         <div
           style={{
             display: "flex",
@@ -715,7 +705,6 @@ export function HRAssessmentInvite({ onBack, empTypeOptions = [] }) {
           }}
         >
           <div style={{ flex: "1 1 260px", minWidth: 0 }}>
-            <h2 style={{ margin: 0 }}>Review Submission</h2>
             <p style={{ color: "#64748b", margin: "8px 0 0" }}>
               {selected.full_name} ({selected.candidate_email})
             </p>
@@ -932,12 +921,9 @@ export function HRAssessmentInvite({ onBack, empTypeOptions = [] }) {
   }
 
   return (
-    <div className="hr-main-container assessment-invite-page">
-      <button type="button" className="btn-back-updates" onClick={onBack}><ArrowLeft size={16} /> Back to Updates</button>
-      <header className="assessment-invite-header">
-        <h2>Assessment Invite</h2>
-        <p>Send 15-minute test links and evaluate submissions.</p>
-      </header>
+    <div className="hr-main-container assessment-invite-page hr-work">
+      <HrModuleHeader group="hire" title="Assessment invite" onBack={onBack}
+        description="Send a 15-minute assessment link and review candidate submissions." />
 
       <form className="assessment-invite-form" onSubmit={handleSend}>
         <div className="assessment-invite-field">

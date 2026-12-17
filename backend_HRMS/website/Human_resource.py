@@ -1668,47 +1668,35 @@ def _profile_completeness_score(admin) -> int:
 @jwt_required()
 @hr_required
 def hr_dashboard_api():
-    today = date.today()
-    current_day = today.day
-    current_month = today.month
+    from .hr_celebrations import celebrations, today_ist
 
-    # 1️⃣ Work Anniversaries (Admin DOJ - only if at least 1 year completed)
-    # Compute a cut-off date one year ago; only employees who joined on this
-    # month/day in a prior year are treated as having a work anniversary.
-    try:
-        one_year_ago = today.replace(year=today.year - 1)
-    except ValueError:
-        # Handle Feb 29 edge case by falling back one year and clamping to Feb 28
-        if current_month == 2 and current_day == 29:
-            one_year_ago = date(today.year - 1, 2, 28)
-        else:
-            one_year_ago = date(today.year - 1, current_month, current_day)
-
+    compact = request.args.get("celebrations") == "summary"
+    today = today_ist()
     enabled_filters = _enabled_non_exited_admin_filters()
-
-    employees_with_anniversaries = Admin.query.filter(
-        db.extract("month", Admin.doj) == current_month,
-        db.extract("day", Admin.doj) == current_day,
-        Admin.doj <= one_year_ago,
-        *enabled_filters,
-    ).all()
+    if compact:
+        events = {"celebrations": celebrations(today, enabled_filters, summary=True)}
+    else:
+        # Retain the original dashboard contract for other clients.
+        same_day = lambda column: (
+            (db.extract("month", column) == today.month) & (db.extract("day", column) == today.day)
+        )
+        anniversaries = db.session.query(Admin, Employee.designation).outerjoin(
+            Employee, Employee.admin_id == Admin.id
+        ).filter(same_day(Admin.doj), db.extract("year", Admin.doj) < today.year, *enabled_filters)
+        birthdays = Employee.query.join(Admin, Employee.admin_id == Admin.id).filter(
+            same_day(Employee.dob), *enabled_filters)
+        events = {
+            "anniversaries": [dict(emp_id=a.emp_id, name=a.first_name, email=a.email,
+                                   doj=a.doj.isoformat(), designation=title) for a, title in anniversaries],
+            "birthdays": [dict(name=e.name, email=e.email, dob=e.dob.isoformat(),
+                               designation=e.designation or None) for e in birthdays],
+        }
 
     # 1️⃣.b Joinings Today (Admin DOJ exactly today, active/non-exited only)
     employees_joining_today = Admin.query.filter(
         Admin.doj == today,
         *enabled_filters,
     ).all()
-
-    # 2️⃣ Birthdays (Employee DOB) — current employees only
-    employees_with_birthdays = (
-        Employee.query.join(Admin, Employee.admin_id == Admin.id)
-        .filter(
-            db.extract("month", Employee.dob) == current_month,
-            db.extract("day", Employee.dob) == current_day,
-            *enabled_filters,
-        )
-        .all()
-    )
 
     # 3️⃣ Total Employees (enabled only — same rules as /search and /employee/search)
     total_employees = Admin.query.filter(*enabled_filters).count()
@@ -1731,17 +1719,6 @@ def hr_dashboard_api():
         .count()
     )
 
-    anniversaries_list = []
-    for e in employees_with_anniversaries:
-        emp_detail = Employee.query.filter_by(admin_id=e.id).first()
-        anniversaries_list.append({
-            "emp_id": e.emp_id,
-            "name": e.first_name,
-            "email": e.email,
-            "doj": e.doj.isoformat() if e.doj else None,
-            "designation": emp_detail.designation if emp_detail else None
-        })
-
     joinings_today_list = []
     for e in employees_joining_today:
         emp_detail = Employee.query.filter_by(admin_id=e.id).first()
@@ -1753,17 +1730,6 @@ def hr_dashboard_api():
             "designation": emp_detail.designation if emp_detail else None
         })
 
-    birthdays_list = [
-        {
-            "name": e.name,
-            "email": e.email,
-            "dob": e.dob.isoformat() if e.dob else None,
-            "designation": e.designation or None
-        }
-        for e in employees_with_birthdays
-    ]
-
-    # Phase 1 dashboard KPIs
     month_start = today.replace(day=1)
     exits_this_month = EmployeeExitHistory.query.filter(
         EmployeeExitHistory.admin_id.in_(tenant_admin_ids()),
@@ -1829,10 +1795,102 @@ def hr_dashboard_api():
             "pending_noc_application_count": pending_noc_application_count,
             "pending_employee_letter_count": pending_employee_letter_count,
         },
-        "anniversaries": anniversaries_list,
-        "birthdays": birthdays_list,
+        **events,
         "joinings_today": joinings_today_list
     }), 200
+
+
+@hr.route("/dashboard/celebrations", methods=["GET"])
+@jwt_required()
+@hr_required
+def hr_celebrations_api():
+    from .hr_celebrations import celebrations, today_ist
+
+    kind = request.args.get("kind", "all")
+    period = request.args.get("period", "today")
+    page = request.args.get("page", type=int) if "page" in request.args else 1
+    if (kind not in ("all", "birthday", "anniversary") or period not in ("today", "upcoming")
+            or not page or not 1 <= page <= 1000000):
+        return jsonify(success=False, message="Invalid celebration filter or page"), 400
+    result = celebrations(
+        today_ist(), _enabled_non_exited_admin_filters(), upcoming=period == "upcoming",
+        kind=kind, page=page, search=request.args.get("search", "").strip()[:100],
+    )
+    from .celebration_mail import add_status
+    from .tenant_context import get_current_tenant_id
+    add_status(get_current_tenant_id(), result["items"])
+    return jsonify(success=True, **result)
+
+
+@hr.route("/dashboard/celebrations/wishes", methods=["GET", "POST"])
+@jwt_required()
+@hr_required
+def celebration_wishes():
+    from sqlalchemy.exc import IntegrityError
+    from . import celebration_mail as mail
+    from .tenant_context import current_admin, get_current_tenant_id
+
+    tid = get_current_tenant_id()
+    actor = current_admin()
+    if request.method == "GET":
+        if request.args.get("history"):
+            page = max(1, request.args.get("page", 1, type=int))
+            query = mail.Wish.query.filter_by(tenant_id=tid).order_by(mail.Wish.id.desc())
+            return jsonify(success=True, items=[mail.summary(w) for w in query.offset((page-1)*10).limit(10)],
+                           total=query.count(), page=page, per_page=10)
+        event = {}
+        if request.args.get("id", type=int):
+            from .hr_celebrations import today_ist
+            event = dict(id=request.args.get("id", type=int), date=today_ist().isoformat())
+            mail.add_status(tid, [event])
+        return jsonify(success=True, **mail.branding(tid), limit=mail.file_limit(), wish=event.get("wish"),
+                       can_send=mail.can_send(actor), styles=mail.STYLES)
+    if not mail.can_send(actor):
+        return jsonify(success=False, message="HR management access is required."), 403
+    if request.content_length and request.content_length > mail.file_limit() + 65536:
+        return jsonify(success=False, message="Attachments exceed the size limit."), 413
+    try:
+        rows = mail.prepare(tid, actor, request.form, request.files.getlist("files"))
+        db.session.add_all(rows)
+        db.session.flush()
+        ids = [w.id for w in rows]
+        immediate = len(rows) == 1 and rows[0].status == "queued"
+        db.session.commit()
+    except ValueError as exc:
+        db.session.rollback()
+        return jsonify(success=False, message=str(exc)), 400
+    except IntegrityError:
+        db.session.rollback()
+        return jsonify(success=False, message="Wishes already exist for a selected celebration. Check history."), 409
+    if immediate:
+        mail.deliver(tid, ids[0])
+    items = [mail.summary(w) for w in mail.Wish.query.filter(
+        mail.Wish.tenant_id == tid, mail.Wish.id.in_(ids)).populate_existing()]
+    return jsonify(success=True, items=items), 201
+
+
+@hr.route("/dashboard/celebrations/wishes/<int:wish_id>/cancel", methods=["POST"])
+@jwt_required()
+@hr_required
+def cancel_celebration_wish(wish_id):
+    from .celebration_mail import can_send, Wish, summary as wish_summary
+    from .datetime_utils import utc_now
+    from .tenant_context import current_admin, get_current_tenant_id
+
+    if not can_send(current_admin()):
+        return jsonify(success=False, message="HR management access is required."), 403
+
+    tid = get_current_tenant_id()
+    row = Wish.query.filter_by(tenant_id=tid, id=wish_id, status="scheduled").first()
+    if not row:
+        return jsonify(success=False, message="This wish is no longer scheduled. Refresh history."), 409
+    row.status = "cancelled"
+    row.reserved = None
+    row.attachments = None
+    row.filenames = []
+    row.updated_at = utc_now()
+    db.session.commit()
+    return jsonify(success=True, wish=wish_summary(row))
 
 
 @hr.route("/dashboard/lifecycle", methods=["GET"])
@@ -1851,12 +1909,16 @@ def hr_dashboard_lifecycle_api():
     today = date.today()
     start_date = today - timedelta(days=days)
     if kind == "new_hires":
+        from sqlalchemy import or_
+
         rows = (
             Admin.query
             .filter(
                 admin_tenant_clause(),
                 Admin.doj >= start_date,
                 Admin.doj <= today,
+                or_(Admin.is_exited == False, Admin.is_exited.is_(None)),
+                or_(Admin.is_active == True, Admin.is_active.is_(None)),
             )
             .order_by(Admin.doj.desc(), Admin.id.desc())
             .all()
@@ -2061,6 +2123,19 @@ def list_active_employees():
     ), 200
 
 
+@hr.route("/employees/<int:admin_id>/offboarding", methods=["GET"])
+@jwt_required()
+@hr_required
+def employee_offboarding_overview(admin_id):
+    """Employee 360 is read-only and includes closed cases and completed exits."""
+    from .separation_hr_service import employee_offboarding
+
+    admin = get_admin_in_tenant(admin_id)
+    if not admin:
+        return jsonify(success=False, message="Employee not found"), 404
+    return jsonify(success=True, **employee_offboarding(admin))
+
+
 @hr.route("/employees/<int:admin_id>/exit-checklist", methods=["GET"])
 @jwt_required()
 @hr_required
@@ -2160,7 +2235,7 @@ def save_hr_separation_remarks(resignation_id):
     detail, message, code = get_separation(resignation_id)
     if not detail:
         return jsonify({"success": False, "message": message}), code
-    payload = request.get_json(silent=True) or {}
+    payload = request.get_json(silent=True, force=True) or {}
     remarks = str(payload.get("remarks") or "").strip()
     if len(remarks) > 2000:
         return jsonify({"success": False, "message": "Remarks must be 2000 characters or fewer."}), 400
@@ -2225,7 +2300,7 @@ def submit_hr_separation_exit(resignation_id):
     admin = current_admin()
     if not admin:
         return jsonify({"success": False, "message": "Unauthorized"}), 401
-    data = request.get_json(silent=True) or {}
+    data = request.get_json(silent=True, force=True) or {}
     remarks = data.get("remarks") or data.get("hr_remarks") or ""
     force_override = bool(data.get("force_override"))
     force_override_reason = (data.get("force_override_reason") or "").strip()
@@ -2325,7 +2400,7 @@ def hr_exit_interview(admin_id):
             }
         ), 200
 
-    data = request.get_json() or {}
+    data = request.get_json(silent=True, force=True) or {}
     hr_date = None
     if data.get("hr_interview_date"):
         hr_date, err = parse_iso_date(data.get("hr_interview_date"), "hr_interview_date")
@@ -2362,7 +2437,7 @@ def update_rehire_policy(admin_id):
     if not row:
         return jsonify({"success": False, "message": "No archive record found"}), 404
 
-    data = request.get_json() or {}
+    data = request.get_json(silent=True, force=True) or {}
     if "rehire_eligible" in data:
         row.rehire_eligible = bool(data.get("rehire_eligible"))
     if "rehire_notes" in data:
@@ -2733,7 +2808,7 @@ def hr_compensation_approve_proposal(proposal_id):
     admin = current_admin()
     if not admin:
         return jsonify({"success": False, "message": "Employee not found"}), 404
-    data = request.get_json(silent=True) or {}
+    data = request.get_json(silent=True, force=True) or {}
     try:
         row = hr_approve_proposal(admin, proposal_id, notes=data.get("notes"))
         return jsonify({"success": True, "proposal": row.to_dict()}), 200
@@ -2750,7 +2825,7 @@ def hr_compensation_reject_proposal(proposal_id):
     admin = current_admin()
     if not admin:
         return jsonify({"success": False, "message": "Employee not found"}), 404
-    data = request.get_json(silent=True) or {}
+    data = request.get_json(silent=True, force=True) or {}
     try:
         row = hr_reject_proposal(admin, proposal_id, notes=data.get("notes"))
         return jsonify({"success": True, "proposal": row.to_dict()}), 200
@@ -2927,7 +3002,7 @@ def hr_compensation_upsert_merit_matrix():
 @jwt_required()
 @hr_required
 def mark_employee_exit():
-    data = request.get_json() or {}
+    data = request.get_json(silent=True, force=True) or {}
 
     email = data.get("employee_email")
     exit_type = parse_exit_type(data.get("exit_type"))
@@ -4852,9 +4927,12 @@ def _mark_admin_pending(rows, admin_id):
 
 
 def _updation_status_expr(column):
-    """Status as the screen shows it (blank is Pending), lower-cased."""
+    """Status as the screen shows it (blank / L1 Approved count as Pending)."""
+    from sqlalchemy import case
+
     trimmed = func.trim(func.coalesce(column, ""))
-    return func.lower(func.coalesce(func.nullif(trimmed, ""), "Pending"))
+    normalized = func.lower(func.coalesce(func.nullif(trimmed, ""), "pending"))
+    return case((normalized == "l1 approved", "pending"), else_=normalized)
 
 
 _UPDATION_SOURCES = (
@@ -4981,7 +5059,15 @@ def list_leave_updation_requests():
             .options(contains_eager(LeaveApplication.admin))
             .filter(admin_tenant_clause())
         )
-        if status != "all":
+        if status == "pending":
+            q = q.filter(
+                db.or_(
+                    db.func.lower(db.func.coalesce(LeaveApplication.status, "")) == "pending",
+                    db.func.lower(LeaveApplication.status) == "l1 approved",
+                    db.func.trim(db.func.coalesce(LeaveApplication.status, "")) == "",
+                )
+            )
+        elif status != "all":
             q = q.filter(db.func.lower(LeaveApplication.status) == status)
         if circle:
             q = q.filter(Admin.circle == circle)
@@ -4998,7 +5084,15 @@ def list_leave_updation_requests():
             .options(contains_eager(WorkFromHomeApplication.admin))
             .filter(admin_tenant_clause())
         )
-        if status != "all":
+        if status == "pending":
+            q_wfh = q_wfh.filter(
+                db.or_(
+                    db.func.lower(db.func.coalesce(WorkFromHomeApplication.status, "")) == "pending",
+                    db.func.lower(WorkFromHomeApplication.status) == "l1 approved",
+                    db.func.trim(db.func.coalesce(WorkFromHomeApplication.status, "")) == "",
+                )
+            )
+        elif status != "all":
             q_wfh = q_wfh.filter(db.func.lower(WorkFromHomeApplication.status) == status)
         if circle:
             q_wfh = q_wfh.filter(Admin.circle == circle)
@@ -5365,7 +5459,7 @@ def update_leave_application_by_hr(leave_id):
     """HR edits a leave. Admin's own edit applies now; others wait for Admin."""
     from .approval_settings import approval_required, maybe_notify_bypass
 
-    payload = request.get_json(silent=True) or {}
+    payload = request.get_json(silent=True, force=True) or {}
     if approval_required("leave_update"):
         from .leave_admin_approval import stage_leave_update
 
@@ -5394,9 +5488,17 @@ def _hr_update_leave(
     lock_attendance_employee(leave_obj.admin_id)
     db.session.refresh(leave_obj, with_for_update=True)
     next_leave_type = (payload.get("leave_type") or leave_obj.leave_type or "").strip()
-    next_status = (payload.get("status") or leave_obj.status or "").strip().title()
-    if next_status not in {"Pending", "Approved", "Rejected"}:
-        return {"success": False, "message": "status must be Pending, Approved or Rejected"}, 400
+    raw_status = (payload.get("status") if "status" in payload else leave_obj.status) or ""
+    next_status = str(raw_status).strip()
+    # Preserve mid-flow manager status; .title() alone breaks "L1 Approved".
+    allowed_leave_statuses = {"Pending", "Approved", "Rejected", "L1 Approved", "Cancelled"}
+    canonical = {s.lower(): s for s in allowed_leave_statuses}
+    next_status = canonical.get(next_status.lower(), next_status.title())
+    if next_status not in allowed_leave_statuses:
+        return {
+            "success": False,
+            "message": "status must be Pending, L1 Approved, Approved, Rejected or Cancelled",
+        }, 400
 
     next_start_date = leave_obj.start_date
     next_end_date = leave_obj.end_date
@@ -5595,7 +5697,7 @@ def update_wfh_application_by_hr(wfh_id):
     """HR edits a WFH request. Admin's own edit applies now; others wait for Admin."""
     from .approval_settings import approval_required, maybe_notify_bypass
 
-    payload = request.get_json(silent=True) or {}
+    payload = request.get_json(silent=True, force=True) or {}
     if approval_required("wfh_update"):
         from .leave_admin_approval import stage_wfh_update
 
@@ -5619,9 +5721,16 @@ def _hr_update_wfh(wfh_id, payload, *, actor=None, actor_email=None, dry_run=Fal
     lock_attendance_employee(wfh_obj.admin_id)
     db.session.refresh(wfh_obj, with_for_update=True)
 
-    next_status = (payload.get("status") or wfh_obj.status or "").strip().title()
-    if next_status not in {"Pending", "Approved", "Rejected"}:
-        return {"success": False, "message": "status must be Pending, Approved or Rejected"}, 400
+    raw_status = (payload.get("status") if "status" in payload else wfh_obj.status) or ""
+    next_status = str(raw_status).strip()
+    allowed_wfh_statuses = {"Pending", "Approved", "Rejected", "L1 Approved", "Cancelled"}
+    canonical = {s.lower(): s for s in allowed_wfh_statuses}
+    next_status = canonical.get(next_status.lower(), next_status.title())
+    if next_status not in allowed_wfh_statuses:
+        return {
+            "success": False,
+            "message": "status must be Pending, L1 Approved, Approved, Rejected or Cancelled",
+        }, 400
 
     next_start_date = wfh_obj.start_date
     next_end_date = wfh_obj.end_date
@@ -7478,11 +7587,25 @@ def search_employee_api_for_asset():
     }), 200
 
 
+@hr.route("/employee/<int:admin_id>/assets/assignments", defaults={"section": "assignments"})
+@hr.route("/employee/<int:admin_id>/assets/loans", defaults={"section": "loans"})
+@hr.route("/employee/<int:admin_id>/assets/export", defaults={"section": "export"})
+@jwt_required()
+@hr_required
+def employee_asset_ledger(admin_id, section):
+    from .employee_assets import asset_page, export_assets
+
+    employee = get_admin_in_tenant(admin_id)
+    if not employee:
+        return jsonify(success=False, message="Employee not found"), 404
+    return export_assets(employee) if section == "export" else asset_page(employee, section)
+
+
 @hr.route("/employee/<int:admin_id>/assets", methods=["GET"])
 @jwt_required()
 @hr_required
 def get_employee_assets(admin_id):
-    employee = Admin.query.get(admin_id)
+    employee = get_admin_in_tenant(admin_id)
     if not employee:
         return jsonify({"success": False, "message": "Employee not found"}), 404
 
@@ -8344,7 +8467,7 @@ def hr_submit_noc_application_to_admin(application_id):
         return jsonify({"success": False, "message": "NOC application not found"}), 404
     from .noc_application_admin_service import submit_noc_application_to_admin
 
-    payload = request.get_json(silent=True)
+    payload = request.get_json(silent=True, force=True)
     if payload is None and not request.get_data():
         payload = {}
     if not isinstance(payload, dict):
@@ -8486,6 +8609,37 @@ def hr_download_noc_department_document(req_id):
         download_name=out["download_name"],
         as_attachment=True,
     )
+
+
+@hr.route("/employee-directory", methods=["GET"])
+@jwt_required()
+@hr_required
+def hr_employee_directory():
+    """Return one dashboard page without loading employee profiles or exit data."""
+    page = request.args.get("page", 1, type=int)
+    if not 1 <= page <= 1000000:
+        return jsonify(success=False, message="Invalid page"), 400
+    query = tenant_admin_query().filter(
+        func.coalesce(Admin.is_active, True) == True,
+        func.coalesce(Admin.is_exited, False) == False,
+    )
+    for key, column in (("circle", Admin.circle), ("emp_type", Admin.emp_type)):
+        value = request.args.get(key, "").strip()
+        if value:
+            query = query.filter(func.lower(column) == value.lower())
+    term = request.args.get("q", "").strip().lower()
+    if term:
+        query = query.filter(or_(
+            func.lower(Admin.first_name).contains(term, autoescape=True),
+            func.lower(Admin.emp_id).contains(term, autoescape=True),
+        ))
+    rows = query.with_entities(
+        Admin.id, Admin.first_name, Admin.email, Admin.emp_id, Admin.circle, Admin.emp_type
+    ).order_by(Admin.first_name, Admin.id).offset((page - 1) * 4).limit(4)
+    return jsonify(success=True, count=query.count(), employees=[
+        dict(id=e.id, name=e.first_name, email=e.email, emp_id=e.emp_id,
+             circle=e.circle, type=e.emp_type) for e in rows
+    ])
 
 
 @hr.route("/employee/search", methods=["GET"])
@@ -9193,7 +9347,7 @@ def hr_probation_decision_route():
     admin = _current_admin()
     if not admin:
         return jsonify({"success": False, "message": "Unauthorized user"}), 401
-    return apply_hr_probation_decision(admin, request.get_json(silent=True))
+    return apply_hr_probation_decision(admin, request.get_json(silent=True, force=True))
 
 
 @hr.route("/probation-reviews/<int:review_id>/close", methods=["POST"])

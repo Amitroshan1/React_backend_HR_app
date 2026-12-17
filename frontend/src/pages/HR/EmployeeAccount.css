@@ -13,7 +13,41 @@
 }
 
 .ea-page, .ea-shell * { box-sizing: border-box; }
+.ea-page--embedded { background: transparent; padding: 0; min-height: 0; }
 .ea-shell { max-width: 1000px; margin: 0 auto; }
+.ea-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 0 0 16px;
+}
+.ea-chip {
+  display: inline-flex;
+  align-items: center;
+  border-radius: 999px;
+  padding: 5px 10px;
+  font: 650 12px/1.2 Inter, system-ui, sans-serif;
+  border: 1px solid #e2e8f0;
+  background: #f8fafc;
+  color: #475569;
+}
+.ea-chip.is-ready { background: #ecfdf5; border-color: #a7f3d0; color: #047857; }
+.ea-chip.is-missing { background: #fff7ed; border-color: #fed7aa; color: #c2410c; }
+.ea-hint {
+  margin: -8px 0 14px;
+  color: var(--ea-muted);
+  font-size: 13px;
+  line-height: 1.45;
+}
+.ea-mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; letter-spacing: .02em; }
+.ea-field > textarea {
+  width: 100%;
+  min-height: 80px;
+  padding: 10px 12px;
+  border: 1px solid #cfd9e6;
+  border-radius: 9px;
+  font: 400 14px/1.4 Inter, system-ui, sans-serif;
+}
 .ea-shell :is(h1,h2,p) { margin: 0; }
 .ea-shell :is(.ea-back, .ea-actions button) {
   display: inline-flex;
@@ -94,6 +128,10 @@
   margin: 0 0 6px;
   font: 600 13px/1.5 Inter, system-ui, sans-serif;
   color: #364860;
+}
+.ea-field > input[readonly] {
+  background: #f8fafc;
+  color: #475569;
 }
 .ea-field > :is(input,select), .ea-field .searchable-designation__control {
   width: 100%;

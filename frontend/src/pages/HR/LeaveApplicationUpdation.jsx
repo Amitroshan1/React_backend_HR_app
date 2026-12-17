@@ -1,3 +1,4 @@
+import HrModuleHeader from './HrModuleHeader';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useRefreshOnNavigate } from "../../hooks/useRefreshOnNavigate";
 import { usePagedList } from "../../hooks/usePagedList";
@@ -46,10 +47,14 @@ const getAuthHeaders = () => {
 
 const STATUS_FILTERS = ["All", "Pending", "Approved", "Rejected"];
 
-const normalizeRequestStatus = (raw) =>
-  String(raw ?? "")
+const normalizeRequestStatus = (raw) => {
+  const value = String(raw ?? "")
     .trim()
     .toLowerCase();
+  // Manager mid-flow and blank rows count as Pending on the HR updation screen.
+  if (!value || value === "l1 approved") return "pending";
+  return value;
+};
 
 const rowKey = (row) =>
   row?.row_key || `${String(row?.request_type || "leave").toLowerCase()}-${row?.id}`;
@@ -443,10 +448,10 @@ export const LeaveApplicationUpdation = ({
 
   if (page === "policy") {
     return (
-      <div className="leave-application-updation-page" ref={pageTopRef}>
+      <div className="leave-application-updation-page hr-work" ref={pageTopRef}>
         <div className="leave-application-updation-shell lx-subpage">
           <button type="button" className="lau-back-btn" onClick={() => openPage("main")}>
-            <ArrowLeft size={16} /> Back to Leave/WFH updation
+            <ArrowLeft size={16} /> Back to requests
           </button>
           <HRLeavePolicyPanel
             onCancel={() => openPage("main")}
@@ -462,10 +467,10 @@ export const LeaveApplicationUpdation = ({
 
   if (page === "approved") {
     return (
-      <div className="leave-application-updation-page" ref={pageTopRef}>
+      <div className="leave-application-updation-page hr-work" ref={pageTopRef}>
         <div className="leave-application-updation-shell lx-subpage is-wide">
           <button type="button" className="lau-back-btn" onClick={() => openPage("main")}>
-            <ArrowLeft size={16} /> Back to Leave/WFH updation
+            <ArrowLeft size={16} /> Back to requests
           </button>
           <HRApprovedLeaves empTypeOptions={empTypeOptions} circleOptions={circleOptions} />
         </div>
@@ -475,10 +480,10 @@ export const LeaveApplicationUpdation = ({
 
   if (page === "onBehalf") {
     return (
-      <div className="leave-application-updation-page" ref={pageTopRef}>
+      <div className="leave-application-updation-page hr-work" ref={pageTopRef}>
         <div className="leave-application-updation-shell lx-subpage">
           <button type="button" className="lau-back-btn" onClick={() => openPage("main")}>
-            <ArrowLeft size={16} /> Back to Leave/WFH updation
+            <ArrowLeft size={16} /> Back to requests
           </button>
           <section className="lob-card">
             <div className="lob-head">
@@ -590,18 +595,13 @@ export const LeaveApplicationUpdation = ({
   }
 
   return (
-    <div className="leave-application-updation-page" ref={pageTopRef}>
+    <div className="leave-application-updation-page hr-work" ref={pageTopRef}>
       <div className="leave-application-updation-shell">
-        <button type="button" className="lau-back-btn" onClick={onBack}>
-          <ArrowLeft size={16} /> Back to Updates
-        </button>
-        <div className="lau-header-card">
-          <h2>Leave/WFH Application Updation</h2>
-          <p>HR can update Leave/WFH dates, reason, and status (leave balances auto-adjust including reversals). HR changes wait for Admin approval; an Admin's own changes apply straight away.</p>
+        <HrModuleHeader group="leave" title="Leave and WFH requests" onBack={onBack}
+          description="Update dates, reasons or status. HR changes need Admin approval. Admin edits apply immediately and leave balances adjust automatically." />
           {initialContext?.status === 'pending' ? (
             <p className="lau-inbox-hint">Showing pending queue from HR Inbox{initialContext.ref_id ? ` — opened ${initialContext.ref_id}` : ''}.</p>
           ) : null}
-        </div>
 
         {pageNotice ? (
           <div className="lx-notice" role="status">
@@ -818,8 +818,10 @@ export const LeaveApplicationUpdation = ({
                   <label>Status</label>
                   <select value={form.status} onChange={(e) => setForm((p) => ({ ...p, status: e.target.value }))}>
                     <option value="Pending">Pending</option>
+                    <option value="L1 Approved">L1 Approved</option>
                     <option value="Approved">Approved</option>
                     <option value="Rejected">Rejected</option>
+                    <option value="Cancelled">Cancelled</option>
                   </select>
                 </div>
                 <div>

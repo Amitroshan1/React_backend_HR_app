@@ -1,6 +1,7 @@
+import HrModuleHeader from './HrModuleHeader';
 import React, { useCallback, useState } from 'react';
 import { useRefreshOnNavigate } from '../../hooks/useRefreshOnNavigate';
-import { ArrowLeft, RefreshCw, CalendarClock } from 'lucide-react';
+import { RefreshCw } from 'lucide-react';
 import './LeaveAccrualSummary.css';
 import { getAccessToken } from "../../utils/authSession";
 
@@ -64,25 +65,19 @@ export const LeaveAccrualSummary = ({ onBack }) => {
   const latest = data.latest_run || {};
 
   return (
-    <div className="leave-accrual-page hr-main-container">
-      <button type="button" className="btn-back-updates" onClick={onBack}>
-        <ArrowLeft size={16} /> Back to Updates
-      </button>
-
+    <div className="leave-accrual-page hr-main-container hr-work">
+      <HrModuleHeader group="leave" title="Leave accrual monitor" onBack={onBack}
+        description="Check the latest leave credits, review previous runs and investigate missed credits.">
+        <button
+          type="button"
+          className="leave-accrual-refresh-btn"
+          onClick={fetchSummary}
+          disabled={loading}
+        >
+          <RefreshCw size={16} /> {loading ? 'Refreshing...' : 'Refresh'}
+        </button>
+      </HrModuleHeader>
       <div className="leave-accrual-card">
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '12px', flexWrap: 'wrap' }}>
-          <h2 style={{ margin: 0, display: 'flex', alignItems: 'center', gap: '8px' }}>
-            <CalendarClock size={22} /> Leave Accrual Monitor
-          </h2>
-          <button
-            type="button"
-            className="leave-accrual-refresh-btn"
-            onClick={fetchSummary}
-            disabled={loading}
-          >
-            <RefreshCw size={16} /> {loading ? 'Refreshing...' : 'Refresh'}
-          </button>
-        </div>
 
         {error && (
           <div style={{ marginTop: '12px', padding: '12px', borderRadius: '8px', background: '#fef2f2', color: '#b91c1c' }}>
@@ -90,24 +85,24 @@ export const LeaveAccrualSummary = ({ onBack }) => {
           </div>
         )}
 
-        <div style={{ marginTop: '16px', display: 'grid', gridTemplateColumns: 'repeat(4, minmax(120px, 1fr))', gap: '10px' }}>
-          <div style={{ padding: '10px', background: '#f8fafc', borderRadius: '8px' }}>
+        <div className="hrm-credit-grid">
+          <div>
             <div style={{ fontSize: '12px', color: '#64748b' }}>Latest Run</div>
-            <div style={{ fontWeight: 600 }}>{data.latest_run_date || '-'}</div>
+            <div>{data.latest_run_date || '-'}</div>
           </div>
-          <div style={{ padding: '10px', background: '#f8fafc', borderRadius: '8px' }}>
+          <div>
             <div style={{ fontSize: '12px', color: '#64748b' }}>PL / CL / Bonus</div>
-            <div style={{ fontWeight: 600 }}>
+            <div>
               {latest.pl_credits ?? 0} / {latest.cl_credits ?? 0} / {latest.pl_bonuses ?? 0}
             </div>
           </div>
-          <div style={{ padding: '10px', background: '#f8fafc', borderRadius: '8px' }}>
+          <div>
             <div style={{ fontSize: '12px', color: '#64748b' }}>Year resets</div>
-            <div style={{ fontWeight: 600 }}>{latest.year_resets ?? 0}</div>
+            <div>{latest.year_resets ?? 0}</div>
           </div>
-          <div style={{ padding: '10px', background: '#fef2f2', borderRadius: '8px' }}>
+          <div className={latest.errors || latest.skips ? 'has-issues' : ''}>
             <div style={{ fontSize: '12px', color: '#64748b' }}>Not credited / errors</div>
-            <div style={{ fontWeight: 600 }}>{latest.skips ?? 0} / {latest.errors ?? 0}</div>
+            <div>{latest.skips ?? 0} / {latest.errors ?? 0}</div>
           </div>
         </div>
 

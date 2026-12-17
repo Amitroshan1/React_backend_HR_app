@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 /**
  * Persists a string "view" id in localStorage and optional URL ?view= param.
@@ -12,7 +12,8 @@ export function usePersistedView({
   searchParamName = "view",
   syncUrl = true,
 }) {
-  const validSet = validViews ? new Set(validViews) : null;
+  // Keep the popstate listener attached during router-triggered renders.
+  const validSet = useMemo(() => validViews ? new Set(validViews) : null, [validViews]);
 
   const normalize = useCallback(
     (raw) => {

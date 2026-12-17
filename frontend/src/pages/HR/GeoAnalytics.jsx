@@ -1,5 +1,6 @@
+import HrModuleHeader from './HrModuleHeader';
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { ArrowLeft, Download, MapPin, AlertTriangle, Activity, Settings, Search, Shield, Wrench, BarChart3, GitCompare, Rocket } from 'lucide-react';
+import { Download, MapPin, AlertTriangle, Activity, Settings, Search, Shield, Wrench, BarChart3, GitCompare, Rocket } from 'lucide-react';
 import './GeoAnalytics.css';
 import { getAccessToken } from "../../utils/authSession";
 
@@ -436,19 +437,9 @@ export const GeoAnalytics = ({ onBack }) => {
   const a = summary?.averages || {};
 
   return (
-    <div className="geo-analytics">
-      <div className="geo-analytics__header">
-        <button type="button" className="geo-analytics__back" onClick={onBack}>
-          <ArrowLeft size={18} /> Back
-        </button>
-        <div>
-          <h2 className="geo-analytics__title">Geo Monitoring &amp; Analytics</h2>
-          <p className="geo-analytics__sub">
-            Operational visibility, audit, tuning, and troubleshooting — does not change punch behavior.
-          </p>
-        </div>
-      </div>
-
+    <div className="geo-analytics hr-work">
+      <HrModuleHeader group="admin" title="Geo monitoring" onBack={onBack}
+        description="Investigate location accuracy and attendance exceptions without changing punch settings." />
       <div className="geo-analytics__filters">
         <label>
           Preset

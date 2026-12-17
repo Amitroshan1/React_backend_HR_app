@@ -1,4 +1,4 @@
-import { getAccessToken } from "./authSession";
+import { getAccessToken } from "./authSession.js";
 /**
  * Secure HRMS file URLs.
  * Private uploads must not be loaded as bare /static/uploads/... (blocked without auth/signature).
@@ -73,8 +73,9 @@ export function withFileCacheBust(url, bustValue = Date.now()) {
 
 /** JWT content URL for a relative upload key or legacy path. */
 export function toAuthContentUrl(pathOrUrl) {
-  if (isAlreadySignedFileUrl(pathOrUrl) || (isSecureApiFileUrl(pathOrUrl) && !isLegacyStaticUploadUrl(pathOrUrl))) {
-    return toPathOnly(pathOrUrl).split("?")[0] + (toPathOnly(pathOrUrl).includes("?") ? "" : "");
+  if (isAlreadySignedFileUrl(pathOrUrl)) return toPathOnly(pathOrUrl).split("#")[0];
+  if (isSecureApiFileUrl(pathOrUrl) && !isLegacyStaticUploadUrl(pathOrUrl)) {
+    return toPathOnly(pathOrUrl).split("?")[0];
   }
   if (isSecureApiFileUrl(pathOrUrl) && pathOrUrl.includes("/api/accounts/file/")) {
     return toPathOnly(pathOrUrl);

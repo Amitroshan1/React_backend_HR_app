@@ -1,5 +1,6 @@
+import HrModuleHeader from './HrModuleHeader';
 import { useCallback, useState } from 'react';
-import { ArrowLeft, Download, RefreshCw, Upload } from 'lucide-react';
+import { Download, RefreshCw, Upload } from 'lucide-react';
 import { useRefreshOnNavigate } from '../../hooks/useRefreshOnNavigate';
 import { formatDateDDMMYYYY } from '../../utils/dateFormat';
 import './offboarding-ui.css';
@@ -142,6 +143,36 @@ export default function SeparationDetail({ resignationId, onBack }) {
     }
   };
 
+  const saveDraftRemarks = async () => {
+    if (submitting) return;
+    setSubmitting(true);
+    setError('');
+    setNotice('');
+    try {
+      const res = await fetch(`${HR_API_BASE}/separations/${resignationId}/remarks`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...authHeaders(),
+        },
+        body: JSON.stringify({ remarks: (remarks || '').trim() }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.success) {
+        throw new Error(data.message || 'Could not save remarks');
+      }
+      setNotice(data.message || 'HR remarks saved.');
+      if (typeof data.hr_remarks === 'string') {
+        setRemarks(data.hr_remarks);
+      }
+      setDetail((prev) => (prev ? { ...prev, hr_remarks: data.hr_remarks ?? remarks } : prev));
+    } catch (err) {
+      setError(err.message || 'Could not save remarks');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
   const submitToAdmin = async () => {
     if (submitting) return;
     if ((remarks || '').trim().length < 10) {
@@ -183,22 +214,15 @@ export default function SeparationDetail({ resignationId, onBack }) {
   };
 
   return (
-    <section className="obx">
-      <header className="obx-head">
-        <div>
-          <button type="button" className="obx-back" onClick={onBack}>
-            <ArrowLeft size={16} />
-            Back to Offboarding
-          </button>
-          <h1>Separation details</h1>
-          <p>Manager decision, NOC clearances, HR remarks, and Admin exit submission.</p>
-        </div>
+    <section className="obx hr-work">
+      <HrModuleHeader group="exit" title="Separation details" onBack={onBack}
+        description="Review the manager decision, NOC clearances and HR remarks before submitting to Admin.">
         <div className="obx-actions">
           <button type="button" className="obx-btn" onClick={load} disabled={loading}>
             <RefreshCw size={16} /> Refresh
           </button>
         </div>
-      </header>
+      </HrModuleHeader>
 
       {error ? <p className="obx-alert" role="alert">{error}</p> : null}
       {notice ? <p className="obx-alert obx-alert--ok" role="status">{notice}</p> : null}
@@ -391,6 +415,14 @@ export default function SeparationDetail({ resignationId, onBack }) {
                   />
                 </label>
                 <div className="obx-actions" style={{ marginTop: 12 }}>
+                  <button
+                    type="button"
+                    className="obx-btn"
+                    disabled={submitting}
+                    onClick={saveDraftRemarks}
+                  >
+                    {submitting ? 'Saving…' : 'Save remarks draft'}
+                  </button>
                   <button
                     type="button"
                     className="obx-btn obx-btn--primary"

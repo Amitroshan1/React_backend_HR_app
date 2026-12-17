@@ -1,14 +1,16 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowLeft, User, Package } from 'lucide-react';
+import {
+  ArrowLeft, User, Package, Clock, CalendarDays, LogOut, Wallet, Mail, MapPin, Building2,
+  ArrowRight, CalendarCheck, Sun, Timer, PencilLine, ChevronUp, History,
+} from 'lucide-react';
 import { formatDateDDMMYYYY } from '../../utils/dateFormat';
 import { hasFeature } from '../../utils/planFeatures';
 import { usePersistedView } from '../../hooks/usePersistedView';
 import { scrollAppToTop } from '../../utils/scrollToTop';
 import { HRApplyLeaveOnBehalf } from './HRApplyLeaveOnBehalf';
 import { CompOffLedger } from '../Leaves/CompOffLedger';
-import { fetchAuthenticatedObjectUrl } from '../../utils/secureFileUrl';
-import { fetchAndOpenAuthenticatedFile } from '../../utils/openBlobFile';
-import { toAuthContentUrl } from '../../utils/secureFileUrl';
+import EmployeeAssets from './EmployeeAssets';
+import EmployeeOffboarding from './EmployeeOffboarding';
 import './HREmployee360.css';
 import '../Leaves/CompOffLedger.css';
 import { getAccessToken } from "../../utils/authSession";
@@ -19,12 +21,12 @@ const E360_TAB_STORAGE_KEY = 'hr_employee_360_tab';
 const E360_TABS = ['profile', 'attendance', 'leave', 'offboarding', 'assets', 'accounts'];
 
 const TABS = [
-  { id: 'profile', label: 'Profile' },
-  { id: 'attendance', label: 'Attendance' },
-  { id: 'leave', label: 'Leave' },
-  { id: 'offboarding', label: 'Offboarding' },
-  { id: 'assets', label: 'Assets' },
-  { id: 'accounts', label: 'Accounts', feature: 'hr_employee_accounts' },
+  { id: 'profile', label: 'Profile', icon: User },
+  { id: 'attendance', label: 'Attendance', icon: Clock },
+  { id: 'leave', label: 'Leave', icon: CalendarDays },
+  { id: 'offboarding', label: 'Offboarding', icon: LogOut },
+  { id: 'assets', label: 'Assets', icon: Package },
+  { id: 'accounts', label: 'Pay & tax', icon: Wallet, feature: 'hr_employee_accounts' },
 ];
 
 function getAuthHeaders() {
@@ -54,6 +56,10 @@ const BALANCE_LEAVE_TYPES = [
   { value: 'casual', label: 'Casual Leave (CL)', key: 'casual_leave_balance' },
   { value: 'compensatory', label: 'Compensatory Leave (Comp Off)', key: 'compensatory_leave_balance' },
 ];
+
+function BalanceDays({ value }) {
+  return <strong>{value ?? '—'} <small>{Number(value) === 1 ? 'day' : 'days'}</small></strong>;
+}
 
 function LeaveTab({ employee }) {
   const [data, setData] = useState(null);
@@ -213,30 +219,13 @@ function LeaveTab({ employee }) {
 
   return (
     <div className="e360-leave">
-      <div className="e360-leave-grid">
-        <div className="e360-stat"><span>Privilege Leave</span><strong>{bal.privilege_leave_balance ?? '—'}</strong></div>
-        <div className="e360-stat"><span>Casual Leave</span><strong>{bal.casual_leave_balance ?? '—'}</strong></div>
-        <button
-          type="button"
-          className="e360-stat e360-stat--clickable"
-          onClick={() => setShowCompOffLedger(true)}
-          aria-label="Open Comp Off details"
-        >
-          <span>Comp Off</span>
-          <strong>{bal.compensatory_leave_balance ?? '—'}</strong>
-          <em className="e360-stat__hint">Tap for details</em>
-        </button>
-      </div>
-
       <section className="e360-leave-balance-edit" aria-label="Update leave balance">
         <div className="e360-leave-balance-edit__head">
-          <div>
-            <h3>Leave Balance for: {employeeLabel}</h3>
-            <p className="e360-muted">Select a leave type below to update its balance</p>
-          </div>
+          <h3>Leave balances</h3>
           <button
             type="button"
             className="e360-leave-balance-edit__toggle"
+            aria-expanded={showBalanceEdit}
             onClick={() => {
               setShowBalanceEdit((v) => !v);
               setBalanceError('');
@@ -247,14 +236,31 @@ function LeaveTab({ employee }) {
               }
             }}
           >
-            {showBalanceEdit ? 'Hide' : 'Update balance'}
+            {showBalanceEdit ? <><ChevronUp size={16} /> Hide editor</> : <><PencilLine size={16} /> Update balance</>}
+          </button>
+        </div>
+
+        <div className="e360-leave-grid">
+          <div className="e360-stat">
+            <CalendarCheck aria-hidden />
+            <div>Privilege leave<BalanceDays value={bal.privilege_leave_balance} /></div>
+          </div>
+          <div className="e360-stat">
+            <Sun aria-hidden />
+            <div>Casual leave<BalanceDays value={bal.casual_leave_balance} /></div>
+          </div>
+          <button type="button" className="e360-stat" onClick={() => setShowCompOffLedger(true)}>
+            <Timer aria-hidden />
+            <span>Comp off<BalanceDays value={bal.compensatory_leave_balance} /></span>
+            <span className="e360-stat-link">View details <ArrowRight size={16} /></span>
           </button>
         </div>
 
         {showBalanceEdit ? (
           <form className="e360-leave-balance-edit__form" onSubmit={handleBalanceUpdate}>
-            {balanceSuccess ? <p className="e360-leave-balance-edit__success">{balanceSuccess}</p> : null}
-            {balanceError ? <p className="e360-error">{balanceError}</p> : null}
+            <h4>Update balance for {employeeLabel}</h4>
+            {balanceSuccess ? <p className="e360-leave-balance-edit__success" role="status">{balanceSuccess}</p> : null}
+            {balanceError ? <p className="e360-error" role="alert">{balanceError}</p> : null}
 
             <div className="e360-leave-balance-edit__fields">
               <label>
@@ -274,7 +280,7 @@ function LeaveTab({ employee }) {
               </label>
 
               <label>
-                New balance
+                New balance (days)
                 <input
                   type="number"
                   min="0"
@@ -305,20 +311,20 @@ function LeaveTab({ employee }) {
                   />
                   <span className="e360-leave-balance-edit__hint">
                     {isAddingCompOff
-                      ? 'Required when adding Comp Off — applies to newly credited day(s).'
-                      : 'Used only when increasing Comp Off balance.'}
+                      ? 'Required for the new credits only.'
+                      : 'Applies only when adding credits.'}
                   </span>
                 </label>
               ) : null}
             </div>
 
             <p className="e360-leave-balance-edit__current">
-              Current {selectedTypeMeta?.label}: <strong>{bal[selectedTypeMeta?.key] ?? '—'}</strong>
+              Current balance <strong>{currentSelected} {currentSelected === 1 ? 'day' : 'days'}</strong>
             </p>
 
             <div className="e360-leave-balance-edit__actions">
               <button type="submit" className="e360-leave-balance-edit__submit" disabled={balanceSaving}>
-                {balanceSaving ? 'Updating…' : 'Update'}
+                {balanceSaving ? 'Saving…' : 'Save balance'}
               </button>
               <button
                 type="button"
@@ -339,6 +345,7 @@ function LeaveTab({ employee }) {
       </section>
 
       <HRApplyLeaveOnBehalf
+        employee360
         adminId={employee.id}
         employeeLabel={employeeLabel}
         onSuccess={loadLeaveData}
@@ -346,7 +353,7 @@ function LeaveTab({ employee }) {
 
       <section className="e360-leave-history" aria-label="Leave history">
         <div className="e360-leave-history__head">
-          <h3>Leave history</h3>
+          <h3><History size={19} aria-hidden /> Leave history</h3>
           {!historyLoading && history.length > 0 ? (
             <span className="e360-leave-history__count">{history.length} request{history.length === 1 ? '' : 's'}</span>
           ) : null}
@@ -364,8 +371,7 @@ function LeaveTab({ employee }) {
               <thead>
                 <tr>
                   <th>Type</th>
-                  <th>From</th>
-                  <th>To</th>
+                  <th>Dates</th>
                   <th>Days</th>
                   <th>Status</th>
                   <th>Reason</th>
@@ -379,11 +385,13 @@ function LeaveTab({ employee }) {
                         {row.leave_type || (row.request_type === 'wfh' ? 'Work From Home' : 'Leave')}
                       </span>
                     </td>
-                    <td>{formatDateDDMMYYYY(row.start_date, '—')}</td>
-                    <td>{formatDateDDMMYYYY(row.end_date, '—')}</td>
-                    <td>
+                    <td className="e360-leave-dates">
+                      {formatDateDDMMYYYY(row.start_date, '—')}
+                      {row.end_date && row.end_date !== row.start_date && ` – ${formatDateDDMMYYYY(row.end_date, '—')}`}
+                    </td>
+                    <td className="e360-leave-days">
                       {row.deducted_days != null && row.deducted_days !== ''
-                        ? row.deducted_days
+                        ? <>{row.deducted_days}<span> {Number(row.deducted_days) === 1 ? 'day' : 'days'}</span></>
                         : '—'}
                     </td>
                     <td>
@@ -401,251 +409,6 @@ function LeaveTab({ employee }) {
           </div>
         )}
       </section>
-    </div>
-  );
-}
-
-function assetImageUrl(path) {
-  if (!path) return null;
-  const raw = String(path).trim();
-  if (!raw) return null;
-  if (/^https?:\/\//i.test(raw) || raw.startsWith('data:')) return raw;
-  if (raw.startsWith('/api/files/')) return raw;
-  const clean = raw.replace(/^\/+/, '').replace(/^static\/uploads\//, '');
-  return clean;
-}
-
-function SecureAssetThumb({ path, alt }) {
-  const [src, setSrc] = useState('');
-  useEffect(() => {
-    let revoke = () => {};
-    let cancelled = false;
-    const key = assetImageUrl(path);
-    if (!key) return undefined;
-    if (/^https?:\/\//i.test(key) || key.startsWith('data:')) {
-      setSrc(key);
-      return undefined;
-    }
-    (async () => {
-      const result = await fetchAuthenticatedObjectUrl(key);
-      if (cancelled) {
-        result.revoke();
-        return;
-      }
-      revoke = result.revoke;
-      setSrc(result.objectUrl || '');
-    })();
-    return () => {
-      cancelled = true;
-      revoke();
-    };
-  }, [path]);
-  if (!src) return null;
-  return (
-    <button
-      type="button"
-      className="e360-asset-card__thumb"
-      onClick={async () => {
-        try {
-          const key = assetImageUrl(path);
-          if (!key) return;
-          if (/^https?:\/\//i.test(key) || key.startsWith('data:')) {
-            window.open(key, '_blank', 'noopener,noreferrer');
-            return;
-          }
-          await fetchAndOpenAuthenticatedFile(toAuthContentUrl(key), {
-            fileName: String(path).split('/').pop() || 'asset',
-          });
-        } catch (e) {
-          alert(e.message || 'Unable to open image');
-        }
-      }}
-    >
-      <img src={src} alt={alt || 'Asset'} />
-    </button>
-  );
-}
-
-function AssetsTab({ employee }) {
-  const [assets, setAssets] = useState([]);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState('');
-
-  useEffect(() => {
-    let cancelled = false;
-    (async () => {
-      setLoading(true);
-      setError('');
-      try {
-        const res = await fetch(`${HR_API_BASE}/employee/${employee.id}/assets`, {
-          headers: getAuthHeaders(),
-        });
-        const json = await res.json().catch(() => ({}));
-        if (cancelled) return;
-        if (res.ok && json.success) {
-          setAssets(json.assets || []);
-        } else {
-          setAssets([]);
-          setError(json.message || 'Failed to load assigned assets');
-        }
-      } catch {
-        if (!cancelled) {
-          setAssets([]);
-          setError('Network error');
-        }
-      } finally {
-        if (!cancelled) setLoading(false);
-      }
-    })();
-    return () => { cancelled = true; };
-  }, [employee.id]);
-
-  if (loading) return <p className="e360-loading">Loading assigned assets…</p>;
-  if (error) return <p className="e360-muted">{error}</p>;
-
-  const activeCount = assets.filter((a) => !a.return_date && String(a.status || '').toLowerCase() !== 'returned').length;
-
-  return (
-    <div className="e360-assets">
-      <div className="e360-assets__head">
-        <div>
-          <h3>Assigned assets</h3>
-          <p className="e360-muted">
-            {assets.length === 0
-              ? 'No company assets are recorded for this employee.'
-              : `${activeCount} active • ${assets.length} total assigned`}
-          </p>
-        </div>
-      </div>
-
-      {assets.length === 0 ? (
-        <div className="e360-assets__empty">
-          <Package size={28} aria-hidden />
-          <p>No assets assigned yet.</p>
-        </div>
-      ) : (
-        <div className="e360-assets__grid">
-          {assets.map((asset) => {
-            const isReturned = Boolean(asset.return_date)
-              || String(asset.status || '').toLowerCase() === 'returned';
-            const images = Array.isArray(asset.images) ? asset.images.filter(Boolean) : [];
-            const metaBits = [
-              asset.category,
-              asset.asset_tag ? `Tag ${asset.asset_tag}` : null,
-              asset.serial_number ? `S/N ${asset.serial_number}` : null,
-              asset.quantity ? `Qty ${asset.quantity}` : null,
-            ].filter(Boolean);
-            return (
-              <article key={asset.id} className="e360-asset-card">
-                <div className="e360-asset-card__head">
-                  <div className="e360-asset-card__icon" aria-hidden>
-                    <Package size={18} />
-                  </div>
-                  <div className="e360-asset-card__title-wrap">
-                    <h4>{asset.name || 'Asset'}</h4>
-                    {asset.description ? <p>{asset.description}</p> : null}
-                    {metaBits.length > 0 ? (
-                      <p className="e360-asset-card__tags">{metaBits.join(' · ')}</p>
-                    ) : null}
-                  </div>
-                  <span className={`e360-asset-status${isReturned ? ' e360-asset-status--returned' : ''}`}>
-                    {isReturned ? 'Returned' : (asset.status || 'Active')}
-                  </span>
-                </div>
-
-                <div className="e360-asset-card__meta">
-                  <div className="e360-row">
-                    <span>Issued</span>
-                    <strong>{formatDateDDMMYYYY(asset.issue_date, '—')}</strong>
-                  </div>
-                  <div className="e360-row">
-                    <span>Return date</span>
-                    <strong>{formatDateDDMMYYYY(asset.return_date, '—')}</strong>
-                  </div>
-                  {asset.source ? (
-                    <div className="e360-row">
-                      <span>Source</span>
-                      <strong>{asset.source === 'it' ? 'IT Inventory' : 'HR Assets'}</strong>
-                    </div>
-                  ) : null}
-                  {asset.remark ? (
-                    <div className="e360-asset-card__remark">
-                      <span>Remark</span>
-                      <p>{asset.remark}</p>
-                    </div>
-                  ) : null}
-                </div>
-
-                {images.length > 0 ? (
-                  <div className="e360-asset-card__images">
-                    {images.map((img, idx) => {
-                      const key = assetImageUrl(img);
-                      if (!key) return null;
-                      return (
-                        <SecureAssetThumb
-                          key={`${asset.id}-${idx}`}
-                          path={img}
-                          alt={`${asset.name || 'Asset'} ${idx + 1}`}
-                        />
-                      );
-                    })}
-                  </div>
-                ) : null}
-              </article>
-            );
-          })}
-        </div>
-      )}
-
-      <p className="e360-muted e360-hint">Read-only view of assets assigned to this employee (HR + IT inventory).</p>
-    </div>
-  );
-}
-
-function OffboardingTab({ employee }) {
-  const [data, setData] = useState(null);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState('');
-
-  useEffect(() => {
-    let cancelled = false;
-    (async () => {
-      try {
-        const res = await fetch(`${HR_API_BASE}/employees/${employee.id}/exit-checklist`, { headers: getAuthHeaders() });
-        const json = await res.json();
-        if (!cancelled) {
-          if (res.ok && json.success) setData(json);
-          else setError(json.message || 'No offboarding data');
-        }
-      } catch {
-        if (!cancelled) setError('Network error');
-      } finally {
-        if (!cancelled) setLoading(false);
-      }
-    })();
-    return () => { cancelled = true; };
-  }, [employee.id]);
-
-  if (loading) return <p className="e360-loading">Loading offboarding status…</p>;
-  if (error) return <p className="e360-muted">{error}</p>;
-
-  const ob = data?.offboarding || {};
-  const lb = data?.leave_balance || {};
-  return (
-    <div className="e360-offboarding">
-      <div className="e360-row"><span>Status</span><strong>{ob.status_label || ob.status || 'Not in separation'}</strong></div>
-      {ob.resignation_date ? <div className="e360-row"><span>Resignation</span><strong>{formatDateDDMMYYYY(ob.resignation_date)}</strong></div> : null}
-      {ob.fnf_status ? <div className="e360-row"><span>F&amp;F</span><strong>{ob.fnf_status}</strong></div> : null}
-      {lb.privilege_leave_balance != null ? (
-        <div className="e360-leave-snapshot">
-          <p>Leave at exit: PL {lb.privilege_leave_balance} • CL {lb.casual_leave_balance} • Comp {lb.compensatory_leave_balance}</p>
-        </div>
-      ) : null}
-      {ob.noc_summary ? (
-        <div className="e360-noc-summary">
-          <p>NOC: {ob.noc_summary.approved ?? 0} approved / {ob.noc_summary.total ?? 0} total</p>
-        </div>
-      ) : null}
     </div>
   );
 }
@@ -680,14 +443,17 @@ function AccountsSummaryTab({ employee }) {
   if (loading) return <p className="e360-loading">Loading accounts summary…</p>;
   if (error) return <p className="e360-muted">{error}</p>;
 
+  const bank = data.bank || {};
   const fields = [
     ['Designation', data.designation],
     ['Location', data.location],
     ['PAN', data.pan],
     ['UAN', data.uan],
     ['PF Account', data.pf_account_number],
-    ['Tax Regime', data.tax_regime],
-    ['Bank Details', data.bank_details],
+    ['Tax regime', data.tax_regime],
+    ['Account', bank.bank_account_number],
+    ['IFSC', bank.ifsc_code],
+    ['Bank', bank.bank_name],
   ];
   return (
     <div className="e360-accounts">
@@ -697,7 +463,7 @@ function AccountsSummaryTab({ employee }) {
           <strong>{val || '—'}</strong>
         </div>
       ))}
-      <p className="e360-muted e360-hint">Read-only summary for HR. Payroll edits are handled in Accounts.</p>
+      <p className="e360-muted e360-hint">Read-only summary. Open Pay &amp; tax to edit bank, PAN, and tax regime.</p>
     </div>
   );
 }
@@ -759,28 +525,25 @@ export const HREmployee360 = ({
     };
   }, [employee?.id]);
 
+  const panelClass = { profile: 'e360-profile', leave: 'e360-leave-panel', assets: 'e360-ledger', offboarding: 'e360-exit' }[activeTab] || '';
   const noopBack = () => {};
+  const initials = employee.name?.trim().split(/\s+/).slice(0, 2).map(word => word[0]).join('').toUpperCase();
 
   return (
     <div className="e360-page">
-      <button type="button" className="e360-back" onClick={onBack}>
-        <ArrowLeft size={16} strokeWidth={2.25} aria-hidden />
-        <span>Back to Search</span>
-      </button>
-
       <header className="e360-hero">
+        <button type="button" className="e360-back" onClick={onBack}>
+          <ArrowLeft size={17} aria-hidden /> Back
+        </button>
         <div className="e360-hero__avatar" aria-hidden>
-          <User size={28} strokeWidth={2} />
+          {initials || <User size={24} />}
         </div>
         <div className="e360-hero__main">
-          <h1>{employee.name}</h1>
-          <p>
-            {employee.emp_id ? <span className="e360-hero__id">{employee.emp_id}</span> : null}
-            {employee.email}
-            <span className="e360-hero__sep">•</span>
-            {employee.circle} ({employee.type})
-          </p>
+          <h1>{employee.name || 'Employee'} {employee.emp_id && <span>{employee.emp_id}</span>}</h1>
+          {employee.email && <p><Mail size={15} aria-hidden />{employee.email}</p>}
         </div>
+        {employee.circle && <div className="e360-detail"><MapPin size={18} aria-hidden /><div>Circle<strong>{employee.circle}</strong></div></div>}
+        {employee.type && <div className="e360-detail"><Building2 size={18} aria-hidden /><div>Department<strong>{employee.type}</strong></div></div>}
       </header>
 
       <div className="e360-tabs" role="tablist" aria-label="Employee sections">
@@ -793,12 +556,12 @@ export const HREmployee360 = ({
             className={`e360-tab${activeTab === tab.id ? ' is-active' : ''}`}
             onClick={() => setActiveTab(tab.id)}
           >
-            {tab.label}
+            <tab.icon size={17} aria-hidden /> {tab.label}
           </button>
         ))}
       </div>
 
-      <div className="e360-panel">
+      <div className={`e360-panel ${panelClass}`}>
         {activeTab === 'profile' && ProfileView ? (
           <ProfileView employee={employee} onBack={noopBack} embedded />
         ) : null}
@@ -806,8 +569,8 @@ export const HREmployee360 = ({
           <AttendanceView employee={employee} onBack={noopBack} embedded />
         ) : null}
         {activeTab === 'leave' ? <LeaveTab employee={employee} /> : null}
-        {activeTab === 'offboarding' ? <OffboardingTab employee={employee} /> : null}
-        {activeTab === 'assets' ? <AssetsTab employee={employee} /> : null}
+        {activeTab === 'offboarding' ? <EmployeeOffboarding key={employee.id} employee={employee} /> : null}
+        {activeTab === 'assets' ? <EmployeeAssets key={employee.id} employee={employee} onExit={visibleIds.includes('offboarding') ? () => setActiveTab('offboarding') : null} /> : null}
         {activeTab === 'accounts' && AccountsView ? (
           <AccountsView employee={employee} onBack={noopBack} embedded />
         ) : null}

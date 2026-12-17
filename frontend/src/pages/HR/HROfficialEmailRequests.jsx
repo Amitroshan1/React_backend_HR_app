@@ -1,5 +1,6 @@
+import HrModuleHeader from './HrModuleHeader';
 import { useCallback, useState } from 'react';
-import { ArrowLeft, MailPlus, RefreshCw, Send, UserPlus } from 'lucide-react';
+import { MailPlus, RefreshCw, Send, UserPlus } from 'lucide-react';
 import { useRefreshOnNavigate } from '../../hooks/useRefreshOnNavigate';
 import { useNotificationRequest } from '../Notifications/useNotificationRequest';
 import { formatDateDDMMYYYY } from '../../utils/dateFormat';
@@ -87,21 +88,15 @@ export default function HROfficialEmailRequests({ onBack, onSignupWithEmail }) {
   };
 
   return (
-    <section className="obx">
-      <header className="obx-head">
-        <div>
-          <button type="button" className="obx-back" onClick={onBack}>
-            <ArrowLeft size={16} /> Back
-          </button>
-          <h1>Generate email ID</h1>
-          <p>Send candidate details to IT. When IT generates the email, use Sign Up next to it to start Recruitment.</p>
-        </div>
+    <section className="obx hr-work">
+      <HrModuleHeader group="hire" title="Generate email ID" onBack={onBack}
+        description="Request an address from IT, then select Sign Up to create the employee account.">
         <div className="obx-actions">
           <button type="button" className="obx-btn" onClick={() => load()} disabled={loading}>
             <RefreshCw size={16} /> Refresh
           </button>
         </div>
-      </header>
+      </HrModuleHeader>
 
       {error ? <p className="obx-alert" role="alert">{error}</p> : null}
       {notice ? <p className="obx-alert obx-alert--ok" role="status">{notice}</p> : null}

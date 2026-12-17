@@ -102,7 +102,10 @@ export function mergeIdentityDocuments(documents = {}, accountsProfile = {}) {
   const pan = String(accountsProfile.pan || '').trim();
   if (!d.pan_number && pan) d.pan_number = pan;
 
-  const bank = parseBankDetailsText(accountsProfile.bank_details);
+  const bank = {
+    ...parseBankDetailsText(accountsProfile.bank_details),
+    ...(accountsProfile.bank || {}),
+  };
   if (!d.bank_account_number && bank.bank_account_number) {
     d.bank_account_number = bank.bank_account_number;
   }

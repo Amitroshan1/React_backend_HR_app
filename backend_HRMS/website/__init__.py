@@ -101,6 +101,7 @@ def create_app():
 
     app.config["ZEPTO_API_KEY"] = os.getenv("ZEPTO_API_KEY")
     app.config["ZEPTO_SENDER_EMAIL"] = os.getenv("ZEPTO_SENDER_EMAIL")
+    app.config["WISH_ATTACHMENT_BYTES"] = int(os.getenv("WISH_ATTACHMENT_BYTES", "3145728"))
     app.config["ZEPTO_SENDER_NAME"] = os.getenv("ZEPTO_SENDER_NAME")
     app.config["ZEPTO_BASE_URL"] = os.getenv("ZEPTO_BASE_URL")
     app.config["ZEPTO_CC_HR"] = os.getenv("ZEPTO_CC_HR")
@@ -288,6 +289,7 @@ def create_app():
         TenantKybProfile,
     )
     from .models.background_job import BackgroundJob  # noqa: F401 — register for db.create_all
+    from .models.celebration_wish import CelebrationWish
     from .models.employee_profile_change import EmployeeProfileChangeRequest  # noqa: F401
     from .models.crm import CrmActivity, CrmDeal  # noqa: F401 — register for db.create_all
     from .models.deployed_customer import DeployedCustomer  # noqa: F401 — register for db.create_all
@@ -3188,6 +3190,7 @@ def create_app():
             _ensure_employee_exit_history_columns()
             _ensure_admin_exit_login_until_column()
             _ensure_offboarding_reminder_table()
+            CelebrationWish.__table__.create(bind=db.engine, checkfirst=True)
             _ensure_noc_application_requests_table()
             _ensure_official_email_requests_table()
             _ensure_asset_assignment_requests_table()
@@ -3242,6 +3245,13 @@ def create_app():
     app.config["SCHEDULER_API_ENABLED"] = False
     app.config["SCHEDULER_TIMEZONE"] = "Asia/Kolkata"
     app.config["SCHEDULER_JOBS"] = [
+        {
+            "id": "celebration_wishes",
+            "func": "website.scheduler:run_celebration_wishes",
+            "trigger": "interval",
+            "minutes": 1,
+            "max_instances": 1,
+        },
         {
             "id": "it_return_mail",
             "func": "website.scheduler:run_return_mail",

@@ -91,6 +91,280 @@ def _hr(app, tenant_id):
 BASE = "/api/HumanResource"
 
 
+@pytest.fixture()
+def employee360(app, tmp_path):
+    from website.Accounts import Accounts
+    from website.files import files_bp
+
+    app.config["UPLOADS_ROOT"] = str(tmp_path)
+    app.register_blueprint(Accounts, url_prefix="/api/accounts")
+    app.register_blueprint(files_bp, url_prefix="/api/files")
+    client = app.test_client()
+    client.environ_base["HTTP_AUTHORIZATION"] = _hr(app, 1)["Authorization"]
+    return client
+
+
+def test_employee360_asset_image(employee360, tmp_path):
+    path = "tenants/1/itam/units/example.png"
+    image = tmp_path / path
+    image.parent.mkdir(parents=True)
+    image.write_bytes(b"sample image")
+    res = employee360.get("/api/files/resolve", query_string={"path": path})
+    assert res.status_code == 200 and res.json["success"]
+    for url in (res.json["url"], "/api/files/content/" + path):
+        response = employee360.get(url)
+        assert response.status_code == 200 and response.data == image.read_bytes()
+        response.close()
+
+
+def test_employee360_documents(employee360, tmp_path):
+    from website.models.education import Education, UploadDoc
+
+    keys = ("aadhaar_front", "aadhaar_back", "pan_front", "pan_back", "passbook_front", "appointment_letter")
+    docs = {key: f"tenants/1/profile/2_{key}.pdf" for key in keys}
+    certificate = "tenants/1/profile/2_education_certificate.pdf"
+    (tmp_path / "tenants/1/profile").mkdir(parents=True)
+    for path in [certificate, *docs.values()]:
+        (tmp_path / path).write_bytes(b"%PDF-" + path.encode())
+    db.session.add(UploadDoc(admin_id=2, **docs))
+    db.session.add(Education(admin_id=2, qualification="School", institution="School", board="Board",
+                             start=TODAY, end=TODAY, marks="A", doc_file=certificate))
+    db.session.commit()
+    res = employee360.get(f"{BASE}/employee/profile/2")
+    assert res.status_code == 200 and res.json["success"]
+    profile = res.json["profile"]
+    assert profile["admin"]["id"] == 2
+    assert profile["education"][0]["doc_file"] == certificate
+    assert {key: profile["documents"][key] for key in keys} == docs
+    for path in [certificate, *docs.values()]:
+        res = employee360.get(f"/api/files/content/{path}")
+        assert res.status_code == 200 and res.data == b"%PDF-" + path.encode()
+        res.close()
+    assert employee360.get("/api/files/content/tenants/2/profile/4_pan_front.pdf").status_code in (403, 404)
+    assert employee360.get("/api/files/content/tenants/1/profile/2_missing.pdf").status_code == 404
+
+    db.session.add(Admin(id=5, tenant_id=1, email="acc@one.com", emp_id="A1", first_name="Accounts",
+                         emp_type="Accounts", circle="NHQ", is_active=True, is_exited=False))
+    db.session.commit()
+    token = create_access_token(identity="5", additional_claims={
+        "email": "acc@one.com", "emp_type": "Accounts", "tenant_id": 1,
+    })
+    headers = {"Authorization": f"Bearer {token}"}
+    res = employee360.get("/api/accounts/employee-documents/2", headers=headers)
+    assert res.status_code == 200 and res.json["documents"]["pan_front"] == docs["pan_front"], res.json
+    res = employee360.get("/api/accounts/file/" + docs["pan_front"], headers=headers)
+    assert res.status_code == 200 and res.data == b"%PDF-" + docs["pan_front"].encode()
+    res.close()
+
+
+@pytest.mark.parametrize("url,key", [
+    ("/display-details?user_id=2&detail_type=Attendance&year=2026&month=1", "attendance"),
+    ("/leave-updation/requests?admin_id=2&request_type=all&status=all", "requests"),
+    ("/leave-updation/policy", "policy"),
+    ("/employees/2/compoff/ledger", "ledger"),
+    ("/employees/2/exit-checklist", "offboarding"),
+    ("/employee/2/assets", "assets"),
+])
+def test_employee360_read(employee360, url, key):
+    res = employee360.get(BASE + url)
+    assert res.status_code == 200 and res.json["success"], res.json
+    assert key in res.json
+
+
+def test_employee360_download(employee360):
+    res = employee360.get(f"{BASE}/employee/attendance-download/2?month=2026-01")
+    assert res.status_code == 200 and res.data.startswith(b"PK")
+
+
+def test_employee360_leave(employee360, monkeypatch):
+    monkeypatch.setattr("website.Human_resource.send_hr_leave_updation_email", lambda *args, **kwargs: None)
+    monkeypatch.setattr("website.approval_settings.maybe_notify_bypass", lambda *args, **kwargs: None)
+    balance = BASE + "/leave-balance/2"
+    res = employee360.put(balance, json={"casual_leave_balance": 6})
+    assert res.status_code == 200 and res.json["success"], res.json
+    assert employee360.get(balance).json["leave_balance"]["casual_leave_balance"] == 6
+    day = TODAY - timedelta(days=(TODAY.weekday() - 1) % 7)
+    payload = dict(admin_id=2, leave_type="Casual Leave", start_date=day.isoformat(), end_date=day.isoformat())
+    url = BASE + "/leave-updation/requests"
+    res = employee360.post(url + "/preview", json=payload)
+    assert res.status_code == 200 and res.json["success"] and res.json["preview"], res.json
+    res = employee360.post(url, json=dict(payload, reason="Family function at home"))
+    assert res.status_code in (200, 201, 202) and res.json["success"], res.json
+
+
+def test_employee360_accounts(employee360):
+    url = "/api/accounts/employee-accounts-profile"
+    res = employee360.put(url, json=dict(admin_id=2, employee_number="E1", designation="Engineer"))
+    assert res.status_code == 200 and res.json["success"], res.json
+    res = employee360.get(url + "?admin_id=2")
+    assert res.status_code == 200 and res.json["profile"]["designation"] == "Engineer", res.json
+    bank = employee360.put(url, json={
+        "admin_id": 2,
+        "employee_number": "E1",
+        "tax_regime": "New Tax Regime",
+        "pan": "ABCDE1234F",
+        "bank": {
+            "account_holder": "Eve",
+            "bank_account_number": "123456789012",
+            "bank_name": "HDFC Bank",
+            "ifsc_code": "hdfc0001234",
+            "account_type": "Savings",
+        },
+    })
+    assert bank.status_code == 200 and bank.json["success"], bank.json
+    saved_bank = (bank.json.get("profile") or {}).get("bank") or {}
+    assert saved_bank.get("bank_account_number") == "123456789012"
+    assert saved_bank.get("ifsc_code") == "HDFC0001234"
+    loaded = employee360.get(url + "?admin_id=2").json["profile"]
+    assert loaded["bank"]["ifsc_code"] == "HDFC0001234"
+    assert loaded["bank"]["bank_account_number"] == "123456789012"
+    assert loaded["bank"]["bank_name"] == "HDFC Bank"
+    assert "Account:" in (loaded.get("bank_details") or "")
+    bad = employee360.put(url, json={"admin_id": 2, "bank": {"ifsc_code": "BAD"}})
+    assert bad.status_code == 400
+    assert employee360.get("/api/accounts/employee-documents/2").status_code == 403
+
+
+def test_employee360_offboarding_access(app):
+    client = app.test_client()
+    url = f"{BASE}/employees/2/offboarding"
+    assert client.get(url).status_code == 401
+    token = create_access_token(identity="2", additional_claims={
+        "email": "dup@x.com", "emp_type": "Engineering", "tenant_id": 1,
+    })
+    assert client.get(url, headers={"Authorization": f"Bearer {token}"}).status_code == 403
+    assert client.get(url, headers=_hr(app, 2)).status_code == 404
+    empty = client.get(f"{BASE}/employees/1/offboarding", headers=_hr(app, 1)).json
+    assert empty["success"] and empty["separation"] is None and not empty["previous"]
+
+
+def test_employee360_offboarding_clearances(app, tmp_path, monkeypatch):
+    from datetime import datetime
+    from website.models.seperation import NocDepartmentRequest
+
+    client = app.test_client()
+    url = f"{BASE}/employees/2/offboarding"
+    headers = _hr(app, 1)
+    first = Resignation.query.filter_by(admin_id=2).one()
+    first.status = "Revoked"
+    first.notice_period_days = 45
+    db.session.add(NocDepartmentRequest(admin_id=2, resignation_id=first.id, department_key="IT",
+                                        noc_date=TODAY, status="Pending"))
+    db.session.commit()
+    closed = client.get(url, headers=headers).json["separation"]
+    assert closed["bucket"] == "revoked" and closed["noc_items"][0]["status"] == "Rejected"
+    assert not closed["noc_items"][0]["is_overdue"]
+    assert closed["notice"]["notice_period_days"] == 45
+
+    latest = Resignation(admin_id=2, resignation_date=TODAY, status="Approved", reason="Relocation")
+    db.session.add(latest)
+    db.session.flush()
+    for department, status in (("IT", "Uploaded"), ("HR", "Cleared"), ("MANAGER", "Pending")):
+        db.session.add(NocDepartmentRequest(
+            admin_id=2, resignation_id=latest.id, department_key=department, status=status,
+            noc_date=TODAY, requested_at=datetime.now() - timedelta(days=40),
+            file_path="noc/example.pdf" if status == "Uploaded" else None,
+        ))
+    db.session.commit()
+    body = client.get(url, headers=headers).json
+    detail = body["separation"]
+    assert detail["bucket"] == "noc_pending" and detail["noc_uploaded"] == 2
+    assert [row["cleared"] for row in detail["noc_items"]] == [True, True, False]
+    assert detail["noc_items"][0]["can_download"] and detail["noc_items"][2]["is_overdue"]
+    monkeypatch.setattr(app, "root_path", str(tmp_path))
+    file = tmp_path / "static/uploads/noc/example.pdf"
+    file.parent.mkdir(parents=True)
+    file.write_bytes(b"%PDF-clearance")
+    download = f"{BASE}/separations/{latest.id}/noc/{detail['noc_items'][0]['id']}/download"
+    assert client.get(download, headers=headers).data == file.read_bytes()
+    assert client.get(download, headers=_hr(app, 2)).status_code == 404
+    assert body["previous"][0]["resignation_id"] == first.id
+    assert len(body["previous"][0]["noc_items"]) == 1
+    assert body["leave_pending"] == 1 and body["fnf_status"] == "none"
+    latest.admin.is_exited = True
+    db.session.add(EmployeeExitHistory(admin_id=2, exit_type="Resigned", exit_date=TODAY, last_working_day=TODAY))
+    db.session.commit()
+    exited = client.get(url, headers=headers).json
+    assert exited["is_exited"] and exited["last_working_day"] == TODAY.isoformat()
+    assert client.get(f"{BASE}/employees/2/exit-checklist", headers=headers).status_code == 409
+
+
+def test_hr_directory_filters_and_isolation(app):
+    c = app.test_client()
+    url = f"{BASE}/employee-directory"
+    assert c.get(url).status_code == 401
+    token = create_access_token(identity="2", additional_claims={
+        "emp_type": "Engineering", "email": "dup@x.com", "tenant_id": 1,
+    })
+    assert c.get(url, headers={"Authorization": f"Bearer {token}"}).status_code == 403
+    headers = _hr(app, 1)
+    assert c.get(url, headers=headers).get_json()["count"] == 2
+    for args in ("q=alp", "q=e1", "circle=nhq&emp_type=engineering"):
+        data = c.get(f"{url}?{args}", headers=headers).get_json()
+        assert [e["id"] for e in data["employees"]] == [2]
+    for args in ("q=Beta", "q=%25", "page=2"):
+        assert not c.get(f"{url}?{args}", headers=headers).get_json()["employees"]
+    assert c.get(f"{url}?page=0", headers=headers).status_code == 400
+    db.session.get(Admin, 2).is_active = False
+    db.session.commit()
+    assert c.get(url, headers=headers).get_json()["count"] == 1
+
+
+def test_hr_directory_combines_name_circle_and_department(app):
+    db.session.get(Admin, 1).first_name = "Amit"
+    db.session.commit()
+    c = app.test_client()
+    url = f"{BASE}/employee-directory"
+    filters = dict(q="Amit", circle="NHQ", emp_type="Human Resource", page=1)
+    headers = _hr(app, 1)
+    data = c.get(url, query_string=filters, headers=headers).get_json()
+    assert [row["id"] for row in data["employees"]] == [1]
+    for change in (dict(q="Alpha"), dict(circle="Pune"), dict(emp_type="Engineering")):
+        data = c.get(url, query_string={**filters, **change}, headers=headers).get_json()
+        assert data["employees"] == []
+        assert data["count"] == 0
+
+
+def test_hr_directory_pages_have_stable_order_and_skip_exits(app):
+    for number in range(5, 11):
+        db.session.add(Admin(
+            id=number, tenant_id=1, email=f"dev{number}@example.com", emp_id=f"E{number}",
+            first_name="Same Name", emp_type="Engineering", circle="NHQ",
+            is_active=True, is_exited=number == 10, doj=TODAY,
+        ))
+    db.session.commit()
+    c = app.test_client()
+    for page, expected in [(1, [5, 6, 7, 8]), (2, [9])]:
+        data = c.get(f"{BASE}/employee-directory?q=same&page={page}", headers=_hr(app, 1)).get_json()
+        assert data["count"] == 5
+        assert [e["id"] for e in data["employees"]] == expected
+
+
+def test_hr_dashboard_attendance_export(app):
+    from io import BytesIO
+    from openpyxl import load_workbook
+
+    db.session.add(Admin(id=5, tenant_id=1, email="other@one.com", emp_id="E2",
+                         first_name="Other Dev", emp_type="Engineering", circle="BLR",
+                         is_active=True, is_exited=False))
+    db.session.commit()
+    c = app.test_client()
+    url = f"{BASE}/download-excel"
+    headers = _hr(app, 1)
+    for params in ({}, {"circle": "NHQ"}, {"emp_type": "Engineering"}):
+        assert c.get(url, query_string=params, headers=headers).status_code == 400
+    res = c.get(f"{url}?circle=NHQ&emp_type=Engineering&month=2026-01", headers=headers)
+    assert res.status_code == 200
+    workbook = load_workbook(BytesIO(res.data), read_only=True)
+    try:
+        rows = workbook.active.values
+        header = next(rows)
+        assert (header[1], header[4], header[7]) == ("Engineering", "NHQ", "January 2026")
+        assert [row[4] for row in rows if row[0] == "Emp ID:"] == ["Alpha Dev"]
+    finally:
+        workbook.close()
+
+
 def test_search_lists_only_own_tenant(app):
     c = app.test_client()
     res = c.get(f"{BASE}/search?circle=NHQ&emp_type=Engineering", headers=_hr(app, 1))

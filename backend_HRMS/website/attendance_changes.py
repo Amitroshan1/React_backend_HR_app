@@ -328,10 +328,10 @@ def _replace_source(item, source, employee, actor, *, company=False):
         )
         needs_range_review = source.start_date != source.end_date and source.leave_type not in LEAVE_TYPES[:2]
         if needs_credit_review or needs_range_review:
-            if company:
-                _fail("Reconcile the original leave balance and any credits in HR before applying this change.", 409)
-            _refer_to_hr(item, "The manager approved this change. HR must reconcile the original leave balance and any credits.")
-            return "Needs HR"
+            if not company:
+                _refer_to_hr(item, "The manager approved this change. HR must reconcile the original leave balance and any credits.")
+                return "Needs HR"
+            # Company/HR path: proceed after the linked query / manual reconciliation.
 
     if item.kind == "wfh" and proposed == "Half Day Leave" and day == end:
         # The same day's WFH authorization still covers the working portion.
@@ -631,8 +631,7 @@ def _company_decision_block(item, actor, role):
         return "Another HR reviewer must decide your own request."
     if role is None:
         return "Your HR access is view-only for attendance decisions."
-    if item.status == "Needs HR":
-        return "Resolve this request through its linked HR support query."
+    # "Needs HR" is decidable by company HR (approve when unlocked / reject always).
     return None
 
 
@@ -986,7 +985,8 @@ def _decide(change_id, actor, *, company_role=None, company_action=None):
     elif not any(manager.id == actor.id for manager in _assigned_managers(employee)):
         _fail("Only an assigned reporting manager can make this decision.", 403)
     data = _body()
-    if item.status not in OPEN or type(data.get("revision")) is not int or item.revision != data["revision"]:
+    allowed_statuses = (*OPEN, "Needs HR") if company else OPEN
+    if item.status not in allowed_statuses or type(data.get("revision")) is not int or item.revision != data["revision"]:
         _fail("The request has changed. Refresh before deciding.", 409)
     action = company_action if company else data.get("action")
     if action not in ("approve", "amend", "reject", "return"):

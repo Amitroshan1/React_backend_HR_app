@@ -202,11 +202,11 @@ export const CompOffLedger = ({
           <tbody>
             {groupedActiveCredits.map((c) => (
               <tr key={c.id}>
-                <td>{formatDate(c.gain_date)}</td>
-                <td>{formatDate(c.expiry_date)}</td>
-                <td>{daysLeftLabel(c.days_remaining, c.status)}</td>
-                <td>{formatDays(c.available)}</td>
-                <td>
+                <td data-label="Earned on">{formatDate(c.gain_date)}</td>
+                <td data-label="Expires on">{formatDate(c.expiry_date)}</td>
+                <td data-label="Time left">{daysLeftLabel(c.days_remaining, c.status)}</td>
+                <td data-label="Available">{formatDays(c.available)}</td>
+                <td data-label="Status">
                   <span className={`compoff-badge compoff-badge--${c.status}`}>
                     {STATUS_LABELS[c.status] || c.status}
                   </span>
@@ -241,15 +241,15 @@ export const CompOffLedger = ({
                 const hasWarning = Boolean(row.warning) || row.approval_ok === false;
                 return (
                   <tr key={row.leave_id}>
-                    <td>
+                    <td data-label="Leave dates">
                       {formatDate(row.start_date)}
                       {row.end_date !== row.start_date ? ` – ${formatDate(row.end_date)}` : ''}
                     </td>
-                    <td>{formatDays(row.days)}</td>
-                    <td>
+                    <td data-label="Days">{formatDays(row.days)}</td>
+                    <td data-label="Status">
                       <span className="compoff-badge compoff-badge--applied">Applied</span>
                     </td>
-                    <td className="compoff-cell-wrap">
+                    <td data-label="Will use (after approval)" className="compoff-cell-wrap">
                       <span
                         className={hasWarning ? 'compoff-will-use compoff-will-use--warn' : 'compoff-will-use'}
                         title={willUseText}
@@ -293,15 +293,15 @@ export const CompOffLedger = ({
               <tbody>
                 {usageHistory.map((row) => (
                   <tr key={row.leave_id}>
-                    <td>
+                    <td data-label="Leave dates">
                       {formatDate(row.start_date)}
                       {row.end_date !== row.start_date ? ` – ${formatDate(row.end_date)}` : ''}
                     </td>
-                    <td>{formatDays(row.days)}</td>
-                    <td>
+                    <td data-label="Days">{formatDays(row.days)}</td>
+                    <td data-label="Status">
                       <span className="compoff-badge compoff-badge--approved">Approved</span>
                     </td>
-                    <td className="compoff-cell-wrap" title={formatConsumed(row.consumed_from)}>
+                    <td data-label="Credit used" className="compoff-cell-wrap" title={formatConsumed(row.consumed_from)}>
                       {formatConsumed(row.consumed_from)}
                     </td>
                   </tr>
@@ -328,10 +328,10 @@ export const CompOffLedger = ({
                 <tbody>
                   {groupedUsedCredits.map((c) => (
                     <tr key={c.id}>
-                      <td>{formatDate(c.gain_date)}</td>
-                      <td>{formatDate(c.expiry_date)}</td>
-                      <td>{formatDays(c.used)}</td>
-                      <td>
+                      <td data-label="Earned on">{formatDate(c.gain_date)}</td>
+                      <td data-label="Expires on">{formatDate(c.expiry_date)}</td>
+                      <td data-label="Used">{formatDays(c.used)}</td>
+                      <td data-label="Status">
                         <span className="compoff-badge compoff-badge--used">Used</span>
                       </td>
                     </tr>
@@ -363,10 +363,10 @@ export const CompOffLedger = ({
           <tbody>
             {groupedExpiredCredits.map((c) => (
               <tr key={c.id}>
-                <td>{formatDate(c.gain_date)}</td>
-                <td>{formatDate(c.expiry_date)}</td>
-                <td>{formatDays(c.lost)}</td>
-                <td>
+                <td data-label="Earned on">{formatDate(c.gain_date)}</td>
+                <td data-label="Expired on">{formatDate(c.expiry_date)}</td>
+                <td data-label="Lost (unused)">{formatDays(c.lost)}</td>
+                <td data-label="Status">
                   <span className="compoff-badge compoff-badge--expired">Expired</span>
                 </td>
               </tr>
@@ -392,6 +392,7 @@ export const CompOffLedger = ({
   };
 
   const activeLabel = TABS.find((t) => t.key === activeTab)?.label || 'Details';
+  const RulesPanel = embedded ? 'details' : 'div';
 
   return (
     <div className={`compoff-ledger-page${embedded ? ' compoff-ledger-page--embedded' : ''}`}>
@@ -400,14 +401,14 @@ export const CompOffLedger = ({
       </button>
 
       <header className="compoff-ledger-header">
-        <h1>Compensatory Leave (Comp Off)</h1>
-        <p>
+        {embedded ? <h2>Comp off ledger</h2> : <h1>Compensatory Leave (Comp Off)</h1>}
+        {!embedded && <p>
           {isHrView && employeeLabel
             ? `Comp Off ledger for ${employeeLabel}. `
             : ''}
           Each credit is earned for Sunday work and stays valid for 30 days. Credits are used
           oldest-first when a Comp Off leave is approved.
-        </p>
+        </p>}
       </header>
 
       {loading ? <p className="compoff-muted">Loading Comp Off details…</p> : null}
@@ -442,8 +443,8 @@ export const CompOffLedger = ({
             </p>
           ) : null}
 
-          <div className="compoff-rules">
-            <h2>How Comp Off works</h2>
+          <RulesPanel className="compoff-rules">
+            {embedded ? <summary>How comp off works</summary> : <h2>How Comp Off works</h2>}
             <ul>
               <li>Earned when you work on Sundays (monthly cap applies).</li>
               <li>Each credit is valid for {ledger.rules?.validity_days ?? 30} days from the earned date.</li>
@@ -451,7 +452,7 @@ export const CompOffLedger = ({
               <li>On approval, the oldest-expiring credit is used first (max {ledger.rules?.max_per_application ?? 2} days per request).</li>
               <li>In a month, only {ledger.rules?.max_applications_per_month ?? 2} Comp Off applications are allowed.</li>
             </ul>
-          </div>
+          </RulesPanel>
 
           <div className="compoff-tabs-wrap" role="tablist" aria-label="Comp Off sections">
             {TABS.map((tab) => {

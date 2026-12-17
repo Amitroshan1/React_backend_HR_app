@@ -79,10 +79,10 @@
   cursor: not-allowed;
 }
 
-.bulk-import-commit {
-  background: #2563eb !important;
-  border-color: #2563eb !important;
-  color: #fff !important;
+.bulk-import-actions .bulk-import-commit {
+  background: var(--hrm-green, #007661);
+  border-color: transparent;
+  color: white;
 }
 
 .bulk-import-error {

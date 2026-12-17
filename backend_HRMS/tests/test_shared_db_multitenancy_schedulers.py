@@ -20,10 +20,14 @@ for _mod in pkgutil.iter_modules(models_pkg.__path__):
 
 import website.email as email_module  # noqa: E402
 from website import scheduler  # noqa: E402
+from website.commands.offboarding_reminders import run_offboarding_reminders  # noqa: E402
 from website.company_mailbox import company_mailbox  # noqa: E402
 from website.models.Admin_models import Admin, AuditLog  # noqa: E402
 from website.models.attendance import LeaveApplication  # noqa: E402
 from website.models.deployed_customer import DeployedCustomer  # noqa: E402
+from website.models.manager_model import ManagerContact  # noqa: E402
+from website.models.offboarding_reminder import OffboardingReminderLog  # noqa: E402
+from website.models.seperation import NocDepartmentRequest, Resignation  # noqa: E402
 from website.models.tenant import Tenant  # noqa: E402
 from website.plan_features import get_plan  # noqa: E402
 from website.tenant_context import (  # noqa: E402
@@ -134,6 +138,127 @@ def sent(monkeypatch):
 
 def _by_subject(sent, needle):
     return [m for m in sent if needle in m["subject"]]
+
+
+def _noc(tid, department="HR", *, age=5, resignation=None):
+    if resignation is None:
+        resignation = Resignation(admin_id=_leave_employee(tid), status="Approved",
+                                  resignation_date=TODAY - timedelta(days=10),
+                                  notice_period_days=30, reason="Private reason")
+        db.session.add(resignation)
+        db.session.flush()
+    row = NocDepartmentRequest(
+        resignation=resignation, admin_id=resignation.admin_id, department_key=department,
+        noc_date=resignation.resignation_date, status="Pending",
+        requested_at=datetime.combine(TODAY - timedelta(days=age), datetime.max.time()),
+    )
+    db.session.add(row)
+    return row
+
+
+def test_daily_noc_reminders_are_scoped_and_sent_once(app, sent, monkeypatch):
+    for tid in TENANTS:
+        _noc(tid)
+    db.session.commit()
+    monkeypatch.setattr(scheduler, "_app", app)
+    scheduler.run_daily_hr_jobs()
+    notices = _by_subject(sent, "Overdue exit NOC")
+    assert sorted((m["tenant"], m["to"]) for m in notices) == [(1, PLATFORM_HR), (2, "hr@two.com")]
+    assert all(not m["cc"] for m in notices)
+    assert run_offboarding_reminders(TODAY)["noc_reminders_sent"] == 0
+    later = run_offboarding_reminders(TODAY + timedelta(days=1))
+    assert later["noc_reminders_sent"] == 0 and later["noc_unrouted"] == 1
+    assert len(_by_subject(sent, "Overdue exit NOC")) == 2
+
+
+def test_noc_dry_run_and_department_routing(app, sent):
+    from website.commands.offboarding_reminders import register_offboarding_reminders_command
+
+    tenant = db.session.get(Tenant, 3)
+    tenant.mailbox_it = "it@three.com"
+    tenant.mailbox_accounts = "acc@three.com"
+    row = _noc(3, "INVENTORY")
+    _noc(3, "ACCOUNTS", resignation=row.resignation)
+    _noc(3, "IT", age=4, resignation=row.resignation)
+    db.session.commit()
+    register_offboarding_reminders_command(app)
+    result = app.test_cli_runner().invoke(args=["offboarding-reminders", "--dry-run", "--run-date", TODAY.isoformat()])
+    assert result.exit_code == 0 and "'noc_would_send': 2" in result.output
+    assert not sent and OffboardingReminderLog.query.count() == 0
+    tenant.mailbox_inventory = "inventory@three.com"
+    db.session.commit()
+    assert run_offboarding_reminders(TODAY)["noc_reminders_sent"] == 2
+    assert sorted(m["to"] for m in _by_subject(sent, "Overdue exit NOC")) == ["acc@three.com", "inventory@three.com"]
+    assert run_offboarding_reminders(TODAY + timedelta(days=1))["noc_reminders_sent"] == 1
+    assert _by_subject(sent, "Overdue exit NOC")[-1]["to"] == "it@three.com"
+
+
+def test_noc_reminders_ignore_closed_stale_and_invalid_rows(app, sent):
+    _noc(1)
+    active = _noc(1, "IT", age=4)
+    for status in ("Uploaded", "Cleared", "Rejected", "Completed", "Approved"):
+        _noc(1, resignation=active.resignation).status = status
+    _noc(1, resignation=active.resignation).admin_id = 2
+    _noc(2).resignation.status = "Revoked"
+    _noc(3).resignation.status = "Rejected"
+    db.session.get(Tenant, 3).mailbox_hr = "hr@three.com"
+    db.session.commit()
+    assert run_offboarding_reminders(TODAY)["noc_reminders_sent"] == 0
+    db.session.get(Admin, 1).is_exited = True
+    db.session.commit()
+    assert run_offboarding_reminders(TODAY + timedelta(days=1))["noc_reminders_sent"] == 0
+    assert not _by_subject(sent, "Overdue exit NOC")
+
+
+@pytest.fixture()
+def manager_noc(app):
+    employee = db.session.get(Admin, 2)
+    employee.first_name = "Sam <Test>"
+    request = _noc(2, "MANAGER")
+    request.resignation.status = "Pending"
+    for mid in (50, 51):
+        db.session.add(Admin(id=mid, tenant_id=2, email=f"manager{mid}@two.com", emp_id=f"M{mid}",
+                             first_name="Manager", circle="NHQ", emp_type="Engineering", is_active=True))
+    db.session.flush()
+    db.session.add(ManagerContact(tenant_id=2, circle_name="NHQ", user_type="Engineering",
+                                  user_email=employee.email, l1_admin_id=50, l2_admin_id=51, l3_admin_id=100))
+    db.session.commit()
+    return request
+
+
+def test_noc_rechecks_manager_before_each_delivery(manager_noc, monkeypatch):
+    deliveries = []
+
+    def deliver(**kwargs):
+        if "Overdue exit NOC" in kwargs["subject"]:
+            deliveries.append(kwargs["recipient_email"])
+            db.session.get(Admin, 51).is_active = False
+        return True, "ok"
+
+    monkeypatch.setattr(email_module, "send_email_via_zeptomail", deliver)
+    assert run_offboarding_reminders(TODAY)["noc_reminders_sent"] == 1
+    assert deliveries == ["manager50@two.com"]
+
+
+def test_noc_manager_partial_failure_retries_only_unsent(manager_noc, monkeypatch):
+    deliveries = []
+
+    def deliver(**kwargs):
+        if "Overdue exit NOC" not in kwargs["subject"]:
+            return True, "ok"
+        deliveries.append(kwargs)
+        return len(deliveries) != 1, "test"
+
+    monkeypatch.setattr(email_module, "send_email_via_zeptomail", deliver)
+    first = run_offboarding_reminders(TODAY)
+    assert first["noc_failed"] == first["noc_reminders_sent"] == 1
+    assert run_offboarding_reminders(TODAY)["noc_reminders_sent"] == 1
+    assert [m["recipient_email"] for m in deliveries] == [
+        "manager50@two.com", "manager51@two.com", "manager50@two.com",
+    ]
+    assert "Sam &lt;Test&gt;" in deliveries[0]["body"]
+    assert "Private reason" not in deliveries[0]["body"]
+    assert all("@" not in row.reminder_key for row in OffboardingReminderLog.query.all())
 
 
 def _platform_token(app):

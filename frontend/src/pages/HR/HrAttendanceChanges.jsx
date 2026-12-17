@@ -1,5 +1,6 @@
+import HrModuleHeader from './HrModuleHeader';
 import { useCallback, useEffect, useRef, useState } from "react";
-import { ArrowLeft, RefreshCw, X } from "lucide-react";
+import { RefreshCw, X } from "lucide-react";
 import { PunchSessionSummary } from "../Attendance/AttendanceChanges";
 import { changeRequest } from "../Attendance/attendanceChangeApi";
 import { formatDateTimeIST } from "../../utils/dateFormat";
@@ -253,20 +254,14 @@ export function HrAttendanceChanges({ onBack }) {
     : `No change was applied in ${period}. Nothing was requested for this month.`;
 
   return (
-    <div className="hr-change-page">
-      <button className="btn-back-updates" type="button" onClick={onBack}>
-        <ArrowLeft size={16} aria-hidden /> Back to Updates
-      </button>
+    <div className="hr-change-page hr-work">
+      <HrModuleHeader group="leave" title="Attendance change requests" onBack={onBack}
+        description="Review punch corrections. Each decision records the reviewer and time.">
+        <button className="hr-change-refresh" type="button" onClick={() => load(null)} disabled={loading || loadingMore || deciding !== null}>
+          <RefreshCw size={16} aria-hidden /> {loading ? "Loading…" : "Refresh"}
+        </button>
+      </HrModuleHeader>
       <section className="hr-change-card" aria-label="Attendance change requests">
-        <header className="hr-change-card__head">
-          <div>
-            <h3>Attendance change requests</h3>
-            <p>Approve or reject eligible requests. The decision records the reviewer and time.</p>
-          </div>
-          <button className="hr-change-refresh" type="button" onClick={() => load(null)} disabled={loading || loadingMore || deciding !== null}>
-            <RefreshCw size={16} aria-hidden /> {loading ? "Loading…" : "Refresh"}
-          </button>
-        </header>
 
         <div className="hr-change-period">
           <label>Month

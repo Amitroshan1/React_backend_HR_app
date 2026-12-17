@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useRef } from "react";
-import { Outlet, useNavigate, useLocation } from "react-router-dom";
+import { Navigate, Outlet, matchPath, useNavigate, useLocation } from "react-router-dom";
 import {
     hasFeature,
     isAdminUser,
+    isPlatformSuperAdmin,
     isHrUser,
     canAccessAccountPanel,
     canAccessFinancePanel,
@@ -259,6 +260,11 @@ export const AppLayout = () => {
         );
     }
     
+    // Resolve the restored session before mounting the employee dashboard.
+    if (matchPath("/dashboard", location.pathname) && isPlatformSuperAdmin(headerUser)) {
+        return <Navigate to="/admin" replace />;
+    }
+
     // Debug logging
     console.log("AppLayout Debug:", {
         userData: userData.user,

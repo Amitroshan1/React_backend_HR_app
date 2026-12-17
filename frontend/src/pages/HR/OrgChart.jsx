@@ -1,5 +1,6 @@
+import HrModuleHeader from './HrModuleHeader';
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { ArrowLeft, Download, RefreshCw } from 'lucide-react';
+import { Download, RefreshCw } from 'lucide-react';
 import './OrgChart.css';
 import { getAccessToken } from "../../utils/authSession";
 
@@ -188,16 +189,9 @@ export const OrgChart = ({ onBack, circleOptions = [], empTypeOptions = [] }) =>
   );
 
   return (
-    <div className="orgx">
-      <button type="button" className="orgx-back" onClick={onBack}>
-        <ArrowLeft size={16} />
-        Back
-      </button>
-      <header className="orgx-head">
-        <div>
-          <h1>Organization chart</h1>
-          <p>Reporting lines from L3 down to each employee. Scroll sideways when a branch is wide.</p>
-        </div>
+    <div className="orgx hr-work">
+      <HrModuleHeader group="people" title="Organization chart" onBack={onBack}
+        description="Explore reporting lines from L3 to individual employees. Scroll sideways to see wide branches.">
         <div className="orgx-head__actions">
           <button type="button" className="orgx-btn orgx-btn--ghost" onClick={load} disabled={loading}>
             <RefreshCw size={15} />
@@ -208,7 +202,7 @@ export const OrgChart = ({ onBack, circleOptions = [], empTypeOptions = [] }) =>
             Export CSV
           </button>
         </div>
-      </header>
+      </HrModuleHeader>
 
       <div className="orgx-stats">
         <span><strong>{employees.length}</strong> people</span>
