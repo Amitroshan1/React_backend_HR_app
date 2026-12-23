@@ -1734,7 +1734,11 @@ def create_inventory_item():
     if inv_lower == "transport assets" and category.strip().lower() != "vehicle":
         category = "Vehicle"
 
-    initial_quantity = _stock_quantity(data.get("initial_quantity", 0), minimum=0)
+    raw_quantity = data.get("initial_quantity", 0)
+    # Unit-based catalog rows omit quantity or send null; treat that as zero stock.
+    if raw_quantity is None or raw_quantity == "":
+        raw_quantity = 0
+    initial_quantity = _stock_quantity(raw_quantity, minimum=0)
     if initial_quantity is None:
         return _err("initial_quantity must be a non-negative whole number")
     is_qty_managed = _is_qty_managed_inventory(category, inventory_category)

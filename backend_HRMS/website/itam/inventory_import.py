@@ -121,8 +121,6 @@ def _row_errors(row, required):
             errors.append("purchase_date must be a valid date in YYYY-MM-DD format.")
     if row.get("registration") and not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9 -]{3,59}", row["registration"]):
         errors.append("registration must contain 4–60 letters, numbers, spaces, or hyphens.")
-    if row.get("remarks") and len(row["remarks"]) < 10:
-        errors.append("remarks must be at least 10 characters when provided.")
     return errors
 
 

@@ -141,6 +141,27 @@ def test_import_reports_rows_and_rechecks_identifiers_on_commit(app, inventory_h
     assert ITAssetUnit.query.filter_by(unit_code="LAP-NEW1").first() is None
 
 
+def test_import_accepts_short_remarks(app, inventory_headers):
+    client, headers = app.test_client(), inventory_headers[1]
+    selected = selection("IT Assets", "Hardware", "Mobile")
+    columns = template(client, headers, selected)
+    contents = csv_bytes(columns, dict(
+        brand="Oppo", make="OPPO Series", serial_number="SN-SHORT-REMARK",
+        remarks="Mars",
+    ))
+    preview = upload(client, headers, selected, contents)
+    assert preview.status_code == 200, preview.json
+    assert preview.json["rows"][0]["values"]["remarks"] == "Mars"
+    too_long = upload(client, headers, selected, csv_bytes(columns, dict(
+        brand="Oppo", make="OPPO Series", serial_number="SN-LONG-REMARK",
+        remarks="x" * 501,
+    )))
+    assert too_long.status_code == 422
+    assert too_long.json["errors"][0]["messages"] == [
+        "remarks must contain valid text of at most 500 characters.",
+    ]
+
+
 def test_import_review_binds_file_selection_and_tenant(app, inventory_headers):
     client, headers = app.test_client(), inventory_headers[1]
     selected = selection("IT Assets", "Accessories", "Mouse")

@@ -507,6 +507,7 @@ def test_add_hardware_unit_with_device_type_photo_and_remark(app, tmp_path):
         headers=headers,
     )
     assert created.status_code == 201, created.get_json()
+    assert created.get_json()["item"]["totalQuantity"] == 0
     item_id = created.get_json()["item"]["id"]
     bulk = client.post(
         "/api/it/units/bulk",
@@ -542,6 +543,46 @@ def test_add_hardware_unit_with_device_type_photo_and_remark(app, tmp_path):
         assert row.photos_json and row.photos_json[0].startswith("tenants/1/itam/units/")
         log = ITAssetTransition.query.filter_by(asset_unit_id=row.id, action_code="RECEIVE").one()
         assert "wefweqfwe" in (log.remark or "")
+
+
+def test_unit_catalog_create_accepts_missing_or_null_quantity(app):
+    """Add New Assets used to POST initial_quantity: null for hardware and other unit rows."""
+    client, headers = app.test_client(), _it(app, 1)
+    unit_rows = [
+        {"name": "Dell", "category": "Hardware", "hw_type": "Laptop", "inventory_category": "IT Assets"},
+        {"name": "Pixel", "category": "Hardware", "hw_type": "Mobile", "inventory_category": "IT Assets",
+         "initial_quantity": None},
+        {"name": "Office 365", "category": "Software", "inventory_category": "IT Assets",
+         "initial_quantity": None},
+        {"name": "Core switch", "category": "Equipment", "hw_type": "Networking",
+         "inventory_category": "Infrastructure Assets", "initial_quantity": None},
+        {"name": "Company Fleet", "category": "Vehicle", "hw_type": "Car",
+         "inventory_category": "Transport Assets", "initial_quantity": ""},
+    ]
+    for payload in unit_rows:
+        created = client.post("/api/it/inventory/items", json=payload, headers=headers)
+        assert created.status_code == 201, created.get_json()
+        item = created.get_json()["item"]
+        assert item["totalQuantity"] == 0
+        assert item["availableQuantity"] == 0
+
+    missing_qty = client.post(
+        "/api/it/inventory/items",
+        json={"name": "USB Hub", "category": "Accessories", "inventory_category": "IT Assets",
+              "initial_quantity": None},
+        headers=headers,
+    )
+    assert missing_qty.status_code == 400
+    assert missing_qty.get_json()["message"] == "initial_quantity must be >= 1 for quantity-based stock items"
+
+    stocked = client.post(
+        "/api/it/inventory/items",
+        json={"name": "USB Hub", "category": "Accessories", "inventory_category": "IT Assets",
+              "initial_quantity": 4},
+        headers=headers,
+    )
+    assert stocked.status_code == 201, stocked.get_json()
+    assert stocked.get_json()["item"]["totalQuantity"] == 4
 
 
 def test_existing_itam_image_data_can_be_written_to_the_company_folder(app, tmp_path):

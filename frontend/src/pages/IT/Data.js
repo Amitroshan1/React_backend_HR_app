@@ -1442,7 +1442,9 @@ export const createInventoryItemAPI = async ({
       category,
       inventory_category: inventoryCategory,
       hw_type: hwType,
-      initial_quantity: quantity,
+      // Unit assets (hardware, equipment, vehicles) have no opening stock count.
+      // Sending null made the API reject Add New Assets with a quantity error.
+      ...(quantity != null && quantity !== "" ? { initial_quantity: quantity } : {}),
       photos,
       vendor,
       purchase_date: purchaseDate,
