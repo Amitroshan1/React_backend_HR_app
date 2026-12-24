@@ -35,13 +35,18 @@ REVIEW_SECONDS = 3600
 
 # Ordered template fields and required values. Types come from the selected form, outside the CSV.
 FORMATS = {
-    "hardware": ("brand make asset_code serial_number device_type remarks", "brand make asset_code serial_number"),
-    "mobile": ("brand make serial_number imei1 imei2 device_type project_code device_location remarks",
-               "brand make serial_number"),
+    "hardware": ("brand make project_code asset_code serial_number device_type remarks",
+                 "brand make asset_code serial_number"),
+    "laptop": ("brand project_code asset_code serial_number device_type remarks",
+               "brand project_code asset_code serial_number"),
+    "mobile": ("brand project_code serial_number imei1 imei2 device_type device_location remarks",
+               "brand project_code serial_number"),
     "quantity": ("name quantity remarks", "name quantity"),
     "stock": ("name vendor quantity purchase_date location remarks", "name vendor quantity purchase_date"),
-    "vehicle": ("fleet make model registration vendor purchase_date location", "fleet make model registration purchase_date"),
-    "equipment": ("name location asset_tag make model vendor purchase_date", "name location asset_tag purchase_date"),
+    "vehicle": ("fleet make model project_code registration vendor purchase_date location",
+                "fleet make model registration purchase_date"),
+    "equipment": ("name location asset_tag make model project_code vendor purchase_date",
+                  "name location asset_tag purchase_date"),
 }
 SELECTIONS = {
     ("IT Assets", "Hardware"): "hardware",
@@ -71,6 +76,8 @@ def _selection(data):
         raise ValueError("Select a valid inventory category and asset type.")
     if kind == "hardware" and _is_mobile_tablet_hw(asset_type):
         kind = "mobile"
+    elif kind == "hardware" and str(asset_type or "").strip().lower() == "laptop":
+        kind = "laptop"
     return inventory, category, asset_type, kind
 
 
@@ -125,7 +132,7 @@ def _row_errors(row, required):
 
 
 def _identity_values(kind, row):
-    if kind == "hardware":
+    if kind in ("hardware", "laptop"):
         return [("code", row["asset_code"]), ("serial", row["serial_number"])]
     if kind == "mobile":
         # IMEI fields may contain shared placeholders such as N/A.
@@ -182,7 +189,7 @@ def _receive_rows(rows, selection, actor, batch_id):
         name = row.get("brand") or row.get("fleet") or row.get("name")
         # Hardware is grouped by brand, like the manual form. Keep stock lots,
         # vehicle purchases and installed equipment with their own purchase details.
-        group = name.casefold() if kind in ("hardware", "mobile") else index
+        group = name.casefold() if kind in ("hardware", "laptop", "mobile") else index
         item = catalog_groups.get(group)
         notes = row.get("remarks") or None
         if item is None:
@@ -204,11 +211,17 @@ def _receive_rows(rows, selection, actor, batch_id):
         unit = None
         if not quantity_managed:
             code = row.get("asset_code") or row.get("registration") or row.get("asset_tag")
+            # Mobile stores Project name in place of Model; laptop keeps the asset code as model.
+            model = (
+                row.get("project_code") if kind == "mobile"
+                else row.get("asset_code") if kind == "laptop"
+                else row.get("asset_code") or row.get("model") or row.get("make")
+            ) or "—"
             unit = ITAssetUnit(
                 tenant_id=item.tenant_id, inventory_item_id=item.id, asset_name=item.name,
                 category=category, hw_type=asset_type, unit_code=code or _new_asset_unit_code(asset_type),
                 brand=row.get("brand") or row.get("fleet") or row.get("make") or name,
-                make=row.get("make") or None, model=row.get("asset_code") or row.get("model") or row.get("make") or "—",
+                make=row.get("make") or None, model=model,
                 serial_number=row.get("serial_number") or row.get("registration") or row.get("asset_tag"),
                 asset_tag=row.get("asset_tag"), device_type=row.get("device_type") or None,
                 imei1=row.get("imei1") or None, imei2=row.get("imei2") or None,

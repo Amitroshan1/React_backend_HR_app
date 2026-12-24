@@ -4,6 +4,7 @@ from datetime import timedelta
 
 import pytest
 from PIL import Image
+from pypdf import PdfReader
 from flask_jwt_extended import create_access_token
 
 from it_perf_support import make_app, seed, it_headers
@@ -34,7 +35,14 @@ def loans(tmp_path, monkeypatch, request):
             db.session.add(Admin(id=uid,tenant_id=1,emp_id=f"X{uid}",emp_type=role,first_name=role,
                 email=role+"@example.test",circle="NHQ",is_active=True))
         db.session.get(Admin, 3).emp_type = "Inventory"
-        db.session.get(ITAssetUnit, 105).is_daily_pool = False
+        pool_unit = db.session.get(ITAssetUnit, 105)
+        pool_unit.is_daily_pool = False
+        pool_unit.brand = "Dell"
+        pool_unit.project_code = "ALPHA"
+        pool_unit.imei1 = "359000000000105"
+        mobile = db.session.get(ITAssetUnit, 104)
+        mobile.project_code = "BETA"
+        mobile.imei1 = "359000000000104"
         db.session.commit()
         def headers(i):
             a = db.session.get(Admin, i)
@@ -115,6 +123,13 @@ def test_all_device_types_and_cross_panel_handover(loans):
     assert api("employee",path+"acknowledge",{})["created"]
     pdf = api("employee",path+"documents/acceptance")
     assert pdf.startswith(b"%PDF")
+    acceptance = "\n".join(page.extract_text() or "" for page in PdfReader(BytesIO(pdf)).pages)
+    for expected in ("Project name", "ALPHA", "BETA", "Code", "LAPTOP-105", "MOBILE-104",
+                     "IMEI number", "359000000000105", "359000000000104",
+                     "Assigned by: One IT", "Received by: Emp 2"):
+        assert expected in acceptance
+    for hidden in ("Brand / Model", "Dell", "Mobile spare 1", "Laptop spare 2"):
+        assert hidden not in acceptance
     sign("employee")
     assert not api("employee",path+"acknowledge",{})["created"]
     assert pdf == api("inventory",path+"documents/acceptance")
@@ -135,7 +150,13 @@ def test_all_device_types_and_cross_panel_handover(loans):
         assert db.session.get(ITAssetUnit,105).status == "daily_out"
     api("inventory",path+"complete-return",dict(inspections={"105":"ok"},remarks="Checked"))
     assert 105 in {u["id"] for u in api("it", "pool")["units"] if u["state"] == "Available"}
-    assert api("employee",path+"documents/return_ack").startswith(b"%PDF")
+    returned = api("employee",path+"documents/return_ack")
+    assert returned.startswith(b"%PDF")
+    returned_text = "\n".join(page.extract_text() or "" for page in PdfReader(BytesIO(returned)).pages)
+    for expected in ("Project name", "ALPHA", "BETA", "IMEI number",
+                     "Assigned by: One IT", "Received by: Emp 3", "physically received by Emp 3"):
+        assert expected in returned_text
+    assert "received by #" not in returned_text
     assert api("employee",path+"documents/acceptance") == pdf
     with app.app_context():
         assert db.session.get(ITAssetUnit,105).status == "available"
@@ -409,6 +430,11 @@ def test_pool_bulk_edit_and_isolation(loans):
     for term in ("", "L", "%25%25", "LAP-100", "MOBILE-104"):
         assert not api("it", search + term)["units"]
     assert [u["id"] for u in api("inventory", search + "LAPTOP-105")["units"]] == [105]
+    found = api("it", search + "ALPHA")["units"]
+    assert [u["id"] for u in found] == [105]
+    assert found[0]["brand"] == "Dell" and found[0]["projectCode"] == "ALPHA" and found[0]["imei1"] == "359000000000105"
+    assert [u["id"] for u in api("it", search + "Dell")["units"]] == [105]
+    assert [u["id"] for u in api("it", search + "359000000000105")["units"]] == [105]
     for bad in ({}, {"add": True}, {"add": [True]}, {"add": [105, 105]}, {"add": [105], "remove": [105]}):
         api("it", "pool", bad, 400, method="PATCH")
     for invalid in (100, 104):

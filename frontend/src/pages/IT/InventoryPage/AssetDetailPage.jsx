@@ -41,6 +41,7 @@ import {
   isValidInventoryCategory,
   isVehicleInventoryCategory,
   qtyManagedAvailable,
+  replacesModelWithProjectName,
 } from "../inventoryCategories";
 import { AssetReviewsModal } from "../itam/AssetReviewsPanel";
 import AssetHistoryTimeline from "../itam/AssetHistoryTimeline";
@@ -213,6 +214,7 @@ export default function AssetDetailPage() {
   const qtyManaged = isQtyManagedInventoryRow(item);
   const software = String(item?.category || "").toLowerCase() === "software";
   const mobile = isMobileTabletHwType(item?.hwType);
+  const replaceModel = mobile || replacesModelWithProjectName(item?.hwType);
   const hwFields = mobile
     ? getMobileTabletHardwareFields(getHardwareFields(inventoryCategory, item?.category, item?.hwType))
     : getHardwareFields(inventoryCategory, item?.category, item?.hwType);
@@ -299,7 +301,7 @@ export default function AssetDetailPage() {
         });
         let unitRes = null;
         if (unit?.id) {
-          const modelValue = mobile ? (form.make || form.model) : form.model;
+          const modelValue = mobile ? (form.projectCode || form.model) : form.model;
           unitRes = await updateAssetUnitAPI(unit.id, {
             asset_name: name,
             brand: form.brand.trim() || null,
@@ -617,7 +619,6 @@ export default function AssetDetailPage() {
                   { key: "name", label: "Asset name", value: item.name || form.name },
                   { key: "projectCode", label: hwFields.projectCode.label, value: unit?.projectCode || form.projectCode || "—" },
                   { key: "brand", label: hwFields.brand.label, value: unit?.brand || form.brand || brandModel.primary },
-                  { key: "make", label: hwFields.make.label, value: unit?.make || form.make || unit?.model || "—" },
                   { key: "imei1", label: "IMEI 1", value: unit?.imei1 || form.imei1 || "—", mono: true },
                   { key: "imei2", label: "IMEI 2", value: unit?.imei2 || form.imei2 || "—", mono: true },
                   { key: "serialNumber", label: hwFields.serialNumber.label, value: unit?.serialNumber || form.serialNumber || "—", mono: true },
@@ -634,7 +635,12 @@ export default function AssetDetailPage() {
                 rows={[
                   { key: "name", label: "Asset name", value: item.name || form.name },
                   { key: "brand", label: hwFields.brand?.label || "Brand", value: unit?.brand || form.brand || brandModel.primary },
-                  { key: "make", label: hwFields.make?.label || "Make", value: unit?.make || form.make || "—" },
+                  ...(replaceModel
+                    ? [{ key: "projectCode", label: hwFields.projectCode?.label || "Project name", value: unit?.projectCode || form.projectCode || "—" }]
+                    : [
+                        { key: "make", label: hwFields.make?.label || "Make", value: unit?.make || form.make || "—" },
+                        { key: "projectCode", label: hwFields.projectCode?.label || "Project name", value: unit?.projectCode || form.projectCode || "—" },
+                      ]),
                   { key: "model", label: hwFields.model?.label || "Model", value: unit?.model || form.model || brandModel.secondary || "—" },
                   { key: "serialNumber", label: hwFields.serialNumber?.label || "Serial Number", value: unit?.serialNumber || form.serialNumber || "—", mono: true },
                   { key: "deviceType", label: "Device Type", value: unit?.deviceType || form.deviceType || "—", selectOptions: deviceTypes },

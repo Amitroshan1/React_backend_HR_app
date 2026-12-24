@@ -64,7 +64,7 @@ function AddDrawer({ pending, close, stage }) {
   return <dialog className="lp-drawer" ref={dialog} onCancel={close} aria-label="Add assets">
     <div className="lp-row"><h2>Add assets</h2><button aria-label="Close" onClick={close}><X /></button></div>
     <p>Search available hardware outside the pool. Selections carry over between searches.</p>
-    <SearchBox label="Name, type, asset code or serial" value={query} change={value => {
+    <SearchBox label="Brand, project name, code or first IMEI" value={query} change={value => {
       if (term !== value.trim() || page !== 1) setResult(null);
       setQuery(value);
       setPage(1);
@@ -77,8 +77,8 @@ function AddDrawer({ pending, close, stage }) {
           {!result.units.length && <p>No eligible assets found.</p>}
           {result.units.map(unit => <label className="lp-choice" key={unit.id}>
             <input type="checkbox" disabled={!!pending[unit.id]} checked={!!(selected[unit.id] || pending[unit.id])} onChange={() => toggle(unit)} />
-            <span><strong>{unit.assetName || "Device"}</strong>
-              <small>{[unit.hwType, unit.unitCode || "#" + unit.id, unit.serialNumber, pending[unit.id] && "Pending addition"].filter(Boolean).join(" · ")}</small>
+            <span><strong>{unit.brand || unit.assetName || "Device"}</strong>
+              <small>{[unit.projectCode, unit.unitCode || "#" + unit.id, unit.imei1, pending[unit.id] && "Pending addition"].filter(Boolean).join(" · ")}</small>
             </span>
           </label>)}
           {(page > 1 || result.has_more) && <Pager page={page} more={result.has_more} change={n => { setResult(null); setPage(n); }}>Search results</Pager>}
@@ -163,7 +163,7 @@ export default function LoanPoolPage({ inventory = false }) {
   const projected = units.filter(u => !removes.includes(u.id));
   const types = [...new Set(units.map(u => u.hwType).filter(Boolean))].sort();
   const rows = units.filter(u => (!type || type === u.hwType) && (!status || status === u.state)
-    && [u.assetName, u.hwType, u.unitCode, u.serialNumber, "#" + u.id].join(" ").toLowerCase().includes(query.trim().toLowerCase()));
+    && [u.assetName, u.hwType, u.unitCode, u.serialNumber, u.brand, u.projectCode, u.imei1, "#" + u.id].join(" ").toLowerCase().includes(query.trim().toLowerCase()));
   const current = Math.min(page, Math.ceil(rows.length / pageSize) || 1);
   const start = (current - 1) * pageSize;
   const metrics = [

@@ -95,7 +95,8 @@ def _seed_screens():
         unit(5102, 40, "assigned", asset_name="Galaxy", hw_type="Mobile", make="Legacy-B"),
         unit(5103, 41, "assigned", asset_name="iPad", hw_type="Tablet", project_code="prj-a"),
         unit(5104, 41, "assigned", asset_name="iPad", hw_type="Tablet", project_code=" PRJ-C ", brand="Apple"),
-        unit(5105, 44, "assigned", asset_name="ThinkPad", hw_type="Laptop", brand="Lenovo", model="LC-1"),
+        unit(5105, 44, "assigned", asset_name="ThinkPad", hw_type="Laptop", brand="Lenovo", make="T14",
+             model="LC-1", project_code="PRJ-L"),
     ])
     db.session.commit()
 
@@ -412,24 +413,24 @@ class Browser:
 
     def _project_ok(self, row, project):
         needle = project.strip().lower()
+        mobile = str(row["hwType"] or "").strip() in ("Mobile", "Tablet")
         for u in self._units_for(row):
             code, legacy = u["projectCode"].strip().lower(), u["make"].strip().lower()
-            if code == needle or (not code and legacy == needle):
+            if code == needle or (not code and mobile and legacy == needle):
                 return True
         return False
 
     def _projects(self, base, chip, hw):
-        if chip != "Hardware" or str(hw or "").strip() not in ("Mobile", "Tablet"):
+        if chip != "Hardware" or not str(hw or "").strip() or str(hw).strip() == "All":
             return ["All"]
         names = set()
         for row in base:
             if not (self._chip_ok(row["category"], "Hardware") and self._hw_ok(row, hw)):
                 continue
-            if str(row["hwType"] or "").strip() not in ("Mobile", "Tablet"):
-                continue
+            mobile = str(row["hwType"] or "").strip() in ("Mobile", "Tablet")
             for u in self._units_for(row):
                 code = u["projectCode"].strip()
-                if code or u["make"].strip():
+                if code or (mobile and u["make"].strip()):
                     names.add(code or u["make"].strip())
         return ["All", *sorted(names, key=str.casefold)]
 
@@ -475,7 +476,7 @@ class Browser:
         rows = [r for r in base if self._chip_ok(r["category"], category)]
         if category in ("Hardware", "Accessories", "Consumables"):
             rows = [r for r in rows if self._hw_ok(r, hw)]
-        if category == "Hardware" and str(hw).strip() in ("Mobile", "Tablet") and project != "All":
+        if category == "Hardware" and str(hw).strip() and str(hw).strip() != "All" and project != "All":
             rows = [r for r in rows if self._project_ok(r, project)]
         needle = q.strip().lower()
         if needle:
@@ -654,6 +655,7 @@ _OVERVIEW_CASES = [
     {"category": "Hardware", "hw_type": "Tablet", "project": "prj-a"},
     {"category": "Hardware", "hw_type": "Tablet", "project": "PRJ-C"},
     {"category": "Hardware", "hw_type": "Tablet", "project": "Unknown"},
+    {"category": "Hardware", "hw_type": "Laptop", "project": "PRJ-L"},
     {"category": "All", "hw_type": "Mobile"},
     {"q": "galaxy"},
     {"q": "MOBILE", "status": "Assigned"},

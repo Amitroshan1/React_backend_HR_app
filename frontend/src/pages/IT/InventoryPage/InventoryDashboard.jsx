@@ -77,6 +77,9 @@ import {
   isLaptopHardwareRow,
   shouldShowLaptopCodeColumn,
   isMobileTabletHwType,
+  replacesModelWithProjectName,
+  unitProjectName,
+  usesHardwareProjectFilter,
   getUnitBrandModelDisplay,
   hideAssignedColumnForCategory,
   isStockInventoryCategory,
@@ -500,25 +503,15 @@ function assetMatchesProjectName(asset, projectName) {
   if (!projectName || projectName === "All") return true;
   const needle = projectName.trim().toLowerCase();
   const units = getUnitsForAsset(asset.id, asset.name, asset.hwType);
-  return units.some((u) => {
-    const code = (u.projectCode || u.project_code || "").trim().toLowerCase();
-    const legacy = (u.make || "").trim().toLowerCase();
-    return code === needle || (!code && legacy === needle);
-  });
+  return units.some((u) => unitProjectName({ ...u, hwType: asset.hwType || u.hwType }).toLowerCase() === needle);
 }
 
 function collectProjectNamesFromAssets(assets) {
   const names = new Set();
   assets.forEach((asset) => {
-    if (!isMobileTabletHwType(asset.hwType)) return;
     getUnitsForAsset(asset.id, asset.name, asset.hwType).forEach((unit) => {
-      const code = (unit.projectCode || unit.project_code || "").trim();
-      if (code) {
-        names.add(code);
-        return;
-      }
-      const legacy = (unit.make || "").trim();
-      if (legacy) names.add(legacy);
+      const name = unitProjectName({ ...unit, hwType: asset.hwType || unit.hwType });
+      if (name) names.add(name);
     });
   });
   return ["All", ...Array.from(names).sort((a, b) => a.localeCompare(b))];
@@ -541,7 +534,7 @@ function filterITOverviewAssets(assets, {
       return true;
     })
     .filter((a) => {
-      if (categoryFilter !== "Hardware" || !isMobileTabletHwType(hwSubFilter)) return true;
+      if (categoryFilter !== "Hardware" || !usesHardwareProjectFilter(hwSubFilter)) return true;
       return assetMatchesProjectName(a, projectNameFilter);
     })
     .filter((a) => {
@@ -1197,12 +1190,12 @@ function AssetDetailModal({
         },
         { label: "Make", value: brandModel.primary, mono: false, highlight: false },
         { label: hwFields.model.label, value: brandModel.secondary || "—", mono: false, highlight: false },
+        { label: hwFields.projectCode?.label || "Project name", value: unit?.projectCode ?? "—", mono: false, highlight: false },
       ]
     : isMobileTabletHwType(asset.hwType)
     ? [
         { label: hwFields.projectCode.label, value: unit?.projectCode ?? "—", mono: false, highlight: false },
         { label: hwFields.brand.label, value: unit?.brand ?? brandModel.primary, mono: false, highlight: false },
-        { label: hwFields.make.label, value: unit?.make || unit?.model || "—", mono: false, highlight: false },
         { label: "IMEI 1", value: unit?.imei1 ?? "—", mono: true, highlight: false },
         { label: "IMEI 2", value: unit?.imei2 ?? "—", mono: true, highlight: false },
         {
@@ -1216,7 +1209,12 @@ function AssetDetailModal({
     : [
         { label: "Asset ID", value: unit?.assetId ?? unit?.id ?? "—", mono: true, highlight: true },
         { label: hwFields.brand.label, value: brandModel.primary, mono: false, highlight: false },
-        { label: hwFields.make.label, value: unit?.make ?? "—", mono: false, highlight: false },
+        ...(replacesModelWithProjectName(asset.hwType)
+          ? [{ label: hwFields.projectCode?.label || "Project name", value: unit?.projectCode ?? "—", mono: false, highlight: false }]
+          : [
+              { label: hwFields.make.label, value: unit?.make ?? "—", mono: false, highlight: false },
+              { label: hwFields.projectCode?.label || "Project name", value: unit?.projectCode ?? "—", mono: false, highlight: false },
+            ]),
         {
           label: hwFields.model.label,
           value: brandModel.secondary || unit?.model || "—",
@@ -2007,7 +2005,7 @@ function ITOverviewFilterBar({
   const showHwSub = categoryFilter === "Hardware";
   const showAccSub = categoryFilter === "Accessories";
   const showConsSub = categoryFilter === "Consumables";
-  const showProject = showHwSub && isMobileTabletHwType(hwSubFilter);
+  const showProject = showHwSub && usesHardwareProjectFilter(hwSubFilter);
   const hwSubFilters = useItHwSubFilters();
   const accSubFilters = useItAccSubFilters();
   const consSubFilters = useItConsSubFilters();
@@ -2126,7 +2124,7 @@ function ITOverviewFilterBar({
 
       {showProject && (
         <div className="inv-overview-filter-block inv-overview-filter-block--project">
-          <span className="inv-overview-filter-label">Project code</span>
+          <span className="inv-overview-filter-label">Project name</span>
           {projectNameOptions.length > 1 ? (
             <div className="inv-project-filter-row">
               {projectNameOptions.map((name) => (
@@ -2660,15 +2658,15 @@ function OverviewPage({ category }) {
   );
 
   const localProjectNameOptions = useMemo(() => {
-    if (!showItFilters || categoryFilter !== "Hardware" || !isMobileTabletHwType(hwSubFilter)) {
+    if (!showItFilters || categoryFilter !== "Hardware" || !usesHardwareProjectFilter(hwSubFilter)) {
       return ["All"];
     }
-    const hardwareMobile = baseAssets.filter(
+    const hardwareRows = baseAssets.filter(
       (a) =>
         inventoryCategoryMatches(a.category, "Hardware") &&
         assetMatchesHwSubFilter(a, hwSubFilter),
     );
-    return collectProjectNamesFromAssets(hardwareMobile);
+    return collectProjectNamesFromAssets(hardwareRows);
   }, [baseAssets, showItFilters, categoryFilter, hwSubFilter]);
 
   const serverProjects = list.meta?.projects;

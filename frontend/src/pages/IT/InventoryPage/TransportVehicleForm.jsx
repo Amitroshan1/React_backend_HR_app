@@ -32,6 +32,7 @@ const blankRow = () => ({
   fleet: "",
   make: "",
   model: "",
+  projectCode: "",
   registration: "",
   vendor: "",
   purchaseDate: "",
@@ -214,6 +215,7 @@ export default function TransportVehicleForm() {
             brand: r.fleet.trim(),
             make: r.make.trim(),
             model: r.model.trim(),
+            projectCode: r.projectCode.trim(),
             serialNumber: r.registration.trim(),
             photos: r.photos || [],
           })),
@@ -315,6 +317,7 @@ export default function TransportVehicleForm() {
                         <InventoryRowInput label="Fleet / owner" required value={row.fleet} error={row._errors.fleet} placeholder="Company fleet" onChange={(e) => updateRow(row.id, "fleet", e.target.value)} />
                         <InventoryRowInput label="Make" required value={row.make} error={row._errors.make} placeholder="Toyota" onChange={(e) => updateRow(row.id, "make", e.target.value)} />
                         <InventoryRowInput label="Model" required value={row.model} error={row._errors.model} placeholder="Innova" onChange={(e) => updateRow(row.id, "model", e.target.value)} />
+                        <InventoryRowInput label="Project name" value={row.projectCode} placeholder="Enter Project name" onChange={(e) => updateRow(row.id, "projectCode", e.target.value)} />
                         <InventoryRowInput label="Registration" required value={row.registration} error={row._errors.registration} placeholder="MH12AB1234" className="mono" onChange={(e) => updateRow(row.id, "registration", e.target.value)} />
                         <InventoryRowInput label="Dealer / vendor" value={row.vendor} placeholder="Dealer" onChange={(e) => updateRow(row.id, "vendor", e.target.value)} />
                         <InventoryRowInput label="Purchase date" required value={row.purchaseDate} error={row._errors.purchaseDate} type="date" onChange={(e) => updateRow(row.id, "purchaseDate", e.target.value)} />

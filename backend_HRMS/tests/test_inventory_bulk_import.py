@@ -55,15 +55,15 @@ def upload(client, headers, selected, contents, token=None):
 
 @pytest.mark.parametrize(("selected", "row", "quantity", "unit_code"), [
     (selection("IT Assets", "Hardware", "Laptop"),
-     dict(brand="Lenovo", make="ThinkPad", asset_code="LAP-NEW", serial_number="000009",
+     dict(brand="Lenovo", project_code="ThinkPad", asset_code="LAP-NEW", serial_number="000009",
           device_type="Custom test type", remarks="Purchased, new in box"), 1, "LAP-NEW"),
     (selection("IT Assets", "Hardware", "Desktop"),
      dict(brand="Dell", make="OptiPlex", asset_code="DESK-NEW", serial_number="D001"), 1, "DESK-NEW"),
     (selection("IT Assets", "Hardware", "Mobile"),
-     dict(brand="Samsung", make="Galaxy", serial_number="000010", imei1="012345678901234",
-          imei2="123456789012345", project_code="ALPHA", device_location="Room 5"), 1, None),
+     dict(brand="Samsung", project_code="ALPHA", serial_number="000010", imei1="012345678901234",
+          imei2="123456789012345", device_location="Room 5"), 1, None),
     (selection("IT Assets", "Hardware", "Tablet"),
-     dict(brand="Apple", make="iPad", serial_number="000011", imei1="012345678901234"), 1, None),
+     dict(brand="Apple", project_code="BETA", serial_number="000011", imei1="012345678901234"), 1, None),
     (selection("IT Assets", "Hardware", "Custom hardware"),
      dict(brand="Example", make="Router", asset_code="NET-NEW", serial_number="N001"), 1, "NET-NEW"),
     (selection("IT Assets", "Accessories", "Mouse"), dict(name="Mouse stock", quantity="12"), 12, None),
@@ -122,11 +122,11 @@ def test_import_reports_rows_and_rechecks_identifiers_on_commit(app, inventory_h
     client, headers = app.test_client(), inventory_headers[1]
     selected = selection("IT Assets", "Hardware", "Laptop")
     columns = template(client, headers, selected)
-    first = dict(brand="Example", make="Laptop", asset_code="LAP-NEW1", serial_number="S1")
-    second = dict(brand="Example", make="Laptop", asset_code="LAP-NEW2", serial_number="S2")
-    bad = upload(client, headers, selected, csv_bytes(columns, first, {**second, "make": ""}))
+    first = dict(brand="Example", project_code="Laptop", asset_code="LAP-NEW1", serial_number="S1")
+    second = dict(brand="Example", project_code="Laptop", asset_code="LAP-NEW2", serial_number="S2")
+    bad = upload(client, headers, selected, csv_bytes(columns, first, {**second, "project_code": ""}))
     assert bad.status_code == 422
-    assert bad.json["errors"] == [{"row": 3, "messages": ["make is required."]}]
+    assert bad.json["errors"] == [{"row": 3, "messages": ["project_code is required."]}]
     dup = upload(client, headers, selected, csv_bytes(columns, first, {**second, "asset_code": "lap-new1"}))
     assert dup.status_code == 422
     assert dup.json["errors"][0]["row"] == 3
@@ -146,14 +146,14 @@ def test_import_accepts_short_remarks(app, inventory_headers):
     selected = selection("IT Assets", "Hardware", "Mobile")
     columns = template(client, headers, selected)
     contents = csv_bytes(columns, dict(
-        brand="Oppo", make="OPPO Series", serial_number="SN-SHORT-REMARK",
+        brand="Oppo", project_code="OPPO Series", serial_number="SN-SHORT-REMARK",
         remarks="Mars",
     ))
     preview = upload(client, headers, selected, contents)
     assert preview.status_code == 200, preview.json
     assert preview.json["rows"][0]["values"]["remarks"] == "Mars"
     too_long = upload(client, headers, selected, csv_bytes(columns, dict(
-        brand="Oppo", make="OPPO Series", serial_number="SN-LONG-REMARK",
+        brand="Oppo", project_code="OPPO Series", serial_number="SN-LONG-REMARK",
         remarks="x" * 501,
     )))
     assert too_long.status_code == 422
@@ -181,10 +181,10 @@ def test_free_text_imei_import(app, inventory_headers, device):
     metadata = client.get(URL, headers=headers, query_string=selected).json
     assert not {"imei1", "imei2"}.intersection(metadata["required"])
     rows = [
-        dict(brand="Test", make="A", serial_number="SN-A", imei1="00-A/1", imei2="1234567890123456789012345"),
-        dict(brand="Test", make="B", serial_number="SN-B", imei1="N/A", imei2="N/A"),
-        dict(brand="Test", make="C", serial_number="SN-C", imei2="N/A"),
-        dict(brand="Test", make="D", serial_number="SN-D"),
+        dict(brand="Test", project_code="A", serial_number="SN-A", imei1="00-A/1", imei2="1234567890123456789012345"),
+        dict(brand="Test", project_code="B", serial_number="SN-B", imei1="N/A", imei2="N/A"),
+        dict(brand="Test", project_code="C", serial_number="SN-C", imei2="N/A"),
+        dict(brand="Test", project_code="D", serial_number="SN-D"),
     ]
     contents = csv_bytes(metadata["columns"], *rows)
     preview = upload(client, headers, selected, contents)
@@ -201,7 +201,7 @@ def test_mobile_import_accepts_one_mb_and_rejects_larger_files(app, inventory_he
     client, headers = app.test_client(), inventory_headers[1]
     selected = selection("IT Assets", "Hardware", "Mobile")
     contents = csv_bytes(template(client, headers, selected), dict(
-        brand="Samsung", make="Galaxy", serial_number="000010", imei1="012345678901234",
+        brand="Samsung", project_code="ALPHA", serial_number="000010", imei1="012345678901234",
     ))
     # Pad with whitespace-only rows without exceeding CSV field or row limits.
     limit = 1024 * 1024

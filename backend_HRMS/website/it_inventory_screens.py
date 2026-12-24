@@ -282,14 +282,17 @@ def _first_units(items):
     return {item_id: units[unit_id] for item_id, unit_id in chosen.items() if unit_id in units}
 
 
-def _project_codes(units):
-    """Project names of units: the project code, else the legacy make."""
+def _project_codes(units, *, legacy_make=False):
+    """Project names of units. Mobile and Tablet fall back to legacy make."""
     codes = set()
     for u in units:
         code = (u.project_code or "").strip()
-        legacy = (u.make or "").strip()
-        if code or legacy:
-            codes.add(code or legacy)
+        if code:
+            codes.add(code)
+        elif legacy_make:
+            legacy = (u.make or "").strip()
+            if legacy:
+                codes.add(legacy)
     return codes
 
 
@@ -366,16 +369,16 @@ def _overview_rows(base, it_tab, args):
     if chip in _TYPE_CHIPS:
         rows = [i for i in rows if _hw_matches(i, hw_type)]
     projects = ["All"]
-    if chip == "Hardware" and _is_mobile_tablet(hw_type):
+    if chip == "Hardware" and hw_type and hw_type != "All":
         candidates = [i for i in base if _chip_matches(i.category, "Hardware") and _hw_matches(i, hw_type)]
+        looked_up = _unit_lookup(candidates, ITAssetUnit.project_code, ITAssetUnit.make)
         unit_codes = {
-            item_id: _project_codes(units)
-            for item_id, units in _unit_lookup(candidates, ITAssetUnit.project_code, ITAssetUnit.make).items()
+            item.id: _project_codes(looked_up.get(item.id, ()), legacy_make=_is_mobile_tablet(item.hw_type))
+            for item in candidates
         }
         offered = set()
         for item in candidates:
-            if _is_mobile_tablet(item.hw_type):
-                offered |= unit_codes.get(item.id, set())
+            offered |= unit_codes.get(item.id, set())
         projects += sorted(offered, key=str.casefold)
         project = args["project"]
         if project in projects and project != "All":
@@ -410,7 +413,7 @@ def inventory_overview():
     brand / make / model as ``firstUnit``. Zero-quantity catalog lines stay in the list so
     the All count matches the header record count.
 
-    IT Assets also take ``category`` (type chip), ``hw_type`` and, for mobile / tablet hardware,
+    IT Assets also take ``category`` (type chip), ``hw_type`` and, for a specific hardware type,
     ``project``; ``q`` searches name, hardware type and category. ``status`` (All / Available /
     Assigned) applies to the overview. Filters and search always apply so ``counts`` match the
     list; only ``page`` / ``per_page`` follow API_PAGINATION_V1.

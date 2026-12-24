@@ -403,12 +403,14 @@ def pool_units():
         term = term.replace("!", "!!").replace("%", "!%").replace("_", "!_")
     if term:
         q = q.filter(db.or_(*(column.ilike(f"%{term}%", escape="!" if candidates else None) for column in
-                    (ITAssetUnit.asset_name, ITAssetUnit.unit_code, ITAssetUnit.serial_number, ITAssetUnit.hw_type))))
+                    (ITAssetUnit.asset_name, ITAssetUnit.unit_code, ITAssetUnit.serial_number,
+                     ITAssetUnit.hw_type, ITAssetUnit.brand, ITAssetUnit.project_code, ITAssetUnit.imei1))))
     page = max(1, request.args.get("page", 1, type=int))
     # Sorting full rows with photo JSON can exhaust MySQL's sort buffer (1038).
     rows = q.with_entities(
         ITAssetUnit.id, ITAssetUnit.asset_name, ITAssetUnit.hw_type,
         ITAssetUnit.unit_code, ITAssetUnit.serial_number, ITAssetUnit.is_daily_pool,
+        ITAssetUnit.brand, ITAssetUnit.project_code, ITAssetUnit.imei1,
     ).order_by(ITAssetUnit.asset_name, ITAssetUnit.id).offset((page - 1) * 20).limit(21).all()
     return _ok({"units": [svc.pool_summary(u) for u in rows[:20]], "has_more": len(rows) > 20})
 

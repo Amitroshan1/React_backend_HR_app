@@ -48,7 +48,7 @@ Frontend: `RequirePanel panel="it"`; day-use employee path `RequireMyAssets` →
 | Model | Role |
 |-------|------|
 | `ITInventoryItem` | Catalog row; qty; category; vendor string |
-| `ITAssetUnit` | Serialized HW; legacy `status`; `is_daily_pool`; P3 `lifecycle_*` |
+| `ITAssetUnit` | Serialized HW; legacy `status`; `is_daily_pool`; P3 `lifecycle_*`. Project name is `project_code`. Mobile, Tablet, and Laptop add forms replace Model with Project name; other hardware types keep Model and also store Project name. |
 | `ITSoftwareLicense` | Soft seats |
 | `ITAssetAssignment` | Assign/return history |
 | `ITInventoryQuantityAssignment` | Qty stock → employee |
@@ -154,7 +154,7 @@ requested → approved → assigned → return_requested → returned
 | Overdue job | `assigned` → `overdue` when past `expected_return_at` |
 | IT or Inventory inspection | Submit `inspections` keyed by received unit ID with `ok`, `damaged` or `not_working` and mandatory notes. Only good units become available. Outstanding units remain held. Confirm accessories on final receipt. |
 | Return requested | Overdue reminders remain active until physical receipt. Partial returns retain the request state. |
-| Docs | Employee acknowledgement creates the acceptance PDF. The receiving officer signs the return receipt. Existing PDFs are preserved. |
+| Docs | Employee acknowledgement creates the acceptance PDF. Assigned devices on the acceptance and return PDFs show Project name, code, and IMEI, plus who assigned and who received them. The receiving officer signs the return receipt. Existing PDFs are preserved. Assigned-asset history keeps the asset name. |
 
 ### 4.7 Parcels
 

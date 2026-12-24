@@ -52,6 +52,7 @@ export const INVENTORY_CATEGORY_CONFIG = {
       make: { label: "Make", placeholder: "e.g. Toyota, Honda" },
       model: { label: "Model", placeholder: "e.g. Innova Crysta" },
       serialNumber: { label: "Registration No.", placeholder: "e.g. MH12AB1234" },
+      projectCode: { label: "Project name", placeholder: "Enter Project name" },
     },
   },
   "Infrastructure Assets": {
@@ -189,12 +190,18 @@ export function getInventoryRowForUnit(unit, inventory = null) {
   );
 }
 
+export const PROJECT_NAME_FIELD = {
+  label: "Project name",
+  placeholder: "Enter Project name",
+};
+
 export const DEFAULT_HARDWARE_FIELDS = {
   brand: { label: "Brand", placeholder: "Enter Brand" },
   // DB: make stores model name; model stores asset/unit code (legacy data entry mapping).
   make: { label: "Model", placeholder: "Enter Model" },
   model: { label: "Asset Code", placeholder: "Enter Asset Code" },
   serialNumber: { label: "Serial Number", placeholder: "Serial No." },
+  projectCode: PROJECT_NAME_FIELD,
 };
 
 /** Display name for a hardware type (e.g. speaker → Speaker). */
@@ -225,6 +232,33 @@ export function isMobileTabletHwType(hwType) {
   return MOBILE_TABLET_HW_TYPES.includes(String(hwType || "").trim());
 }
 
+export function isLaptopHwType(hwType) {
+  return String(hwType || "").trim().toLowerCase() === "laptop";
+}
+
+/** Mobile, Tablet and Laptop store Project name instead of Model. */
+export function replacesModelWithProjectName(hwType) {
+  return isMobileTabletHwType(hwType) || isLaptopHwType(hwType);
+}
+
+/** Overview Project name filter is offered for a specific IT hardware type. */
+export function usesHardwareProjectFilter(hwType) {
+  const value = String(hwType || "").trim();
+  return Boolean(value && value.toLowerCase() !== "all");
+}
+
+/** Older Mobile / Tablet rows stored the project in make. */
+export function usesLegacyMakeAsProject(hwType) {
+  return isMobileTabletHwType(hwType);
+}
+
+export function unitProjectName(unit) {
+  const code = String(unit?.projectCode || unit?.project_code || "").trim();
+  if (code) return code;
+  if (usesLegacyMakeAsProject(unit?.hwType)) return String(unit?.make || "").trim();
+  return "";
+}
+
 export function isLaptopHardwareRow(row) {
   return (
     String(row?.category || "").trim().toLowerCase() === "hardware" &&
@@ -248,7 +282,7 @@ export function getMobileTabletHardwareFields(baseFields = DEFAULT_HARDWARE_FIEL
     ...baseFields,
     make: { label: "Model", placeholder: "Enter Model" },
     model: { label: "Model", placeholder: "Enter Model" },
-    projectCode: { label: "Project Code", placeholder: "Enter Project Code" },
+    projectCode: PROJECT_NAME_FIELD,
     deviceLocation: { label: "Device Location", placeholder: "Enter Device Location" },
     remarks: { label: "Comment", placeholder: "Optional comment (min 10 chars if filled)" },
   };
@@ -259,6 +293,7 @@ const INFRA_EQUIPMENT_HARDWARE_FIELDS = {
   make: { label: "Make", placeholder: "e.g. Cisco" },
   model: { label: "Model", placeholder: "e.g. 2960" },
   serialNumber: { label: "Asset tag / ID", placeholder: "e.g. INF-001" },
+  projectCode: PROJECT_NAME_FIELD,
 };
 
 export function isTransportInventoryCategory(inventoryCategory) {

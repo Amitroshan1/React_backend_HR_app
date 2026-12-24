@@ -1531,7 +1531,7 @@ export const createHardwareUnitsAPI = async ({
         const unitNotes = String(r.remarks || r.notes || "").trim() || null;
         const registeredAsset = category === "Vehicle" || category === "Equipment";
         const mobileTablet = !registeredAsset && isMobileTabletHwType(hwType);
-        const modelValue = mobileTablet ? (r.make || r.model || "") : r.model;
+        const modelValue = mobileTablet ? (r.projectCode || r.model || "") : r.model;
         const laptopCode = String(r.model || "").trim();
         return {
           // Vehicle registration and equipment tags identify units, even when they share a model.

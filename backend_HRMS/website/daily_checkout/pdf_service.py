@@ -46,6 +46,12 @@ def _admin_name(admin):
     return (admin.first_name or admin.user_name or "—").strip() or "—"
 
 
+def _admin_name_by_id(admin_id):
+    if not admin_id:
+        return "—"
+    return _admin_name(db.session.get(Admin, admin_id))
+
+
 def _dash(value):
     text = str(value or "").strip()
     return text or "—"
@@ -71,29 +77,15 @@ def _device_rows(assignment):
             if not isinstance(dev, dict):
                 continue
             rows.append({
-                "hw_type": _dash(dev.get("hw_type") or "Device"),
-                "asset_name": _dash(dev.get("asset_name")),
-                "brand": _dash(dev.get("brand")),
-                "model": _dash(dev.get("make") or dev.get("model")),
-                "code": _dash(dev.get("unit_code") or dev.get("model")),
-                "serial": _dash(dev.get("serial")),
                 "project": _dash(dev.get("project_code")),
-                "imei": " / ".join(
-                    p for p in (str(dev.get("imei1") or "").strip(), str(dev.get("imei2") or "").strip()) if p
-                ) or "—",
-                "remarks": (dev.get("remarks") or "").strip(),
+                "code": _dash(dev.get("unit_code") or dev.get("model")),
+                "imei": _dash(dev.get("imei1")),
             })
         return rows
     return [{
-        "hw_type": "Device",
-        "asset_name": _dash(assignment.asset_name_snapshot),
-        "brand": _dash(assignment.brand_snapshot),
-        "model": _dash(assignment.model_snapshot),
-        "code": _dash(assignment.unit_code_snapshot),
-        "serial": _dash(assignment.serial_snapshot),
         "project": "—",
+        "code": _dash(assignment.unit_code_snapshot),
         "imei": "—",
-        "remarks": "",
     }]
 
 
@@ -347,26 +339,25 @@ def generate_document(request_id, doc_type, actor=None, *, force=False):
         y -= 16
         c.setFillColorRGB(0.06, 0.16, 0.32)
         c.setFont("Helvetica-Bold", 9)
-        c.drawString(left + 8, y, f"{idx}. {dev['hw_type']}  —  {dev['asset_name']}")
+        c.drawString(left + 8, y, f"{idx}.")
         y -= 14
-        section_row("Brand / Model", f"{dev['brand']}  /  {dev['model']}")
-        section_row("Asset code", dev["code"])
-        section_row("Serial", dev["serial"])
-        if dev["project"] != "—" or dev["imei"] != "—":
-            section_row("Project / IMEI", f"{dev['project']}    {dev['imei']}")
-        if dev["remarks"]:
-            section_row("IT remarks", dev["remarks"])
+        section_row("Project name", dev["project"])
+        section_row("Code", dev["code"])
+        section_row("IMEI number", dev["imei"])
         y -= 6
         c.setStrokeColorRGB(0.86, 0.89, 0.92)
         c.roundRect(left, y, max_w, box_top - y, 4, stroke=1, fill=0)
         y -= 10
 
+    assigned_by = _admin_name_by_id(assignment.assigned_by_admin_id if assignment else None)
+    received_by = emp_name if is_acceptance else _admin_name_by_id(ret.received_by_admin_id if ret else None)
+
     if not is_acceptance:
         for key, inspection in details.get("inspections", {}).items():
             device = next((x for x in details.get("devices", []) if str(x["asset_unit_id"]) == key), {})
             action = "written off by" if inspection["condition"] == "written_off" else "physically received by"
-            paragraph(f"Unit {device.get('unit_code') or key} · {inspection['condition']} · "
-                      f"{action} #{inspection['received_by']} on {inspection['received_at']} · {inspection['remarks']}")
+            paragraph(f"Code {device.get('unit_code') or key} · {inspection['condition']} · "
+                      f"{action} {_admin_name_by_id(inspection.get('received_by'))} on {inspection['received_at']} · {inspection['remarks']}")
     if accessories:
         c.setFillColorRGB(0.06, 0.16, 0.32)
         c.setFont("Helvetica-Bold", 10)
@@ -377,6 +368,8 @@ def generate_document(request_id, doc_type, actor=None, *, force=False):
         y -= 6
 
     paragraph(f"Assigned on: {assigned_at}", size=9, gap=2)
+    paragraph(f"Assigned by: {assigned_by}", size=9, gap=2)
+    paragraph(f"Received by: {received_by}", size=9, gap=2)
     paragraph(f"Expected return: {expected}", size=9, gap=10)
     if is_acceptance:
         paragraph(

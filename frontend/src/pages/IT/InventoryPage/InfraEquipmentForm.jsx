@@ -27,6 +27,7 @@ const blankRow = () => ({
   assetTag: "",
   make: "",
   model: "",
+  projectCode: "",
   vendor: "",
   purchaseDate: "",
   photos: [],
@@ -154,6 +155,7 @@ export default function InfraEquipmentForm({ equipmentType }) {
               brand: row.make.trim() || name,
               make: row.make.trim() || "",
               model: row.model.trim() || "—",
+              projectCode: row.projectCode.trim(),
               serialNumber: row.assetTag.trim(),
               photos: row.photos || [],
             },
@@ -195,6 +197,7 @@ export default function InfraEquipmentForm({ equipmentType }) {
                   <InventoryRowInput label="Asset tag / ID" required value={row.assetTag} error={row._errors.assetTag} placeholder="INF-001" className="mono" onChange={(e) => updateRow(row.id, "assetTag", e.target.value)} />
                   <InventoryRowInput label="Make" value={row.make} placeholder="Cisco" onChange={(e) => updateRow(row.id, "make", e.target.value)} />
                   <InventoryRowInput label="Model" value={row.model} placeholder="2960" onChange={(e) => updateRow(row.id, "model", e.target.value)} />
+                  <InventoryRowInput label="Project name" value={row.projectCode} placeholder="Enter Project name" onChange={(e) => updateRow(row.id, "projectCode", e.target.value)} />
                   <InventoryRowInput label="Vendor" value={row.vendor} placeholder="Supplier" onChange={(e) => updateRow(row.id, "vendor", e.target.value)} />
                   <InventoryRowInput label="Purchase date" required value={row.purchaseDate} error={row._errors.purchaseDate} type="date" onChange={(e) => updateRow(row.id, "purchaseDate", e.target.value)} />
                   <InventoryFileCell

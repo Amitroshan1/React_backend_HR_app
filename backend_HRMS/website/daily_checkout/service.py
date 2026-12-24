@@ -1138,6 +1138,9 @@ def pool_summary(unit):
         "unitCode": unit.unit_code,
         "serialNumber": unit.serial_number,
         "isDailyPool": bool(unit.is_daily_pool),
+        "brand": unit.brand,
+        "projectCode": unit.project_code,
+        "imei1": unit.imei1,
     }
 
 
@@ -1147,7 +1150,8 @@ def pool_members():
     ).filter(ITAssetUnit.is_daily_pool.is_(True)).with_entities(
         ITAssetUnit.id, ITAssetUnit.asset_name, ITAssetUnit.hw_type, ITAssetUnit.unit_code,
         ITAssetUnit.serial_number, ITAssetUnit.is_daily_pool, ITAssetUnit.status,
-        ITAssetUnit.assigned_to_admin_id, ITAssetUnit.category, DailyUnitHold.request_id,
+        ITAssetUnit.assigned_to_admin_id, ITAssetUnit.category, ITAssetUnit.brand,
+        ITAssetUnit.project_code, ITAssetUnit.imei1, DailyUnitHold.request_id,
     ).order_by(ITAssetUnit.asset_name, ITAssetUnit.id)
     return [dict(pool_summary(row), state=(
         "On loan" if row.request_id else "Available" if _pool_available(row) else "Unavailable"
@@ -1198,7 +1202,8 @@ def set_daily_pool(unit_id, enabled):
     unit = it_get(ITAssetUnit, unit_id, for_update=True, options=(load_only(
         ITAssetUnit.id, ITAssetUnit.category, ITAssetUnit.status, ITAssetUnit.assigned_to_admin_id,
         ITAssetUnit.is_daily_pool, ITAssetUnit.unit_code, ITAssetUnit.asset_name,
-        ITAssetUnit.hw_type, ITAssetUnit.serial_number,
+        ITAssetUnit.hw_type, ITAssetUnit.serial_number, ITAssetUnit.brand,
+        ITAssetUnit.project_code, ITAssetUnit.imei1,
     ),))
     if not unit:
         raise DailyCheckoutError("Unit not found", 404)
