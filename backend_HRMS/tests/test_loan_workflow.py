@@ -12,7 +12,7 @@ from website import db
 from website.datetime_utils import utc_now
 from website.daily_checkout import service
 from website.models.Admin_models import Admin
-from website.models.daily_checkout import DailyCheckoutRequest, DailyUnitHold
+from website.models.daily_checkout import DailyCheckoutOutbox, DailyCheckoutRequest, DailyUnitHold
 from website.models.it_models import ITAssetUnit
 
 BASE = "/api/it/daily-checkout/"
@@ -167,6 +167,65 @@ def test_all_device_types_and_cross_panel_handover(loans):
         row = db.session.get(DailyCheckoutRequest,rid)
         assert row.return_row.received_by_admin_id == 3
         assert [e.actor_role for e in row.events if e.event_code=="ACCEPTANCE_ACKNOWLEDGED"] == ["employee"]
+
+
+def test_assign_and_return_emails_list_project_code_and_imei(loans, monkeypatch):
+    app, api, sign = loans
+    sent = []
+
+    def capture(**kwargs):
+        sent.append(kwargs)
+        return True, "ok"
+
+    monkeypatch.setattr("website.daily_checkout.email_service.send_email_via_zeptomail", capture)
+    app.config["ZEPTO_SENDER_EMAIL"] = "noreply@example.test"
+
+    def send_event(request_id, event):
+        from website.daily_checkout.email_service import send_outbox_row
+        with app.app_context():
+            item = DailyCheckoutOutbox.query.filter_by(request_id=request_id, event_code=event).one()
+            send_outbox_row(item)
+            db.session.commit()
+        assert sent, event
+        return sent[-1]
+
+    def assert_device_mail(mail, *extra):
+        body = mail["body"]
+        for expected in (
+            "Project name", "ALPHA", "BETA", "Code", "LAPTOP-105", "MOBILE-104",
+            "IMEI number", "359000000000105", "359000000000104",
+            "Assigned by", "One IT", "Regards,", "IT Services",
+        ) + extra:
+            assert expected in body, expected
+        for hidden in ("Brand / Model", "Dell", "Mobile spare 1", "Laptop spare 2"):
+            assert hidden not in body, hidden
+
+    sign("it")
+    rid = request_devices(api, "Mobile", "Laptop")
+    path = f"requests/{rid}/"
+    api("it", path + "approve", {})
+    api("inventory", "units/105/daily-pool", dict(enabled=True), method="PATCH")
+    api("it", path + "assign", dict(devices=[
+        dict(line_index=0, slot=0, asset_unit_id=104),
+        dict(line_index=1, slot=0, asset_unit_id=105),
+    ]))
+    assigned = send_event(rid, "ASSIGNED")
+    assert assigned["subject"].startswith("Loan assets assigned")
+    assert assigned["recipient_email"] == "emp2@x.com"
+    assert_device_mail(assigned, "Dear Emp 2", "Received by", "Emp 2", "acknowledge receipt")
+
+    assert api("employee", path + "acknowledge", {})["created"]
+    api("employee", path + "return", {})
+    requested = send_event(rid, "RETURN_REQUESTED")
+    assert "return requested" in requested["subject"]
+    assert_device_mail(requested, "Emp 2", "Pending IT receipt", "complete the return inspection")
+
+    sign("inventory")
+    api("inventory", path + "complete-return", dict(inspections={"104": "ok", "105": "ok"}, remarks="Checked"))
+    returned = send_event(rid, "RETURNED")
+    assert returned["subject"].startswith("Loan assets returned")
+    assert returned["recipient_email"] == "emp2@x.com"
+    assert_device_mail(returned, "Dear Emp 2", "Received by", "Emp 3", "return is complete")
 
 
 def test_self_review_expiry_and_cancellation(loans):
