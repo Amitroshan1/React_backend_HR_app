@@ -174,9 +174,17 @@ def test_leave_and_attendance_use_employee_tenant_holidays(app):
         assert set(load_attendance_month_context(2, 2026, 8).holiday_map) == {T1_HOLIDAY}
 
     c = app.test_client()
-    t2 = c.get("/api/leave/optional-holidays?year=2026", headers=_emp(app, 2)).get_json()["holidays"]
+    t2_resp = c.get("/api/leave/optional-holidays?year=2026", headers=_emp(app, 2))
+    assert t2_resp.status_code == 200, t2_resp.get_data(as_text=True)
+    t2_body = t2_resp.get_json()
+    assert t2_body["success"] is True
+    t2 = t2_body["holidays"]
     assert [h["holiday_name"] for h in t2] == ["FOUNDATION DAY"]
-    assert c.get("/api/leave/optional-holidays?year=2026", headers=_emp(app, 1)).get_json()["holidays"] == []
+    assert t2[0]["year"] == 2026
+    assert t2[0]["holiday_date"] == "2026-08-20"
+    t1_resp = c.get("/api/leave/optional-holidays?year=2026", headers=_emp(app, 1))
+    assert t1_resp.status_code == 200, t1_resp.get_data(as_text=True)
+    assert t1_resp.get_json()["holidays"] == []
 
 
 # --- HR policies -------------------------------------------------------------

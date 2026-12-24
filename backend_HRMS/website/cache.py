@@ -244,6 +244,16 @@ def holiday_as_date(value):
         return None
 
 
+def _holiday_year(row, holiday_date):
+    raw = row.get("year") if isinstance(row, dict) else getattr(row, "year", None)
+    try:
+        if raw is not None and str(raw).strip() != "":
+            return int(raw)
+    except (TypeError, ValueError):
+        pass
+    return holiday_date.year if holiday_date else None
+
+
 def holiday_namespace(row):
     from types import SimpleNamespace
 
@@ -253,6 +263,7 @@ def holiday_namespace(row):
     if isinstance(row, dict):
         return SimpleNamespace(
             id=row.get("id"),
+            year=_holiday_year(row, d),
             holiday_date=d,
             holiday_name=row.get("holiday_name"),
             is_optional=bool(row.get("is_optional")),

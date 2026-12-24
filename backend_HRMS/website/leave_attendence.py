@@ -202,11 +202,14 @@ def _optional_holiday_on_date(d: date, tenant_id=None, circle=None):
 
 
 def _serialize_optional_holiday(row):
-    dt = row.holiday_date
+    dt = getattr(row, "holiday_date", None)
+    year = getattr(row, "year", None)
+    if year is None and dt is not None:
+        year = dt.year
     return {
-        "id": row.id,
-        "year": row.year,
-        "holiday_name": row.holiday_name,
+        "id": getattr(row, "id", None),
+        "year": year,
+        "holiday_name": getattr(row, "holiday_name", None),
         "holiday_date": dt.isoformat() if dt else None,
         "display_date": dt.strftime("%d-%m-%Y") if dt else None,
         "is_optional": True,

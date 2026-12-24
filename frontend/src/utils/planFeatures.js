@@ -1,4 +1,4 @@
-import { PLAN_CONTEXT_STORAGE_KEY } from './clientPrivacy';
+import { PLAN_CONTEXT_STORAGE_KEY } from './clientPrivacy.js';
 
 const EMPTY_PLAN = Object.freeze({
   plan: 'essential',
@@ -66,10 +66,20 @@ function compactEmpType(user) {
     .replace(/\s+/g, ' ');
 }
 
-export function isCompanyAdmin(user) {
-  if (user?.company_admin_manage === true) return true;
+/** Native Admin / Administrator / Administration role, not a delegated Admin grant. */
+export function isNativeCompanyAdmin(user) {
   const et = compactEmpType(user) || String(user?.department || '').trim().toLowerCase();
   return COMPANY_ADMIN_TYPES.includes(et);
+}
+
+export function isCompanyAdmin(user) {
+  if (user?.company_admin_manage === true) return true;
+  return isNativeCompanyAdmin(user);
+}
+
+/** Platform Super Admin and native Company Admin use the Admin panel as home. */
+export function usesAdminHome(user) {
+  return isPlatformSuperAdmin(user) || isNativeCompanyAdmin(user);
 }
 
 /** HR Admin / Accounts Admin / Finance Admin — not company Admin or Super Admin. */
@@ -105,12 +115,11 @@ export function isAdminViewOnly(user) {
   );
 }
 
-/** Super Admin and company Admin land on Admin; department Admins keep the punch dashboard. */
+/** Super Admin and native Company Admin land on Admin; delegated Admin grants keep the punch dashboard. */
 export function postLoginHomePath(user) {
   if (isPlatformSuperAdmin(user)) return '/admin';
   if (user?.module_access?.admin === false) return '/dashboard';
-  if (isDepartmentAdmin(user)) return '/dashboard';
-  if (isCompanyAdmin(user)) return '/admin';
+  if (isNativeCompanyAdmin(user)) return '/admin';
   return '/dashboard';
 }
 

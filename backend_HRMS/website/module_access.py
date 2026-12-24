@@ -139,12 +139,20 @@ def native_action_allowed(module):
     return override_mode(module) is None or operation_allowed(module, protected=is_protected_operation())
 
 
+def _read_path_is_protected(path):
+    """True for download/export reads. `/parcels/exports` is a list, not an export file."""
+    path = (path or "").lower()
+    if any(part in path for part in ("download", ".csv", ".xlsx", "/pdf", "/bank-file", "/template")):
+        return True
+    return any(segment == "export" or segment.startswith("export.") for segment in path.split("/"))
+
+
 def is_protected_operation():
     """Protect approvals, exports and destructive/administrative actions from delegation."""
     endpoint = (request.endpoint or "").lower()
     path = (request.path or "").lower()
     if is_read_request():
-        return any(part in path for part in ("/export", "download", ".csv", ".xlsx", "/pdf", "/bank-file", "/template"))
+        return _read_path_is_protected(path)
     if request.blueprint == "HumanResource":
         # Delegated HR operators can handle routine work. Identity, access and
         # employment changes keep their existing department authority.

@@ -324,6 +324,71 @@ def test_temporary_hr_grant_and_expiry_for_non_hr_employee(app):
     assert client.get(PANELS["hr"], headers=headers[5]).status_code == 403
 
 
+def test_inventory_grant_can_open_import_export_lists(app):
+    from website.module_access import is_protected_operation
+
+    flask_app, headers, _ = app
+    client = flask_app.test_client()
+    worker = headers[2]
+    parcel_reads = (
+        "/api/it/parcels/imports?page=1&per_page=50",
+        "/api/it/parcels/exports?page=1&per_page=50",
+        "/api/it/parcels/monthly-summary?year=2026",
+        "/api/it/activity-log?scope=parcel",
+    )
+
+    with flask_app.test_request_context("/api/it/parcels/exports", method="GET"):
+        assert is_protected_operation() is False
+    with flask_app.test_request_context("/api/HumanResource/org-chart/export", method="GET"):
+        assert is_protected_operation() is True
+    with flask_app.test_request_context("/api/it/activity-log.xlsx?scope=parcel", method="GET"):
+        assert is_protected_operation() is True
+
+    assert _change(client, headers[1], 2, 0, inventory="view").status_code == 200
+    for path in parcel_reads:
+        result = client.get(path, headers=worker)
+        assert result.status_code == 200, (path, result.get_json())
+    denied_write = client.post(
+        "/api/it/parcels/imports",
+        headers=worker,
+        json={"source": "Vendor", "assetName": "Dock", "count": 1},
+    )
+    assert denied_write.status_code == 403
+    assert denied_write.get_json()["message"] == "Your Inventory access does not allow this action."
+    assert client.get("/api/it/activity-log.xlsx?scope=parcel", headers=worker).status_code == 403
+    assert client.post(
+        "/api/it/parcels/exports",
+        headers=worker,
+        json={"destination": "Site B", "items": [{"id": 1}]},
+    ).status_code == 403
+
+    assert _change(client, headers[4], 5, 0, hr="view").status_code == 200
+    assert client.get("/api/HumanResource/org-chart", headers=headers[5]).status_code == 200
+    hr_export = client.get("/api/HumanResource/org-chart/export", headers=headers[5])
+    assert hr_export.status_code == 403
+    assert hr_export.get_json()["message"] == "Your HR access does not allow this action."
+
+    assert _change(client, headers[1], 2, 1, inventory="manage").status_code == 200
+    for path in parcel_reads:
+        result = client.get(path, headers=worker)
+        assert result.status_code == 200, (path, result.get_json())
+    created = client.post(
+        "/api/it/parcels/imports",
+        headers=worker,
+        json={"source": "Vendor", "assetName": "Dock", "count": 1, "received_by_name": "Example 2"},
+    )
+    assert created.status_code == 201, created.get_json()
+    listed = client.get("/api/it/parcels/imports?page=1&per_page=50", headers=worker).get_json()
+    assert any(row.get("assetName") == "Dock" for row in listed.get("imports") or [])
+    export_guard = client.post(
+        "/api/it/parcels/exports",
+        headers=worker,
+        json={"destination": "Site B", "items": []},
+    )
+    assert export_guard.status_code == 400, export_guard.get_json()
+    assert client.get("/api/it/activity-log.xlsx?scope=parcel", headers=worker).status_code == 403
+
+
 def test_finance_cannot_approve_own_work_after_receiving_extra_modules(app):
     flask_app, headers, _ = app
     client = flask_app.test_client()

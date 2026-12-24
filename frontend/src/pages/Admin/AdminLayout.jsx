@@ -59,6 +59,7 @@ export default function AdminLayout() {
               <h1>Admin overview</h1>
               <p>Review leave applications and resignations for your company.</p>
               <div className="admin-dash__grid">
+                <Link to="/dashboard" className="admin-dash__panel">My dashboard</Link>
                 <Link to="/admin/leaves" className="admin-dash__panel">View leave applications</Link>
                 <Link to="/admin/resignations" className="admin-dash__panel">View resignations</Link>
               </div>

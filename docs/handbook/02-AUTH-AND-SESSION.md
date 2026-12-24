@@ -285,7 +285,7 @@ HeroSection (HomePage)
   → localStorage.lastActivityAt = now
   → setPlanContext(plan, features)
   → refreshUserData (GET /employee/homepage)
-  → navigate /dashboard
+  → navigate via postLoginHomePath (native Company Admin and Platform Super Admin → /admin; delegated Admin grants and other employees → /dashboard)
 ```
 
 ### 6.2 Idle session slide

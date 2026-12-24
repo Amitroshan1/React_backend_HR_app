@@ -4,7 +4,7 @@ import { useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import { useUser } from "../../components/layout/UserContext";
 import { getAccessToken } from "../../utils/authSession";
 import { formatDateTimeDDMMYYYY } from "../../utils/dateFormat";
-import { canAccessHrPanel, canAccessInventoryPanel, canAccessItPanel, isCompanyAdmin, isPlatformSuperAdmin } from "../../utils/planFeatures";
+import { canAccessHrPanel, canAccessInventoryPanel, canAccessItPanel, isCompanyAdmin, isPlatformSuperAdmin, postLoginHomePath } from "../../utils/planFeatures";
 import "./NotificationInbox.css";
 
 const PAGE_SIZE = 10;
@@ -101,8 +101,7 @@ function Inbox({ user }) {
       navigate(-1);
       return;
     }
-    const admin = isPlatformSuperAdmin(user) || isCompanyAdmin(user);
-    navigate(admin ? "/admin" : "/dashboard", { replace: true });
+    navigate(postLoginHomePath(user), { replace: true });
   }
 
   const load = useCallback(async (before = null) => {

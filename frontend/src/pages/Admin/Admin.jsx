@@ -5,6 +5,7 @@ import {
   ArrowUpRight,
   Building2,
   ClipboardCheck,
+  House,
   PauseCircle,
 } from 'lucide-react';
 import { markAdminDepartmentVisit } from './adminVisit';
@@ -12,7 +13,7 @@ import { getAdminWorkspaces } from './adminWorkspaces';
 import { useUser } from '../../components/layout/UserContext';
 import { useRefreshOnNavigate } from '../../hooks/useRefreshOnNavigate';
 import { formatDateDDMMYYYY } from '../../utils/dateFormat';
-import { isPlatformSuperAdmin } from '../../utils/planFeatures';
+import { isPlatformSuperAdmin, usesAdminHome } from '../../utils/planFeatures';
 import './AdminDashboard.css';
 import { getAccessToken, hasSignedInHint } from "../../utils/authSession";
 import { acceptsWorkspaceChanges, subscriptionStatus } from './subscriptionCatalog';
@@ -74,14 +75,25 @@ function Panel({ title, description, linkLabel, onOpen, children }) {
 
 function CompanyDashboard({ user }) {
   const workspaces = getAdminWorkspaces(user);
+  const showEmployeeHome = !usesAdminHome(user);
 
   return (
     <section className="admin-dash" aria-labelledby="company-workspaces-heading">
       <header className="admin-dash__page-head">
         <h1 id="company-workspaces-heading">Workspaces</h1>
       </header>
-      {workspaces.length ? (
+      {showEmployeeHome || workspaces.length ? (
         <div className="admin-dash__workspace-grid">
+          {showEmployeeHome ? (
+            <Link to="/dashboard" className="admin-dash__shortcut admin-dash__workspace-card">
+              <span className="admin-dash__shortcut-icon" aria-hidden><House size={23} /></span>
+              <span className="admin-dash__shortcut-text">
+                <strong>My dashboard</strong>
+                <span>Punch, leave, and your employee workspace</span>
+              </span>
+              <ArrowUpRight className="admin-dash__workspace-arrow" size={17} aria-hidden />
+            </Link>
+          ) : null}
           {workspaces.map(({ id, to, label, icon, description }) => (
             <Link key={id} to={to} className="admin-dash__shortcut admin-dash__workspace-card" onClick={markAdminDepartmentVisit}>
               <span className="admin-dash__shortcut-icon" aria-hidden>{React.createElement(icon, { size: 23 })}</span>

@@ -121,7 +121,7 @@ import { useLocation, Link, NavLink, useNavigate } from 'react-router-dom';
 import { toast } from "react-toastify";
 import { FaBell, FaChevronDown, FaUser, FaSignOutAlt, FaBriefcase, FaHandshake, FaHome, FaChartLine, FaCalendarAlt, FaFileAlt } from "react-icons/fa";
 import "./style/Headers.css";
-import { clearPlanContext, canAccessItPanel, canAccessInventoryPanel, canAccessHrPanel, canAccessAccountPanel, canAccessFinancePanel, isAdminUser, isCompanyAdmin, isPlatformSuperAdmin } from "../utils/planFeatures";
+import { clearPlanContext, canAccessItPanel, canAccessInventoryPanel, canAccessHrPanel, canAccessAccountPanel, canAccessFinancePanel, isAdminUser, isCompanyAdmin, isNativeCompanyAdmin, isPlatformSuperAdmin, usesAdminHome } from "../utils/planFeatures";
 import { clearPersistedPanelViews } from "../hooks/usePersistedView";
 import { clearSensitiveToken } from "../utils/sensitiveDataAuth";
 import { clearClientPrivacyCaches } from "../utils/clientPrivacy";
@@ -302,7 +302,7 @@ export const Headers = ({ username, role, profilePic, hasManagerAccess, user, pr
     // Platform badges come from the authenticated access flags.
     const getRoleInfo = (role, user) => {
         if (isPlatformSuperAdmin(user)) return { display: "Super Admin", route: "/admin", hasPanel: true };
-        if (isCompanyAdmin(user)) return { display: "Admin", route: "/admin", hasPanel: true };
+        if (isNativeCompanyAdmin(user)) return { display: "Admin", route: "/admin", hasPanel: true };
         const roleMap = {
             hr: { display: "HR", route: "/hr", hasPanel: true },
             "human resource": { display: "HR", route: "/hr", hasPanel: true },
@@ -365,12 +365,13 @@ export const Headers = ({ username, role, profilePic, hasManagerAccess, user, pr
     const roleInfo = getRoleInfo(rawRole, user);
     const showManagerPanel = hasManagerAccess === true || ["manager", "managers"].includes(roleKey);
     const isOrgWideAdmin = isCompanyAdmin(user) || isPlatformSuperAdmin(user);
+    const isNativeOrgAdmin = usesAdminHome(user);
     const isSuperAdmin = isPlatformSuperAdmin(user);
     const queryUser = { ...user, department: undefined };
     // HR uses Query from the HR dashboard/sidebar — hide the top-nav shortcut.
     // Accounts (and IT) keep the navbar Query button.
     const hideQueryInHeaderForHr = canAccessHrPanel(queryUser);
-    const queryShortcutAllowed = !isAdminPage && !isOrgWideAdmin && !hideQueryInHeaderForHr && (
+    const queryShortcutAllowed = !isAdminPage && !isNativeOrgAdmin && !hideQueryInHeaderForHr && (
         canAccessAccountPanel(queryUser) || canAccessItPanel(queryUser)
     );
 
@@ -388,7 +389,7 @@ export const Headers = ({ username, role, profilePic, hasManagerAccess, user, pr
     if (isAdminUser(user)) {
         panelLinks.push({ display: "Admin", route: "/admin" });
     }
-    if (!isOrgWideAdmin) {
+    if (!isNativeOrgAdmin) {
         if (roleInfo.hasPanel && roleInfo.route && roleInfo.route !== "/admin" && panelRouteAllowed(roleInfo.route)) {
             panelLinks.push({ display: roleInfo.display, route: roleInfo.route });
         }
@@ -505,7 +506,7 @@ const defaultAvatar = `https://ui-avatars.com/api/?name=${username}&background=2
         <header className="header-container">
             <div className="header-content">
                 <div className="header-left">
-                    {!isDashboard && !isOrgWideAdmin && (
+                    {!isDashboard && !isNativeOrgAdmin && (
                         <button
                             className="home-logo-btn"
                             onClick={() => navigate('/dashboard')}
@@ -560,7 +561,7 @@ const defaultAvatar = `https://ui-avatars.com/api/?name=${username}&background=2
                         <div className="divider"></div>
                     )}
 
-                    {isAdminPage || isSuperAdmin ? (
+                    {(isAdminPage && isNativeOrgAdmin) || isSuperAdmin ? (
                         <button type="button" className="header-logout-btn" onClick={handleLogout}>
                             <FaSignOutAlt /> <span>Logout</span>
                         </button>

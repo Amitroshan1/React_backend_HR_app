@@ -10,6 +10,7 @@ import {
   ClipboardCheck,
   CreditCard,
   FileText,
+  House,
   Inbox,
   LayoutDashboard,
   Settings,
@@ -25,6 +26,7 @@ import {
   isAdminViewOnly,
   isCompanyAdmin,
   isPlatformSuperAdmin,
+  usesAdminHome,
 } from '../../utils/planFeatures';
 import './AdminSidebar.css';
 
@@ -70,6 +72,7 @@ const groups = [
     id: 'account',
     label: 'Account',
     items: [
+      { id: 'employee-dashboard', to: '/dashboard', label: 'My dashboard', icon: House, external: true },
       { id: 'profile', to: '/profile', label: 'My Profile', icon: CircleUserRound, external: true },
     ],
   },
@@ -103,9 +106,20 @@ export default function AdminSidebar({ onNavigate, user }) {
   const { pathname } = useLocation();
   const owner = isPlatformSuperAdmin(user);
   const viewOnly = isAdminViewOnly(user);
+  const nativeAdminHome = usesAdminHome(user);
   const adminLabel = owner ? 'Platform Admin' : isCompanyAdmin(user) ? 'Company Admin' : 'Admin';
   const visibleGroups = groups
     .map((group) => {
+      if (group.id === 'account') {
+        const items = nativeAdminHome
+          ? group.items.filter((item) => item.id !== 'employee-dashboard')
+          : group.items;
+        if (owner) return { ...group, items: [] };
+        if (viewOnly) {
+          return { ...group, items: items.filter((item) => item.to === '/dashboard') };
+        }
+        return { ...group, items };
+      }
       if (viewOnly) {
         return { ...group, items: group.items.filter((item) => ADMIN_VIEW_PATHS.includes(item.to)) };
       }
@@ -123,9 +137,6 @@ export default function AdminSidebar({ onNavigate, user }) {
       }
       if (group.id === 'workspaces') {
         return { ...group, items: owner ? getAdminWorkspaces(user) : [] };
-      }
-      if (group.id === 'account' && owner) {
-        return { ...group, items: [] };
       }
       return group;
     })
@@ -171,7 +182,9 @@ export default function AdminSidebar({ onNavigate, user }) {
                       `admin-side__link${linkIsActive(item, pathname, isActive) ? ' admin-side__link--active' : ''}`
                     )}
                     onClick={() => {
-                      if (item.external || group.id === 'workspaces') markAdminDepartmentVisit();
+                      if ((item.external && item.to !== '/dashboard') || group.id === 'workspaces') {
+                        markAdminDepartmentVisit();
+                      }
                       onNavigate?.();
                     }}
                   >
