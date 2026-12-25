@@ -102,6 +102,7 @@ class AttendanceMonthContext:
     paid_leave_units: Dict[date, float] = field(default_factory=dict)
     unpaid_leave_units: Dict[date, float] = field(default_factory=dict)
     optional_leave_taken: Set[date] = field(default_factory=set)
+    optional_leave_used_years: dict = field(default_factory=dict, repr=False)
     worked_full_dates: Set[date] = field(default_factory=set)
     worked_half_dates: Set[date] = field(default_factory=set)
     approved_wfh_dates: Set[date] = field(default_factory=set)
@@ -147,8 +148,18 @@ class AttendanceMonthContext:
         is_mandatory = bool(holiday) and not bool(getattr(holiday, "is_optional", False))
         return (not is_weekend_non_working(d, self.emp_type, self.tenant_id)) and (not is_mandatory)
 
+    def optional_leave_used_for_year(self, year: int) -> bool:
+        if year not in self.optional_leave_used_years:
+            from .leave_attendence import _has_optional_leave_for_year
+
+            self.optional_leave_used_years[year] = _has_optional_leave_for_year(self.admin_id, year)
+        return bool(self.optional_leave_used_years[year])
+
     def is_sandwich_non_working(self, d: date) -> bool:
-        if self.holiday_map.get(d):
+        holiday = self.holiday_map.get(d)
+        if holiday:
+            if getattr(holiday, "is_optional", False) and self.optional_leave_used_for_year(d.year):
+                return is_weekend_non_working(d, self.emp_type, self.tenant_id)
             return True
         return is_weekend_non_working(d, self.emp_type, self.tenant_id)
 
@@ -425,9 +436,18 @@ def resolve_day_status(ctx: AttendanceMonthContext, current_day: date) -> dict:
             day_status["details"]["half_day_leave"] = True
 
     elif holiday:
-        day_status["status"] = "HOLIDAY_OPTIONAL" if holiday.is_optional else "HOLIDAY"
-        day_status["details"]["holiday_name"] = holiday.holiday_name
-        day_status["details"]["is_optional"] = bool(holiday.is_optional)
+        optional = bool(holiday.is_optional)
+        paid_leave = ctx.is_on_leave_approved(current_day) or ctx.is_on_half_day_leave_approved(current_day)
+        if optional and paid_leave and current_day not in ctx.optional_leave_taken:
+            day_status["status"] = "LEAVE"
+            day_status["details"]["holiday_name"] = holiday.holiday_name
+            day_status["details"]["is_optional"] = True
+            if ctx.is_on_half_day_leave_approved(current_day):
+                day_status["details"]["half_day_leave"] = True
+        else:
+            day_status["status"] = "HOLIDAY_OPTIONAL" if optional else "HOLIDAY"
+            day_status["details"]["holiday_name"] = holiday.holiday_name
+            day_status["details"]["is_optional"] = optional
 
     elif is_weekend_non_working(current_day, ctx.emp_type, ctx.tenant_id):
         day_status["status"] = "WEEKEND"

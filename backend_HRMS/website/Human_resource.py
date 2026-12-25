@@ -4535,6 +4535,7 @@ def _compute_leave_projection(*, admin, leave_balance, leave_type, start_date, e
         leave_type=leave_type,
         tenant_id=tenant_id_for_admin(admin),
         circle=circle_on_date(admin, start_date),
+        admin_id=admin.id,
     )
     if calendar_err:
         return None, calendar_err
@@ -4545,6 +4546,7 @@ def _compute_leave_projection(*, admin, leave_balance, leave_type, start_date, e
         end_date=end_date,
         tenant_id=tenant_id_for_admin(admin),
         circle=circle_on_date(admin, start_date),
+        admin_id=admin.id,
     )
     leave_days = float(working_days) + float(sandwich_days)
     deducted_days = 0.0

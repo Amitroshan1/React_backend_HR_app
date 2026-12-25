@@ -90,6 +90,18 @@ def _holiday_entries(start_date: date, end_date: date, tenant_id=None, circle=No
     return out
 
 
+def _optional_leave_opens_remaining_optional_days(admin_id, year, cache=None):
+    """After the yearly Optional Leave is used, later optional holidays are working days."""
+    if not admin_id or not year:
+        return False
+    if cache is not None and year in cache:
+        return cache[year]
+    used = _has_optional_leave_for_year(int(admin_id), int(year))
+    if cache is not None:
+        cache[year] = used
+    return used
+
+
 def calendar_block_for_leave_type(
     *,
     emp_type: str,
@@ -98,11 +110,14 @@ def calendar_block_for_leave_type(
     leave_type: str,
     tenant_id=None,
     circle=None,
+    admin_id=None,
 ):
     """Reject PL/CL/half-day/comp-off on public holidays or ranges with no working days.
 
     Optional Leave is unchanged (validated separately against the optional calendar).
-    Multi-day leave that includes a holiday still allowed; the holiday is not deducted
+    A single optional holiday still points to Optional Leave until that yearly leave is used.
+    After Optional Leave is used, remaining optional holidays are working days for other leave types.
+    Multi-day leave that includes a public holiday still allowed; the holiday is not deducted
     unless sandwich rules apply.
     """
     lt = (leave_type or "").strip()
@@ -118,6 +133,7 @@ def calendar_block_for_leave_type(
         end_date=end_date,
         tenant_id=tenant_id,
         circle=circle,
+        admin_id=admin_id,
     )
 
     def _fmt(d: date) -> str:
@@ -130,7 +146,9 @@ def calendar_block_for_leave_type(
                 f"{_fmt(start_date)} is a public holiday ({info['name']}). "
                 f"You cannot apply {lt} on a company holiday."
             )
-        if info and info["is_optional"]:
+        if info and info["is_optional"] and not _optional_leave_opens_remaining_optional_days(
+            admin_id, start_date.year
+        ):
             return (
                 f"{_fmt(start_date)} is an optional holiday ({info['name']}). "
                 "Apply Optional Leave for this date instead."
@@ -230,7 +248,7 @@ def _has_optional_leave_for_year(admin_id: int, year: int) -> bool:
     return existing is not None
 
 
-def _compute_leave_days_with_sandwich(*, emp_type: str, start_date: date, end_date: date, tenant_id=None, circle=None) -> float:
+def _compute_leave_days_with_sandwich(*, emp_type: str, start_date: date, end_date: date, tenant_id=None, circle=None, admin_id=None) -> float:
     """
     Sandwich leave policy:
     - Count all calendar WORKING days within the range as leave days.
@@ -243,10 +261,14 @@ def _compute_leave_days_with_sandwich(*, emp_type: str, start_date: date, end_da
     mandatory_holidays, optional_holidays = _load_holiday_sets(
         start_date.year, start_date, end_date, tenant_id, circle=circle
     )
+    optional_used = {}
 
     def _is_non_working(d: date) -> bool:
-        # Treat both mandatory and optional holidays as non-working for sandwich computation
-        if d in mandatory_holidays or d in optional_holidays:
+        if d in mandatory_holidays:
+            return True
+        if d in optional_holidays and not _optional_leave_opens_remaining_optional_days(
+            admin_id, d.year, optional_used
+        ):
             return True
         return _is_weekend_non_working_for_emp(emp_type, d, tenant_id)
 
@@ -276,11 +298,12 @@ def _compute_leave_days_with_sandwich(*, emp_type: str, start_date: date, end_da
     return float(len(counted))
 
 
-def _compute_working_and_sandwich_days(*, emp_type: str, start_date: date, end_date: date, tenant_id=None, circle=None):
+def _compute_working_and_sandwich_days(*, emp_type: str, start_date: date, end_date: date, tenant_id=None, circle=None, admin_id=None):
     """
     Return (working_days, sandwich_days).
     - working_days: days that are calendar working days for this emp_type (holidays + weekends excluded)
     - sandwich_days: non-working days inside the range that are between working_days
+    After the yearly Optional Leave is used, remaining optional holidays count as working days.
     """
     if end_date < start_date:
         return 0.0, 0.0
@@ -288,9 +311,14 @@ def _compute_working_and_sandwich_days(*, emp_type: str, start_date: date, end_d
     mandatory_holidays, optional_holidays = _load_holiday_sets(
         start_date.year, start_date, end_date, tenant_id, circle=circle
     )
+    optional_used = {}
 
     def _is_non_working(d: date) -> bool:
-        if d in mandatory_holidays or d in optional_holidays:
+        if d in mandatory_holidays:
+            return True
+        if d in optional_holidays and not _optional_leave_opens_remaining_optional_days(
+            admin_id, d.year, optional_used
+        ):
             return True
         return _is_weekend_non_working_for_emp(emp_type, d, tenant_id)
 
@@ -917,6 +945,7 @@ def apply_leave_api():
         leave_type=leave_type,
         tenant_id=tenant_id_for_admin(admin),
         circle=circle_on_date(admin, start_date),
+        admin_id=admin.id,
     )
     if calendar_err:
         return jsonify({"success": False, "message": calendar_err}), 400
@@ -983,6 +1012,7 @@ def apply_leave_api():
         end_date=end_date,
         tenant_id=tenant_id_for_admin(admin),
         circle=circle_on_date(admin, start_date),
+        admin_id=admin.id,
     )
     leave_days = float(working_days) + float(sandwich_days)
     deducted_days = 0.0

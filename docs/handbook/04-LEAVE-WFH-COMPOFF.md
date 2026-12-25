@@ -80,6 +80,7 @@ Effective balance: `compoff_utils.get_effective_comp_balance` (non-expired, unus
 | **Half Day Leave** | Single calendar day only; **0.5** day; prefers CL then PL; else LOP `extra_days` |
 | **Compensatory Leave** | Effective CompOff balance; max **2 working days** / application; max **2 applications per calendar month** (Pending+Approved); sandwich rules apply |
 | **Optional Leave** | **Once per calendar year**; single day; date must be an **optional holiday** in company calendar; may overlap other leave types |
+| **PL / CL / half day / Comp Off on optional holiday** | Before Optional Leave is used that year, apply Optional Leave instead. After it is used, remaining optional holidays are working days and these leave types may be applied and deducted |
 
 Frontend maps UI “Casual + Half Day” → backend `Half Day Leave`.
 
@@ -364,6 +365,7 @@ No dedicated `.env` for leave types; calendar and balances are data-driven.
 - [ ] Apply CL &gt; 2 working days rejected  
 - [ ] Apply overlapping leave/WFH → 409  
 - [ ] Optional Leave: only optional holiday date; once per year  
+- [ ] After Optional Leave is used, PL/CL on a later optional holiday is allowed and deducts one working day  
 - [ ] Half day → single date, 0.5  
 - [ ] CompOff: no balance / over monthly cap rejected  
 - [ ] Cancel pending leave/WFH works; approved cannot cancel  

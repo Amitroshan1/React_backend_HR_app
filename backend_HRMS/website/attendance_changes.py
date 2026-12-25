@@ -370,6 +370,7 @@ def _replace_source(item, source, employee, actor, *, company=False):
             working_days, _ = _compute_working_and_sandwich_days(
                 emp_type=employee.emp_type or "", start_date=piece_start, end_date=piece_end,
                 tenant_id=tenant_id_for_admin(employee), circle=circle_on_date(employee, piece_start),
+                admin_id=employee.id,
             )
             if working_days == 0:
                 continue

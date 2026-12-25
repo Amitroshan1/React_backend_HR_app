@@ -91,7 +91,7 @@ Rough order inside `resolve_day_status`:
 3. Else if **weekend non-working** → WEEKEND  
 4. Else (leave/WFH/absent) — future vs past use approved WFH/leave before ABSENT  
 
-Approved optional leave on a matching optional holiday earns one credit and breaks continuous absence.
+Approved optional leave on a matching optional holiday earns one credit and breaks continuous absence. After the yearly Optional Leave is used, approved PL/CL on a later optional holiday shows as leave and credits paid leave for that working day.
 
 ### 4.4 Month context window
 

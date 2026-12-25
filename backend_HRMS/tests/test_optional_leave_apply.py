@@ -29,6 +29,16 @@ if PAST_OPTIONAL.year != YEAR or PAST_OPTIONAL >= TODAY:
     PAST_OPTIONAL = None
 
 
+def _next_weekday_in_year(start):
+    day = start
+    while day.year == YEAR and day.weekday() >= 5:
+        day += timedelta(days=1)
+    return day if day.year == YEAR else None
+
+
+SECOND_OPTIONAL = _next_weekday_in_year(UPCOMING + timedelta(days=1))
+
+
 @pytest.fixture()
 def app():
     from website.leave_attendence import leave
@@ -80,6 +90,18 @@ def app():
                 is_active=True,
             ),
         ]
+        if SECOND_OPTIONAL is not None and SECOND_OPTIONAL != UPCOMING:
+            holidays.append(
+                HolidayCalendar(
+                    tenant_id=1,
+                    year=YEAR,
+                    holiday_name="SECOND OPTIONAL",
+                    holiday_date=SECOND_OPTIONAL,
+                    circle="",
+                    is_optional=True,
+                    is_active=True,
+                )
+            )
         if PAST_OPTIONAL is not None and PAST_OPTIONAL < TODAY:
             holidays.insert(
                 0,
@@ -159,3 +181,70 @@ def test_optional_holiday_picker_lists_upcoming_and_apply_succeeds(app):
         saved = LeaveApplication.query.filter_by(admin_id=2, leave_type="Optional Leave").one()
         assert saved.start_date == UPCOMING
         assert saved.status == "Pending"
+
+
+def test_pl_or_cl_allowed_on_later_optional_holiday_after_optional_leave_used(app):
+    if SECOND_OPTIONAL is None:
+        pytest.skip("Need a second optional holiday in the current year")
+
+    c = app.test_client()
+    headers = {**_headers(app), "Content-Type": "application/json"}
+    later = SECOND_OPTIONAL.isoformat()
+
+    blocked = c.post(
+        "/api/leave/apply",
+        headers=headers,
+        json={
+            "leave_type": "Casual Leave",
+            "start_date": later,
+            "end_date": later,
+            "reason": "Need the later optional holiday off.",
+        },
+    )
+    assert blocked.status_code == 400, blocked.get_data(as_text=True)
+    assert "Optional Leave" in (blocked.get_json() or {}).get("message", "")
+
+    first = UPCOMING.isoformat()
+    applied_optional = c.post(
+        "/api/leave/apply",
+        headers=headers,
+        json={
+            "leave_type": "Optional Leave",
+            "start_date": first,
+            "end_date": first,
+            "reason": f"Optional leave requested for UPCOMING OPTIONAL on {first}.",
+        },
+    )
+    assert applied_optional.status_code == 201, applied_optional.get_data(as_text=True)
+
+    allowed = c.post(
+        "/api/leave/apply",
+        headers=headers,
+        json={
+            "leave_type": "Privilege Leave",
+            "start_date": later,
+            "end_date": later,
+            "reason": "Need the later optional holiday off.",
+        },
+    )
+    assert allowed.status_code == 201, allowed.get_data(as_text=True)
+    body = allowed.get_json()
+    assert body["success"] is True
+    assert float(body["deducted_days"]) == 1.0
+
+    with app.app_context():
+        saved = LeaveApplication.query.filter_by(
+            admin_id=2, leave_type="Privilege Leave", start_date=SECOND_OPTIONAL
+        ).one()
+        assert saved.status == "Pending"
+        assert float(saved.deducted_days or 0) == 1.0
+        saved.status = "Approved"
+        db.session.commit()
+
+        from website.attendance_engine import load_attendance_month_context, resolve_day_status
+
+        ctx = load_attendance_month_context(
+            2, SECOND_OPTIONAL.year, SECOND_OPTIONAL.month, today=SECOND_OPTIONAL
+        )
+        assert ctx.paid_leave_units.get(SECOND_OPTIONAL) == 1
+        assert resolve_day_status(ctx, SECOND_OPTIONAL)["status"] == "LEAVE"
