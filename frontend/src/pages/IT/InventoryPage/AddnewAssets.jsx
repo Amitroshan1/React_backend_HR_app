@@ -28,12 +28,12 @@ import {
   getMobileTabletHardwareFields,
   hwTypeOptionLabel,
   inventoryCategoryToKey,
+  isLaptopHwType,
   isOfficeInventoryCategory,
   isValidInventoryCategory,
   isStockInventoryCategory,
   isVehicleInventoryCategory,
   keyToInventoryCategory,
-  replacesModelWithProjectName,
   subscribeHwTypesChange,
 } from "../inventoryCategories";
 import OfficeStockForm from "./OfficeStockForm";
@@ -106,12 +106,12 @@ const blankRowForType = (rowType) => {
 
 // ─── Validation ───────────────────────────────────────────────────────────────
 
-const validateRow = (row, rowType, { vehicleMode = false, replaceModel = false } = {}) => {
+const validateRow = (row, rowType, { vehicleMode = false } = {}) => {
   const errors = {};
 
     if (rowType === "hw" || rowType === "mobile") {
     if (!row.brand.trim())        errors.brand        = "Required";
-    if (rowType === "mobile" || replaceModel) {
+    if (rowType === "mobile") {
       if (!String(row.projectCode || "").trim()) errors.projectCode = "Required";
     } else if (!row.make.trim()) {
       errors.make = "Required";
@@ -424,8 +424,8 @@ function InventoryAssetsForm({ inventoryCategory }) {
     () => (rowType === "mobile" ? getMobileTabletHardwareFields(baseHwFields) : baseHwFields),
     [rowType, baseHwFields],
   );
-  const replaceModel = rowType === "mobile" || replacesModelWithProjectName(effectiveHwType || hwType);
-  const validateOpts = useMemo(() => ({ vehicleMode, replaceModel }), [vehicleMode, replaceModel]);
+  const laptop = isLaptopHwType(effectiveHwType || hwType);
+  const validateOpts = useMemo(() => ({ vehicleMode }), [vehicleMode]);
 
   // ── Row management ─────────────────────────────────────────────────────────
 
@@ -1031,14 +1031,8 @@ function InventoryAssetsForm({ inventoryCategory }) {
                       ) : (
                         <>
                           <th>{hwFields.brand.label} <span className="req">*</span></th>
-                          {replaceModel ? (
-                            <th>{hwFields.projectCode.label} <span className="req">*</span></th>
-                          ) : (
-                            <>
-                              <th>{hwFields.make.label} <span className="req">*</span></th>
-                              <th>{hwFields.projectCode.label}</th>
-                            </>
-                          )}
+                          <th>{hwFields.make.label} <span className="req">*</span></th>
+                          {!laptop && <th>{hwFields.projectCode.label}</th>}
                           <th>{hwFields.model.label} <span className="req">*</span></th>
                           <th>{hwFields.serialNumber.label} <span className="req">*</span></th>
                           <th>Device Type</th>
@@ -1128,13 +1122,9 @@ function InventoryAssetsForm({ inventoryCategory }) {
                         ) : (
                           <>
                           <CellInput label={hwFields.brand.label} value={row.brand}  error={row._errors.brand}  placeholder={hwFields.brand.placeholder}  onChange={(e) => updateRow(row.id, "brand",  e.target.value)} />
-                          {replaceModel ? (
+                          <CellInput label={hwFields.make.label} value={row.make} error={row._errors.make} placeholder={hwFields.make.placeholder} onChange={(e) => updateRow(row.id, "make", e.target.value)} />
+                          {!laptop && (
                             <CellInput label={hwFields.projectCode.label} value={row.projectCode} error={row._errors.projectCode} placeholder={hwFields.projectCode.placeholder} onChange={(e) => updateRow(row.id, "projectCode", e.target.value)} />
-                          ) : (
-                            <>
-                              <CellInput label={hwFields.make.label} value={row.make} error={row._errors.make} placeholder={hwFields.make.placeholder} onChange={(e) => updateRow(row.id, "make", e.target.value)} />
-                              <CellInput label={hwFields.projectCode.label} value={row.projectCode} error={row._errors.projectCode} placeholder={hwFields.projectCode.placeholder} onChange={(e) => updateRow(row.id, "projectCode", e.target.value)} />
-                            </>
                           )}
                           <CellInput label={hwFields.model.label} value={row.model}  error={row._errors.model}  placeholder={hwFields.model.placeholder}  onChange={(e) => updateRow(row.id, "model",  e.target.value)} />
                           <CellInput

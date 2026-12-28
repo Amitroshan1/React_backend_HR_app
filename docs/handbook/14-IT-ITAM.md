@@ -48,7 +48,7 @@ Frontend: `RequirePanel panel="it"`; day-use employee path `RequireMyAssets` →
 | Model | Role |
 |-------|------|
 | `ITInventoryItem` | Catalog row; qty; category; vendor string |
-| `ITAssetUnit` | Serialized HW; legacy `status`; `is_daily_pool`; P3 `lifecycle_*`. Project name is `project_code`. Mobile, Tablet, and Laptop add forms replace Model with Project name; other hardware types keep Model and also store Project name. Mobile and Tablet have an optional Project code in `project_ref_code`, returned as `projectRefCode`. |
+| `ITAssetUnit` | Serialized HW; legacy `status`; `is_daily_pool`; P3 `lifecycle_*`. Project name is `project_code`. Mobile and Tablet add forms replace Model with Project name; Laptop stores Model in `make` and has no Project name field; other hardware types keep Model and also store Project name. Mobile and Tablet have an optional Project code in `project_ref_code`, returned as `projectRefCode`. |
 | `ITSoftwareLicense` | Soft seats |
 | `ITAssetAssignment` | Assign/return history |
 | `ITInventoryQuantityAssignment` | Qty stock → employee |

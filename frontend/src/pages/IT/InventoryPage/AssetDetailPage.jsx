@@ -41,7 +41,7 @@ import {
   isValidInventoryCategory,
   isVehicleInventoryCategory,
   qtyManagedAvailable,
-  replacesModelWithProjectName,
+  isLaptopHwType,
 } from "../inventoryCategories";
 import { AssetReviewsModal } from "../itam/AssetReviewsPanel";
 import AssetHistoryTimeline from "../itam/AssetHistoryTimeline";
@@ -216,7 +216,7 @@ export default function AssetDetailPage() {
   const qtyManaged = isQtyManagedInventoryRow(item);
   const software = String(item?.category || "").toLowerCase() === "software";
   const mobile = isMobileTabletHwType(item?.hwType);
-  const replaceModel = mobile || replacesModelWithProjectName(item?.hwType);
+  const laptop = isLaptopHwType(item?.hwType);
   const hwFields = mobile
     ? getMobileTabletHardwareFields(getHardwareFields(inventoryCategory, item?.category, item?.hwType))
     : getHardwareFields(inventoryCategory, item?.category, item?.hwType);
@@ -639,12 +639,10 @@ export default function AssetDetailPage() {
                 rows={[
                   { key: "name", label: "Asset name", value: item.name || form.name },
                   { key: "brand", label: hwFields.brand?.label || "Brand", value: unit?.brand || form.brand || brandModel.primary },
-                  ...(replaceModel
-                    ? [{ key: "projectCode", label: hwFields.projectCode?.label || "Project name", value: unit?.projectCode || form.projectCode || "—" }]
-                    : [
-                        { key: "make", label: hwFields.make?.label || "Make", value: unit?.make || form.make || "—" },
-                        { key: "projectCode", label: hwFields.projectCode?.label || "Project name", value: unit?.projectCode || form.projectCode || "—" },
-                      ]),
+                  { key: "make", label: hwFields.make?.label || "Make", value: unit?.make || form.make || "—" },
+                  ...(laptop
+                    ? []
+                    : [{ key: "projectCode", label: hwFields.projectCode?.label || "Project name", value: unit?.projectCode || form.projectCode || "—" }]),
                   { key: "model", label: hwFields.model?.label || "Model", value: unit?.model || form.model || brandModel.secondary || "—" },
                   { key: "serialNumber", label: hwFields.serialNumber?.label || "Serial Number", value: unit?.serialNumber || form.serialNumber || "—", mono: true },
                   { key: "deviceType", label: "Device Type", value: unit?.deviceType || form.deviceType || "—", selectOptions: deviceTypes },

@@ -37,8 +37,8 @@ REVIEW_SECONDS = 3600
 FORMATS = {
     "hardware": ("brand make project_code asset_code serial_number device_type remarks",
                  "brand make asset_code serial_number"),
-    "laptop": ("brand project_code asset_code serial_number device_type remarks",
-               "brand project_code asset_code serial_number"),
+    "laptop": ("brand make asset_code serial_number device_type remarks",
+               "brand make asset_code serial_number"),
     "mobile": ("brand project_name project_code serial_number imei1 imei2 device_type device_location remarks",
                "brand project_name serial_number"),
     "quantity": ("name quantity remarks", "name quantity"),
@@ -213,7 +213,7 @@ def _receive_rows(rows, selection, actor, batch_id):
         unit = None
         if not quantity_managed:
             code = row.get("asset_code") or row.get("registration") or row.get("asset_tag")
-            # Mobile stores Project name in place of Model; laptop keeps the asset code as model.
+            # Mobile stores Project name in place of Model; laptop stores Model in make and the asset code in model.
             project_name = row.get("project_name") if kind == "mobile" else row.get("project_code")
             model = (
                 project_name if kind == "mobile"

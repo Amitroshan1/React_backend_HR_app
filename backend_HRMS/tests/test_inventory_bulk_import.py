@@ -55,7 +55,7 @@ def upload(client, headers, selected, contents, token=None):
 
 @pytest.mark.parametrize(("selected", "row", "quantity", "unit_code"), [
     (selection("IT Assets", "Hardware", "Laptop"),
-     dict(brand="Lenovo", project_code="ThinkPad", asset_code="LAP-NEW", serial_number="000009",
+     dict(brand="Lenovo", make="ThinkPad", asset_code="LAP-NEW", serial_number="000009",
           device_type="Custom test type", remarks="Purchased, new in box"), 1, "LAP-NEW"),
     (selection("IT Assets", "Hardware", "Desktop"),
      dict(brand="Dell", make="OptiPlex", asset_code="DESK-NEW", serial_number="D001"), 1, "DESK-NEW"),
@@ -100,6 +100,8 @@ def test_import_formats_preview_and_commit(app, inventory_headers, selected, row
         assert unit.status == "available"
         if unit_code:
             assert unit.unit_code == unit_code
+        if selected["hw_type"] == "Laptop":
+            assert (unit.make, unit.model, unit.project_code) == ("ThinkPad", "LAP-NEW", None)
         if "imei1" in row:
             assert unit.imei1 == row["imei1"]
         if "serial_number" in row:
@@ -122,11 +124,11 @@ def test_import_reports_rows_and_rechecks_identifiers_on_commit(app, inventory_h
     client, headers = app.test_client(), inventory_headers[1]
     selected = selection("IT Assets", "Hardware", "Laptop")
     columns = template(client, headers, selected)
-    first = dict(brand="Example", project_code="Laptop", asset_code="LAP-NEW1", serial_number="S1")
-    second = dict(brand="Example", project_code="Laptop", asset_code="LAP-NEW2", serial_number="S2")
-    bad = upload(client, headers, selected, csv_bytes(columns, first, {**second, "project_code": ""}))
+    first = dict(brand="Example", make="Laptop", asset_code="LAP-NEW1", serial_number="S1")
+    second = dict(brand="Example", make="Laptop", asset_code="LAP-NEW2", serial_number="S2")
+    bad = upload(client, headers, selected, csv_bytes(columns, first, {**second, "make": ""}))
     assert bad.status_code == 422
-    assert bad.json["errors"] == [{"row": 3, "messages": ["project_code is required."]}]
+    assert bad.json["errors"] == [{"row": 3, "messages": ["make is required."]}]
     dup = upload(client, headers, selected, csv_bytes(columns, first, {**second, "asset_code": "lap-new1"}))
     assert dup.status_code == 422
     assert dup.json["errors"][0]["row"] == 3

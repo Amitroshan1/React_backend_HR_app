@@ -232,13 +232,9 @@ export function isMobileTabletHwType(hwType) {
   return MOBILE_TABLET_HW_TYPES.includes(String(hwType || "").trim());
 }
 
+/** Laptop forms show Model only, without a Project name field. */
 export function isLaptopHwType(hwType) {
   return String(hwType || "").trim().toLowerCase() === "laptop";
-}
-
-/** Mobile, Tablet and Laptop store Project name instead of Model. */
-export function replacesModelWithProjectName(hwType) {
-  return isMobileTabletHwType(hwType) || isLaptopHwType(hwType);
 }
 
 /** Overview Project name filter is offered for a specific IT hardware type. */

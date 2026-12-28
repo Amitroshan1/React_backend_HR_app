@@ -78,7 +78,7 @@ import {
   isLaptopHardwareRow,
   shouldShowLaptopCodeColumn,
   isMobileTabletHwType,
-  replacesModelWithProjectName,
+  isLaptopHwType,
   unitProjectName,
   usesHardwareProjectFilter,
   getUnitBrandModelDisplay,
@@ -1203,8 +1203,8 @@ function AssetDetailModal({
     : [
         { label: "Asset ID", value: unit?.assetId ?? unit?.id ?? "—", mono: true, highlight: true },
         { label: hwFields.brand.label, value: brandModel.primary, mono: false, highlight: false },
-        ...(replacesModelWithProjectName(asset.hwType)
-          ? [{ label: hwFields.projectCode?.label || "Project name", value: unit?.projectCode ?? "—", mono: false, highlight: false }]
+        ...(isLaptopHwType(asset.hwType)
+          ? [{ label: hwFields.make.label, value: unit?.make || "—", mono: false, highlight: false }]
           : [
               { label: hwFields.make.label, value: unit?.make ?? "—", mono: false, highlight: false },
               { label: hwFields.projectCode?.label || "Project name", value: unit?.projectCode ?? "—", mono: false, highlight: false },
