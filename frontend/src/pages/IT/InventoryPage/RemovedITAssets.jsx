@@ -12,6 +12,7 @@ import {
   deleteAssetUnitAPI,
   fetchInventoryRemovedITPageAPI,
   getAssetUnitsFromStorage,
+  getInventoryFromStorage,
   toastITApiFailure,
   toLocalRemovedIT,
   getRemovedITAssets,
@@ -24,6 +25,7 @@ import {
   syncITDataFromAPI,
   syncRemovedITFromAPI
 } from "../Data";
+import { matchesLinkedInventorySearch } from "../inventorySearch";
 import "./InventoryDashboard.css";
 import "./RemovedITAssets.css";
 import {
@@ -46,17 +48,17 @@ const CATEGORY_COLORS = {
   Consumables: { bg: "#fff7ed", text: "#ea580c", dot: "#f97316" },
 };
 
-const searchText = (value) => String(value ?? "").toLowerCase();
-
 const PER_PAGE = 25;
 
 const selectServerAssets = (body) =>
   Array.isArray(body?.removed_assets) ? body.removed_assets.map(toLocalRemovedIT) : [];
 const selectCategoryCounts = (body) => body?.counts || {};
 const assetMatchesSearch = (asset, needle) =>
-  searchText(asset.name).includes(needle) ||
-  searchText(asset.id).includes(needle) ||
-  searchText(asset.owner).includes(needle);
+  matchesLinkedInventorySearch(asset, needle, {
+    units: getAssetUnitsFromStorage(),
+    inventory: getInventoryFromStorage(),
+    extraFields: ["id", "owner", "itReason"],
+  });
 
 const noPreparation = async () => {};
 
@@ -455,12 +457,8 @@ export default function RemovedITAssets() {
 
   const filteredAssets = assets.filter((asset) => {
     const matchCat    = activeFilter === "All" || asset.category === activeFilter;
-    const q           = search.toLowerCase();
-    const matchSearch =
-      !q ||
-      searchText(asset.name).includes(q) ||
-      searchText(asset.id).includes(q) ||
-      searchText(asset.owner).includes(q);
+    const q           = search.trim().toLowerCase();
+    const matchSearch = !q || assetMatchesSearch(asset, q);
     return matchCat && matchSearch;
   });
 
@@ -502,7 +500,7 @@ export default function RemovedITAssets() {
             <InventoryFilterSearch
               value={search}
               onChange={setSearch}
-              placeholder="Search assets or owners…"
+              placeholder="Search owner, project, code, serial, IMEI…"
             />
             <InventoryCategoryTabs
               tabs={CATEGORIES}

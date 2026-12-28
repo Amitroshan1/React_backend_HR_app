@@ -73,7 +73,7 @@ def _assignments(uid, keys):
             rows[kind, row.id] = row
 
     replies = Return.query.filter(Return.requester_admin_id == uid, tenant_column_clause(Return.tenant_id),
-                                  Return.status.in_(("pending", "approved"))).order_by(Return.id).all()
+                                  Return.status.in_(("pending", "approved", "awaiting_stock"))).order_by(Return.id).all()
     pending = {_return_key(r): r for r in replies}
     result = []
     for key in keys:
@@ -98,7 +98,8 @@ def _assignments(uid, keys):
                         description=" · ".join(filter(None, (item.get(k) for k in ("hwType", "brand", "make", "model")))))
             ticket = pending.get((kind, row.inventory_item_id if kind == "stock" else row.id))
             if ticket:
-                data.update(status="Return requested" if ticket.status == "pending" else "Awaiting verification",
+                data.update(status={"pending": "Return requested", "awaiting_stock": "Awaiting stock"}
+                            .get(ticket.status, "Awaiting verification"),
                             reference=ticket.request_code, requested=iso(ticket.created_at), approved=iso(ticket.approved_at),
                             remark=ticket.reason, return_quantity=ticket.quantity, request_type=ticket.request_type)
         result.append(data)

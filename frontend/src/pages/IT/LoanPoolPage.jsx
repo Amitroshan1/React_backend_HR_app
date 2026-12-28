@@ -3,6 +3,7 @@ import { useBlocker, useNavigate } from "react-router-dom";
 import { ArrowLeft, Boxes, CheckCircle2, ChevronLeft, ChevronRight, Clock3, LockKeyhole, Plus, Search, X } from "lucide-react";
 import { toast } from "react-toastify";
 import { fetchDayUsePoolUnitsAPI, fetchLoanPool, getITApiErrorMessage, saveLoanPool } from "./Data";
+import { INVENTORY_SEARCH_PLACEHOLDER, matchesInventorySearch } from "./inventorySearch";
 import "./LoanPoolPage.css";
 
 const states = ["Available", "On loan", "Unavailable"];
@@ -64,7 +65,7 @@ function AddDrawer({ pending, close, stage }) {
   return <dialog className="lp-drawer" ref={dialog} onCancel={close} aria-label="Add assets">
     <div className="lp-row"><h2>Add assets</h2><button aria-label="Close" onClick={close}><X /></button></div>
     <p>Search available hardware outside the pool. Selections carry over between searches.</p>
-    <SearchBox label="Brand, project name, code or first IMEI" value={query} change={value => {
+    <SearchBox label="Brand, project, code, serial or IMEI" value={query} change={value => {
       if (term !== value.trim() || page !== 1) setResult(null);
       setQuery(value);
       setPage(1);
@@ -78,7 +79,7 @@ function AddDrawer({ pending, close, stage }) {
           {result.units.map(unit => <label className="lp-choice" key={unit.id}>
             <input type="checkbox" disabled={!!pending[unit.id]} checked={!!(selected[unit.id] || pending[unit.id])} onChange={() => toggle(unit)} />
             <span><strong>{unit.brand || unit.assetName || "Device"}</strong>
-              <small>{[unit.projectCode, unit.unitCode || "#" + unit.id, unit.imei1, pending[unit.id] && "Pending addition"].filter(Boolean).join(" · ")}</small>
+              <small>{[unit.projectCode, unit.projectRefCode, unit.unitCode || "#" + unit.id, unit.imei1, pending[unit.id] && "Pending addition"].filter(Boolean).join(" · ")}</small>
             </span>
           </label>)}
           {(page > 1 || result.has_more) && <Pager page={page} more={result.has_more} change={n => { setResult(null); setPage(n); }}>Search results</Pager>}
@@ -163,7 +164,7 @@ export default function LoanPoolPage({ inventory = false }) {
   const projected = units.filter(u => !removes.includes(u.id));
   const types = [...new Set(units.map(u => u.hwType).filter(Boolean))].sort();
   const rows = units.filter(u => (!type || type === u.hwType) && (!status || status === u.state)
-    && [u.assetName, u.hwType, u.unitCode, u.serialNumber, u.brand, u.projectCode, u.imei1, "#" + u.id].join(" ").toLowerCase().includes(query.trim().toLowerCase()));
+    && (matchesInventorySearch(u, query) || ("#" + u.id).includes(query.trim())));
   const current = Math.min(page, Math.ceil(rows.length / pageSize) || 1);
   const start = (current - 1) * pageSize;
   const metrics = [
@@ -184,7 +185,7 @@ export default function LoanPoolPage({ inventory = false }) {
       </div>
       <div className="lp-panel">
         <div className="lp-row lp-filters">
-          <SearchBox label="Search pool assets" value={query} change={v => { setQuery(v); setPage(1); }} />
+          <SearchBox label={INVENTORY_SEARCH_PLACEHOLDER} value={query} change={v => { setQuery(v); setPage(1); }} />
           <select aria-label="Asset type" value={type} onChange={e => { setType(e.target.value); setPage(1); }}>
             <option value="">All types</option>{types.map(t => <option key={t}>{t}</option>)}
           </select>

@@ -8,7 +8,8 @@ import {
   approveReturnRequestAPI,
   toastITApiFailure,
   fetchReturnRequestsPageAPI,
-  rejectReturnRequestAPI
+  rejectReturnRequestAPI,
+  replacementCandidatesAPI,
 } from "./Data";
 import { openImageInNewTab } from "../../utils/openImageInNewTab";
 import "./ReturnRequests.css";
@@ -57,16 +58,43 @@ export default function ReturnRequests() {
     mountedRef.current = true;
   });
 
-  const onApprove = async (id) => {
+  const [checking, setChecking] = useState(null);
+  const refresh = () => {
+    reload();
+    window.dispatchEvent(new Event("it-summary-refresh"));
+  };
+
+  const onApprove = async (row) => {
+    const id = row.id;
+    let subtitle = "The current assignment stays active until handover.";
+    let stockNote = "";
+    if (row.requestType === "replacement") {
+      setChecking(id);
+      try {
+        const stock = await replacementCandidatesAPI(id, "", undefined, { perPage: 1 });
+        const count = stock.pagination?.total ?? stock.units?.length ?? 0;
+        stockNote = count
+          ? `${count} compatible ${count === 1 ? "device is" : "devices are"} available.`
+          : "No compatible device is in stock right now.";
+        subtitle = `${stockNote} ${subtitle}`;
+      } catch (err) {
+        if (err?.data?.code === "stale_assignment") {
+          toastITApiFailure(err, "This asset is no longer assigned to the employee.");
+          return;
+        }
+      } finally {
+        setChecking(null);
+      }
+    }
     const remarkResult = await requestRemark("APPROVE_RETURN", {
       title: "Approve request",
-      subtitle: "The current assignment stays active until handover.",
+      subtitle,
     });
     if (remarkResult === null) return;
     try {
       await approveReturnRequestAPI(id, remarkPayload(remarkResult));
-      toast.success("Request approved.");
-      reload();
+      toast.success(remarkResult.skipped && stockNote ? `Request approved. ${stockNote}` : "Request approved.");
+      refresh();
     } catch (err) {
       toastITApiFailure(err, "Could not approve request.");
     }
@@ -91,7 +119,7 @@ export default function ReturnRequests() {
     try {
       await rejectReturnRequestAPI(id, String(finalReason).trim());
       toast.success("Request rejected.");
-      reload();
+      refresh();
     } catch (err) {
       toastITApiFailure(err, "Could not reject request.");
     }
@@ -102,7 +130,7 @@ export default function ReturnRequests() {
   return (
     <div className="rr-page">
       {handover && <ReturnHandover row={handover} onClose={() => setHandover(null)}
-        onSaved={(message) => { setHandover(null); toast.success(message); reload(); }} />}
+        onSaved={(message) => { setHandover(null); toast.success(message); refresh(); }} />}
       <div className="rr-topbar">
         <button className="rr-back-btn" onClick={() => navigate("/it")}>← Back to IT Management</button>
         <h1>Returns and replacements</h1>
@@ -158,7 +186,7 @@ export default function ReturnRequests() {
                   const qty = Math.max(1, Number(r.quantity) || 1);
                   return (
                   <tr key={r.id}>
-                    <td data-label="Code">{r.requestCode}</td>
+                    <td className="rr-code" data-label="Code">{r.requestCode}</td>
                     <td data-label="Employee">
                       <div>{r.requesterName || "—"}</div>
                       <small>{r.requesterEmpId || r.requesterEmail || "—"}</small>
@@ -168,7 +196,7 @@ export default function ReturnRequests() {
                       <small>{r.category || "—"}</small>
                     </td>
                     <td data-label="Qty">{r.inventoryItemId || qty > 1 ? qty : "—"}</td>
-                    <td data-label="Request">
+                    <td className="rr-kind" data-label="Request">
                       <strong>{r.requestType === "replacement" ? "Replacement" : "Return"}</strong>
                       {r.status === "completed" && <div>{formatReturnDest(r.returnDestination)}</div>}
                       {r.replacementLabel && <div>Issued {r.replacementLabel}</div>}
@@ -191,7 +219,9 @@ export default function ReturnRequests() {
                     <td data-label="Action">
                       {r.status === "pending" && (
                         <div className="rr-actions">
-                          <button onClick={() => onApprove(r.id)} className="approve">Approve</button>
+                          <button onClick={() => onApprove(r)} className="approve" disabled={checking !== null}>
+                            {checking === r.id ? "Checking…" : "Approve"}
+                          </button>
                           <button onClick={() => onReject(r.id)} className="reject">Reject</button>
                         </div>
                       )}

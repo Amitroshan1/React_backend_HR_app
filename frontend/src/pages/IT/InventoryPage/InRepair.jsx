@@ -25,6 +25,7 @@ import {
   setUnitStatusAPI,
   updateInventoryQuantityStatusAPI
 } from "../Data";
+import { INVENTORY_SEARCH_PLACEHOLDER, matchesLinkedInventorySearch } from "../inventorySearch";
 import { useTransitionRemark } from "../itam/TransitionRemarkModal";
 import { remarkPayload } from "../itam/transitionUi";
 import AssetHistoryTimeline from "../itam/AssetHistoryTimeline";
@@ -49,7 +50,6 @@ import { formatDate } from "../../../utils/dateFormat";
 
 // ─── Constants ────────────────────────────────────────────────────────────────
 const REPAIR_STATUS = "repair";
-const SEARCH_FIELDS = ["brand", "assetName", "serialNumber"];
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
 
@@ -102,6 +102,7 @@ const toQtyRepairRow = (i, repairQuantity) => ({
   assetName: i.name,
   brand: i.name,
   category: normCategory(i.category),
+  catalog: i,
   serialNumber: "",
   repairQuantity,
   availableQuantity: Number(i.availableQuantity || 0),
@@ -126,7 +127,7 @@ const selectServerRows = (body) =>
   });
 const selectChipCounts = (body) => body?.counts || {};
 const rowMatchesSearch = (row, needle) =>
-  SEARCH_FIELDS.some((field) => String(row[field] ?? "").toLowerCase().includes(needle));
+  matchesLinkedInventorySearch(row, needle, { inventory: getInventoryFromStorage() });
 
 const readAssetUnits = () => getAssetUnitsFromStorage() || [];
 const writeAssetUnits = (units) => saveAssetUnitsToStorage(units);
@@ -383,11 +384,7 @@ export default function InRepair({ inventoryCategory = "IT Assets" }) {
     }
     const query = searchQuery.trim().toLowerCase();
     if (query) {
-      rows = rows.filter((u) =>
-        SEARCH_FIELDS.some((field) =>
-          String(u[field] ?? "").toLowerCase().includes(query),
-        ),
-      );
+      rows = rows.filter((u) => rowMatchesSearch(u, query));
     }
     return rows;
   }, [allRepairRows, activeCategory, searchQuery]);
@@ -613,7 +610,7 @@ export default function InRepair({ inventoryCategory = "IT Assets" }) {
             <InventoryFilterSearch
               value={searchQuery}
               onChange={setSearchQuery}
-              placeholder="Search by brand, name or serial…"
+              placeholder={INVENTORY_SEARCH_PLACEHOLDER}
             />
             {showCategoryTabs && (
               <InventoryCategoryTabs

@@ -18,6 +18,7 @@ import {
   wipeAllDeletedLogsAPI,
   wipeDeletedLogAPI
 } from "../Data";
+import { INVENTORY_SEARCH_PLACEHOLDER, matchesLinkedInventorySearch } from "../inventorySearch";
 import {
   deletedLogBelongsToInventoryCategory,
   getInventoryStatusCategoryTabs,
@@ -34,7 +35,7 @@ import {
 import { formatDate } from "../../../utils/dateFormat";
 
 // ─── Constants ────────────────────────────────────────────────────────────────
-const SEARCH_FIELDS = ["brand", "assetName", "serialNumber", "deletedId"];
+const SEARCH_FIELDS = ["deletedId"];
 const PER_PAGE = 25;
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
@@ -42,7 +43,11 @@ const PER_PAGE = 25;
 const selectServerLogs = (body) => (Array.isArray(body?.logs) ? body.logs.map(toLocalDeletedLog) : []);
 const selectCategoryCounts = (body) => body?.counts || {};
 const recordMatchesSearch = (record, needle) =>
-  SEARCH_FIELDS.some((field) => String(record[field] ?? "").toLowerCase().includes(needle));
+  matchesLinkedInventorySearch(record, needle, {
+    units: getAssetUnitsFromStorage(),
+    inventory: getInventoryFromStorage(),
+    extraFields: SEARCH_FIELDS,
+  });
 
 // ─── DetailModal ──────────────────────────────────────────────────────────────
 
@@ -212,11 +217,7 @@ export default function RemovedAssets({ inventoryCategory = "IT Assets" }) {
     if (activeCategory !== "All") rows = rows.filter((r) => r.category === activeCategory);
     const query = searchQuery.trim().toLowerCase();
     if (query) {
-      rows = rows.filter((r) =>
-        SEARCH_FIELDS.some((field) =>
-          String(r[field] ?? "").toLowerCase().includes(query),
-        ),
-      );
+      rows = rows.filter((r) => recordMatchesSearch(r, query));
     }
     return rows;
   }, [scopedRecords, activeCategory, searchQuery]);
@@ -271,7 +272,7 @@ export default function RemovedAssets({ inventoryCategory = "IT Assets" }) {
             <InventoryFilterSearch
               value={searchQuery}
               onChange={setSearchQuery}
-              placeholder="Search by brand or serial…"
+              placeholder={INVENTORY_SEARCH_PLACEHOLDER}
             />
             {showCategoryTabs && (
               <InventoryCategoryTabs

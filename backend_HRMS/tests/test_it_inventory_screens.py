@@ -258,6 +258,7 @@ class Browser:
                 "totalQuantity": i["totalQuantity"], "notWorkingQuantity": i["notWorkingQuantity"],
                 "repairQuantity": i["repairQuantity"], "availableQuantity": i["availableQuantity"],
                 "assignedQuantity": i["assignedQuantity"], "hwType": i["hw_type"] or None,
+                "inventoryCode": i["inventory_code"], "vendor": i.get("vendor"), "location": i.get("location"),
             }
             row["inventoryCategory"] = _resolve(row)
             inventory.append(row)
@@ -269,6 +270,10 @@ class Browser:
                 "brand": u["brand"] or "", "serialNumber": u["serialNumber"] or "",
                 "status": u["status"] or "available", "hwType": u["hwType"] or None,
                 "make": u["make"] or "", "model": u["model"] or "", "projectCode": u["projectCode"] or "",
+                "search": [u.get(k) for k in (
+                    "assetName", "unitCode", "serialNumber", "deviceType", "brand", "make", "model", "hwType",
+                    "projectCode", "projectRefCode", "imei1", "imei2", "assetTag", "deviceLocation",
+                )],
             }
             for u in _get(ctx, "/api/it/units")["units"]
         ]
@@ -468,8 +473,22 @@ class Browser:
 
     def overview(self, tab, category="All", hw="All", project="All", q="", status="All"):
         base = self.mapped(tab)
+        needle = q.strip().lower()
+
+        def searched(rows):
+            if not needle:
+                return rows
+            return [
+                r for r in rows
+                if any(needle in (v or "").lower() for v in (
+                    r["name"], r["inventoryCode"], r["hwType"], r["category"], r["vendor"], r["location"],
+                    *(value for u in self._units_for(r) for value in u["search"]),
+                ))
+            ]
+
         if tab != "IT Assets":
-            return [r for r in base if self._status_ok(r, status)], {"status": self._status_counts(base)}, ["All"]
+            rows = searched(base)
+            return [r for r in rows if self._status_ok(r, status)], {"status": self._status_counts(rows)}, ["All"]
         projects = self._projects(base, category, hw)
         if project not in projects:
             project = "All"
@@ -478,12 +497,7 @@ class Browser:
             rows = [r for r in rows if self._hw_ok(r, hw)]
         if category == "Hardware" and str(hw).strip() and str(hw).strip() != "All" and project != "All":
             rows = [r for r in rows if self._project_ok(r, project)]
-        needle = q.strip().lower()
-        if needle:
-            rows = [
-                r for r in rows
-                if needle in r["name"].lower() or needle in (r["hwType"] or "").lower() or needle in r["category"].lower()
-            ]
+        rows = searched(rows)
         counts = {
             "category": self._qty_by_category(base),
             "subType": self._qty_by_hw(base, category),
@@ -660,7 +674,81 @@ _OVERVIEW_CASES = [
     {"q": "galaxy"},
     {"q": "MOBILE", "status": "Assigned"},
     {"q": "accessor"},
+    {"q": "legacy-b"},
+    {"q": "van-nw"},
+    {"q": "inv-32"},
 ]
+
+
+def test_inventory_search_covers_unit_details():
+    app, client, headers = _client(True)
+    ctx = (client, headers)
+    with app.app_context():
+        older = db.session.get(ITAssetUnit, 5101)
+        older.imei1, older.imei2 = "356789012345678", "990011223344556"
+        older.serial_number, older.project_ref_code = "SER-QWERTY", "REF-ZETA"
+        db.session.get(ITAssetUnit, 5001).imei2 = "111122223333444"
+        db.session.get(ITAssetUnit, 5006).project_ref_code = "REF-REPAIR"
+        db.session.add(ITAssetUnit(id=5200, inventory_item_id=40, unit_code="U-5200", asset_name="Galaxy",
+                                   category="Hardware", status="retired", imei1="777788889999000"))
+        db.session.get(ITAssetUnit, 5005).imei1 = "555566667777888"
+        db.session.add_all([
+            ITDeletedAssetLog(id=6100, tenant_id=1, delete_code="DEL-RET", asset_name="Gone",
+                              category="Hardware", inventory_item_id=40, asset_unit_id=5200),
+            ITDeletedAssetLog(id=6101, tenant_id=1, delete_code="DEL-FOREIGN", asset_name="Other",
+                              category="Hardware", inventory_item_id=40, asset_unit_id=5005),
+            ITRemovedAsset(id=7100, tenant_id=1, removed_code="RIT-RET", name="Gone",
+                           category="Hardware", inventory_item_id=40, asset_unit_id=5200),
+        ])
+        db.session.commit()
+
+    for term in ("5678", "44556", "qwerty", "ref-zeta", "PRJ-A"):
+        ids = {i["id"] for i in _overview(ctx, inventory_category="IT Assets", q=term)["items"]}
+        assert 40 in ids, term
+        assert 44 not in ids, term
+    fixed = _overview(ctx, inventory_category="Fixed Assets", q="desks")
+    assert [i["id"] for i in fixed["items"]] == [32]
+    assert fixed["counts"]["status"]["All"] == 1
+
+    for status, term, unit_id in (("not_working", "333444", 5001), ("repair", "ref-repair", 5006)):
+        body = _get(ctx, _q("/api/it/inventory/status-rows", status=status, inventory_category="IT Assets", q=term))
+        assert [_status_key(r) for r in body["rows"]] == [("unit", unit_id)]
+
+    dead = _get(ctx, _q("/api/it/inventory/dead-assets", inventory_category="IT Assets", q="999000"))
+    assert [d["deleteCode"] for d in dead["logs"]] == ["DEL-RET"]
+    foreign = _get(ctx, _q("/api/it/inventory/dead-assets", inventory_category="IT Assets", q="55556666"))
+    assert foreign["logs"] == []
+    removed = _get(ctx, _q("/api/it/inventory/removed-it", q="999000"))
+    assert [r["removedCode"] for r in removed["removed_assets"]] == ["RIT-RET"]
+    with app.app_context():
+        db.session.remove()
+        db.drop_all()
+
+
+def test_project_ref_code_create_and_edit():
+    app, client, headers = _client(True)
+    row = {"asset_name": "Galaxy", "hw_type": "Mobile", "brand": "Samsung", "serial_number": "NEW-REF",
+           "project_code": "Launch", "project_ref_code": "  LN-01  "}
+    too_long = client.post("/api/it/units/bulk", headers=headers, json={
+        "inventory_item_id": 40, "units": [{**row, "project_ref_code": "x" * 121}],
+    })
+    assert too_long.status_code == 400
+    created = client.post("/api/it/units/bulk", headers=headers, json={"inventory_item_id": 40, "units": [row]})
+    assert created.status_code == 201, created.get_json()
+    units = _get((client, headers), "/api/it/inventory/items/40")["units"]
+    unit = next(u for u in units if u["serialNumber"] == "NEW-REF")
+    assert (unit["projectCode"], unit["projectRefCode"]) == ("Launch", "LN-01")
+
+    path = f"/api/it/units/{unit['id']}"
+    assert client.patch(path, headers=headers, json={"project_ref_code": "x" * 121}).status_code == 400
+    edited = client.patch(path, headers=headers, json={"project_ref_code": "LN-02"})
+    assert edited.status_code == 200, edited.get_json()
+    assert edited.get_json()["unit"]["projectRefCode"] == "LN-02"
+    cleared = client.patch(path, headers=headers, json={"project_ref_code": None})
+    assert cleared.get_json()["unit"]["projectRefCode"] is None
+    with app.app_context():
+        db.session.remove()
+        db.drop_all()
 
 
 @pytest.mark.parametrize("case", _OVERVIEW_CASES, ids=lambda c: "-".join(f"{k}={v}" for k, v in c.items()) or "all")

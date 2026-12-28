@@ -60,10 +60,10 @@ def upload(client, headers, selected, contents, token=None):
     (selection("IT Assets", "Hardware", "Desktop"),
      dict(brand="Dell", make="OptiPlex", asset_code="DESK-NEW", serial_number="D001"), 1, "DESK-NEW"),
     (selection("IT Assets", "Hardware", "Mobile"),
-     dict(brand="Samsung", project_code="ALPHA", serial_number="000010", imei1="012345678901234",
+     dict(brand="Samsung", project_name="ALPHA", serial_number="000010", imei1="012345678901234",
           imei2="123456789012345", device_location="Room 5"), 1, None),
     (selection("IT Assets", "Hardware", "Tablet"),
-     dict(brand="Apple", project_code="BETA", serial_number="000011", imei1="012345678901234"), 1, None),
+     dict(brand="Apple", project_name="BETA", serial_number="000011", imei1="012345678901234"), 1, None),
     (selection("IT Assets", "Hardware", "Custom hardware"),
      dict(brand="Example", make="Router", asset_code="NET-NEW", serial_number="N001"), 1, "NET-NEW"),
     (selection("IT Assets", "Accessories", "Mouse"), dict(name="Mouse stock", quantity="12"), 12, None),
@@ -146,14 +146,14 @@ def test_import_accepts_short_remarks(app, inventory_headers):
     selected = selection("IT Assets", "Hardware", "Mobile")
     columns = template(client, headers, selected)
     contents = csv_bytes(columns, dict(
-        brand="Oppo", project_code="OPPO Series", serial_number="SN-SHORT-REMARK",
+        brand="Oppo", project_name="OPPO Series", serial_number="SN-SHORT-REMARK",
         remarks="Mars",
     ))
     preview = upload(client, headers, selected, contents)
     assert preview.status_code == 200, preview.json
     assert preview.json["rows"][0]["values"]["remarks"] == "Mars"
     too_long = upload(client, headers, selected, csv_bytes(columns, dict(
-        brand="Oppo", project_code="OPPO Series", serial_number="SN-LONG-REMARK",
+        brand="Oppo", project_name="OPPO Series", serial_number="SN-LONG-REMARK",
         remarks="x" * 501,
     )))
     assert too_long.status_code == 422
@@ -181,10 +181,10 @@ def test_free_text_imei_import(app, inventory_headers, device):
     metadata = client.get(URL, headers=headers, query_string=selected).json
     assert not {"imei1", "imei2"}.intersection(metadata["required"])
     rows = [
-        dict(brand="Test", project_code="A", serial_number="SN-A", imei1="00-A/1", imei2="1234567890123456789012345"),
-        dict(brand="Test", project_code="B", serial_number="SN-B", imei1="N/A", imei2="N/A"),
-        dict(brand="Test", project_code="C", serial_number="SN-C", imei2="N/A"),
-        dict(brand="Test", project_code="D", serial_number="SN-D"),
+        dict(brand="Test", project_name="A", serial_number="SN-A", imei1="00-A/1", imei2="1234567890123456789012345"),
+        dict(brand="Test", project_name="B", serial_number="SN-B", imei1="N/A", imei2="N/A"),
+        dict(brand="Test", project_name="C", serial_number="SN-C", imei2="N/A"),
+        dict(brand="Test", project_name="D", serial_number="SN-D"),
     ]
     contents = csv_bytes(metadata["columns"], *rows)
     preview = upload(client, headers, selected, contents)
@@ -197,11 +197,42 @@ def test_free_text_imei_import(app, inventory_headers, device):
         assert (unit.imei1, unit.imei2) == (row.get("imei1"), row.get("imei2"))
 
 
+@pytest.mark.parametrize("device", ["Mobile", "Tablet"])
+def test_mobile_import_project_name_and_code(app, inventory_headers, device):
+    client, headers = app.test_client(), inventory_headers[1]
+    selected = selection("IT Assets", "Hardware", device)
+    metadata = client.get(URL, headers=headers, query_string=selected).json
+    columns = metadata["columns"]
+    assert "project_name" in metadata["required"] and "project_code" not in metadata["required"]
+
+    def commit(contents):
+        preview = upload(client, headers, selected, contents)
+        assert preview.status_code == 200, preview.json
+        result = upload(client, headers, selected, contents, preview.json["review_token"])
+        assert result.status_code == 201, result.json
+        db.session.expire_all()
+        return preview.json["rows"][0]["values"]
+
+    commit(csv_bytes(columns, dict(brand="Test", project_name="Launch", project_code="LN-01", serial_number="SN-NEW")))
+    unit = ITAssetUnit.query.filter_by(serial_number="SN-NEW").one()
+    assert (unit.project_code, unit.project_ref_code, unit.model) == ("Launch", "LN-01", "Launch")
+
+    legacy = [c for c in columns if c != "project_name"]
+    values = commit(csv_bytes(legacy, dict(brand="Test", project_code="Old launch", serial_number="SN-OLD")))
+    assert (values["project_name"], values["project_code"]) == ("Old launch", "")
+    unit = ITAssetUnit.query.filter_by(serial_number="SN-OLD").one()
+    assert (unit.project_code, unit.project_ref_code) == ("Old launch", None)
+
+    missing = upload(client, headers, selected, csv_bytes(legacy, dict(brand="Test", serial_number="SN-X")))
+    assert missing.status_code == 422
+    assert missing.json["errors"][0]["messages"] == ["project_name is required."]
+
+
 def test_mobile_import_accepts_one_mb_and_rejects_larger_files(app, inventory_headers):
     client, headers = app.test_client(), inventory_headers[1]
     selected = selection("IT Assets", "Hardware", "Mobile")
     contents = csv_bytes(template(client, headers, selected), dict(
-        brand="Samsung", project_code="ALPHA", serial_number="000010", imei1="012345678901234",
+        brand="Samsung", project_name="ALPHA", serial_number="000010", imei1="012345678901234",
     ))
     # Pad with whitespace-only rows without exceeding CSV field or row limits.
     limit = 1024 * 1024

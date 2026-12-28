@@ -728,6 +728,10 @@ body {
   min-width: 0;
 }
 
+.inv-overview-toolbar--compact {
+  grid-template-columns: minmax(0, 1fr) minmax(0, 3fr);
+}
+
 .inv-search-wrap--overview {
   margin-left: 0;
   width: 100%;
@@ -2717,7 +2721,8 @@ body {
     gap: 12px;
   }
 
-  .inv-overview-toolbar {
+  .inv-overview-toolbar,
+  .inv-overview-toolbar--compact {
     grid-template-columns: 1fr;
     gap: 10px;
   }

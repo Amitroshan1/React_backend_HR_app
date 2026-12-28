@@ -80,10 +80,12 @@ export default function ITSidebar({ onNavigate }) {
     load();
     const timer = window.setInterval(load, 30000);
     window.addEventListener('focus', load);
+    window.addEventListener('it-summary-refresh', load);
     return () => {
       cancelled = true;
       window.clearInterval(timer);
       window.removeEventListener('focus', load);
+      window.removeEventListener('it-summary-refresh', load);
     };
   }, [pathname]);
 

@@ -55,7 +55,8 @@ function columnsForHwType(hwType) {
   if (isMobileTabletHwType(hwType)) {
     return [
       { key: "brand", label: "Brand", get: (u) => displayOrDash(u.brand) },
-      { key: "projectCode", label: "Project Code", get: (u) => displayOrDash(u.projectCode) },
+      { key: "projectCode", label: "Project name", get: (u) => displayOrDash(u.projectCode) },
+      { key: "projectRefCode", label: "Project code", get: (u) => displayOrDash(u.projectRefCode) },
       { key: "imei1", label: "IMEI 1", get: (u) => displayOrDash(u.imei1), mono: true },
       { key: "imei2", label: "IMEI 2", get: (u) => displayOrDash(u.imei2), mono: true },
     ];
@@ -295,8 +296,8 @@ export default function ITDailyCheckoutAssignPage({ inventory = false }) {
 
   const activeSelection = activeSlot ? selections[activeSlot.key] : null;
   const searchPlaceholder = isMobileTabletHwType(activeSlot?.hw_type)
-    ? "Brand, project code, IMEI…"
-    : "Brand, model, code, serial…";
+    ? "Brand, project, code, IMEI…"
+    : "Brand, project, code, serial…";
 
   return (
     <div className="da-page">

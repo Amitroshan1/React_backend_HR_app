@@ -1,5 +1,6 @@
 // InventoryDashboard.jsx
 import LoanPoolPage from "../LoanPoolPage";
+import { INVENTORY_SEARCH_PLACEHOLDER, matchesInventorySearch } from "../inventorySearch";
 import LoanInbox from "../ITDailyCheckoutPage";
 import LoanAssign from "../ITDailyCheckoutAssignPage";
 import { lazy, Suspense, useState, useRef, useEffect, useCallback, useMemo } from "react";
@@ -301,6 +302,7 @@ function mapInventoryItem(item, firstUnit = getUnitsForAsset(item.id, item.name,
   const inventoryCategory = resolveInventoryCategory(item);
   return {
     id:                item.id,
+    inventoryCode:     item.inventoryCode || "",
     name:              item.name,
     hwType:            item.hwType             ?? null,
     total:             Number(item.totalQuantity)     || 0,
@@ -401,9 +403,7 @@ function useInventoryCacheGate(paged, category) {
   return { withCache, preparing };
 }
 
-function getUnitsForAsset(inventoryId, assetName, hwType) {
-  const all = readUnits();
-
+function getUnitsForAsset(inventoryId, assetName, hwType, all = readUnits()) {
   // 1️⃣ Best match: by inventoryId (unique per brand+hwType combo)
   const byId = all.filter((u) => String(u.inventoryId) === String(inventoryId));
   if (byId.length > 0) return byId;
@@ -525,6 +525,7 @@ function filterITOverviewAssets(assets, {
   statusFilter = "All",
 }) {
   const q = searchQuery.trim().toLowerCase();
+  const allUnits = q ? readUnits() : [];
   return assets
     .filter((a) => inventoryCategoryMatches(a.category, categoryFilter))
     .filter((a) => {
@@ -539,16 +540,8 @@ function filterITOverviewAssets(assets, {
     })
     .filter((a) => {
       if (!q) return true;
-      return [
-        a.name,
-        a.hwType,
-        a.category,
-        a.brand,
-        a.make,
-        a.model,
-        a.vendor,
-        a.serialNumber,
-      ].some((part) => String(part ?? "").toLowerCase().includes(q));
+      return matchesInventorySearch(a, q)
+        || getUnitsForAsset(a.id, a.name, a.hwType, allUnits).some((unit) => matchesInventorySearch(unit, q));
     })
     .filter((a) => {
       if (statusFilter === "Available") return Number(a.available) > 0;
@@ -1195,6 +1188,7 @@ function AssetDetailModal({
     : isMobileTabletHwType(asset.hwType)
     ? [
         { label: hwFields.projectCode.label, value: unit?.projectCode ?? "—", mono: false, highlight: false },
+        { label: "Project code", value: unit?.projectRefCode || "—", mono: false, highlight: false },
         { label: hwFields.brand.label, value: unit?.brand ?? brandModel.primary, mono: false, highlight: false },
         { label: "IMEI 1", value: unit?.imei1 ?? "—", mono: true, highlight: false },
         { label: "IMEI 2", value: unit?.imei2 ?? "—", mono: true, highlight: false },
@@ -1986,6 +1980,37 @@ function CategoryPill({ category }) {
   return <span className={`inv-cat-pill inv-cat-pill--${variant}`}>{label}</span>;
 }
 
+function OverviewSearch({ searchQuery, onSearchQueryChange }) {
+  return (
+    <div className="inv-overview-filter-block inv-overview-filter-block--search">
+      <label className="inv-overview-filter-label" htmlFor="inv-overview-search">
+        Search
+      </label>
+      <div className="inv-search-wrap inv-search-wrap--overview">
+        <span className="inv-search-icon" aria-hidden>🔍</span>
+        <input
+          id="inv-overview-search"
+          className="inv-search-input"
+          type="search"
+          placeholder={INVENTORY_SEARCH_PLACEHOLDER}
+          value={searchQuery}
+          onChange={(e) => onSearchQueryChange(e.target.value)}
+        />
+        {searchQuery && (
+          <button
+            type="button"
+            className="inv-search-clear"
+            onClick={() => onSearchQueryChange("")}
+            aria-label="Clear search"
+          >
+            ×
+          </button>
+        )}
+      </div>
+    </div>
+  );
+}
+
 function ITOverviewFilterBar({
   categoryFilter,
   onCategoryFilterChange,
@@ -2067,32 +2092,7 @@ function ITOverviewFilterBar({
           </select>
         </div>
 
-        <div className="inv-overview-filter-block inv-overview-filter-block--search">
-          <label className="inv-overview-filter-label" htmlFor="inv-overview-search">
-            Search
-          </label>
-          <div className="inv-search-wrap inv-search-wrap--overview">
-            <span className="inv-search-icon" aria-hidden>🔍</span>
-            <input
-              id="inv-overview-search"
-              className="inv-search-input"
-              type="search"
-              placeholder="Search name, brand, type…"
-              value={searchQuery}
-              onChange={(e) => onSearchQueryChange(e.target.value)}
-            />
-            {searchQuery && (
-              <button
-                type="button"
-                className="inv-search-clear"
-                onClick={() => onSearchQueryChange("")}
-                aria-label="Clear search"
-              >
-                ×
-              </button>
-            )}
-          </div>
-        </div>
+        <OverviewSearch searchQuery={searchQuery} onSearchQueryChange={onSearchQueryChange} />
       </div>
 
       {showHwSub && (
@@ -2681,7 +2681,14 @@ function OverviewPage({ category }) {
   const projectNameOptions = projects.includes(projectNameFilter) ? projects : [...projects, projectNameFilter];
 
   const preStatusAssets = useMemo(() => {
-    if (!showItFilters) return baseAssets;
+    if (!showItFilters) {
+      return filterITOverviewAssets(baseAssets, {
+        categoryFilter: "All",
+        hwSubFilter: "All",
+        projectNameFilter: "All",
+        searchQuery,
+      });
+    }
     return filterITOverviewAssets(baseAssets, {
       categoryFilter,
       hwSubFilter,
@@ -2772,8 +2779,8 @@ function OverviewPage({ category }) {
               statusCounts={statusCounts}
             />
           ) : (
-            <div className="inv-overview-filters-inner" aria-label="Asset status filters">
-              <div className="inv-overview-filter-row-dropdowns">
+            <div className="inv-overview-filters-inner" aria-label="Asset filters">
+              <div className="inv-overview-toolbar inv-overview-toolbar--compact">
                 <div className="inv-overview-filter-block inv-overview-filter-block--select">
                   <label className="inv-overview-filter-label" htmlFor="inv-overview-status-only">
                     Status
@@ -2792,6 +2799,7 @@ function OverviewPage({ category }) {
                     ))}
                   </select>
                 </div>
+                <OverviewSearch searchQuery={searchQuery} onSearchQueryChange={(q) => update({ q, rows: null })} />
               </div>
             </div>
           )

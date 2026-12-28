@@ -283,6 +283,7 @@ export function getMobileTabletHardwareFields(baseFields = DEFAULT_HARDWARE_FIEL
     make: { label: "Model", placeholder: "Enter Model" },
     model: { label: "Model", placeholder: "Enter Model" },
     projectCode: PROJECT_NAME_FIELD,
+    projectRefCode: { label: "Project code", placeholder: "Enter Project code" },
     deviceLocation: { label: "Device Location", placeholder: "Enter Device Location" },
     remarks: { label: "Comment", placeholder: "Optional comment (min 10 chars if filled)" },
   };

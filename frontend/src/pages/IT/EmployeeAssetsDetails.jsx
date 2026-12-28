@@ -56,6 +56,7 @@ const enrichHardware = (asset) => {
     imei1:        asset.imei1        || unit.imei1        || null,
     imei2:        asset.imei2        || unit.imei2        || null,
     projectCode:  asset.projectCode  || unit.projectCode  || unit.project_code || "",
+    projectRefCode: asset.projectRefCode || unit.projectRefCode || unit.project_ref_code || "",
     deviceLocation: asset.deviceLocation || unit.deviceLocation || unit.device_location || "",
     photos,
   };
@@ -65,6 +66,28 @@ const enrichHardware = (asset) => {
 const TABS = ["All", "Hardware", "Accessories", "Consumables"];
 const RETURN_STATUS_TABS = ["All", "Pending", "Approved", "Awaiting stock", "Rejected", "Completed"];
 
+const normalizeCategory = (category) => {
+  const key = String(category || "").trim().toLowerCase();
+  if (key === "hardware") return "Hardware";
+  if (key === "software") return "Software";
+  if (key.startsWith("accessor")) return "Accessories";
+  if (key.startsWith("consumable")) return "Consumables";
+  return category;
+};
+
+const returnTargetKind = (asset) => {
+  if (!asset) return null;
+  if (asset.inventoryAssignmentId || asset.inventoryId) return "stock";
+  if (asset.licenseId || normalizeCategory(asset.category) === "Software") return "license";
+  if (asset.id != null && (asset.assetId || normalizeCategory(asset.category) === "Hardware")) return "unit";
+  return null;
+};
+
+const canReplace = (asset) =>
+  returnTargetKind(asset) === "unit"
+  && normalizeCategory(asset.category) === "Hardware"
+  && asset.replacementEnabled !== false;
+
 const STATUS_CLS = {
   Assigned: "assigned", Available: "available",
   "Not Working": "not-working", Repair: "repair",
@@ -73,7 +96,7 @@ const statusCls = (s) => STATUS_CLS[s] || "assigned";
 const rrStatusCls = (s) => {
   const key = String(s || "").toLowerCase();
   if (key === "pending") return "rr-pending";
-  if (key === "approved") return "rr-approved";
+  if (key === "approved" || key === "awaiting_stock") return "rr-approved";
   if (key === "rejected") return "rr-rejected";
   if (key === "completed") return "rr-completed";
   return "rr-pending";
@@ -217,7 +240,7 @@ const HardwareTable = ({ assets, onRemove, onViewDetails, canRequestReturn = tru
               {canRequestReturn ? (
                 <td className="ea-action-cell" data-label="Action">
                   <button className="ea-btn-remove" onClick={() => onRemove(a)}>
-                    {a.replacementEnabled === false ? "Return" : "Return or replace"}
+                    {canReplace(a) ? "Return or replace" : "Return"}
                   </button>
                 </td>
               ) : null}
@@ -304,7 +327,7 @@ const readFileAsDataURL = (file) =>
 const ReturnRequestModal = ({ entry, onClose, onSubmit, submitting }) => {
   const [reason, setReason] = useState("");
   const [requestType, setRequestType] = useState("return");
-  const replaceable = entry?.category === "Hardware" && entry?.replacementEnabled !== false;
+  const replaceable = canReplace(entry);
   const [photos, setPhotos] = useState([]);
   const fileRef = useRef(null);
 
@@ -581,7 +604,11 @@ const EmployeeDetails = () => {
 
   const allAssets = (employee?.assignedAssets || []).filter(asset =>
     !laptopView || ["laptop", "laptops"].includes(String(asset.hwType || "").trim().toLowerCase()),
-  ).map((asset) => ({ ...asset, replacementEnabled: employee?.replacementEnabled }));
+  ).map((asset) => ({
+    ...asset,
+    category: normalizeCategory(asset.category),
+    replacementEnabled: employee?.replacementEnabled,
+  }));
 
   const tabCount = useCallback(
     (tab) =>
@@ -627,27 +654,19 @@ const EmployeeDetails = () => {
           photos: photos || [],
           quantity: Math.max(1, Number(quantity) || 1),
         };
-        const cat = entry.category;
+        const kind = returnTargetKind(entry);
         let res;
-        if (cat === "Hardware") {
+        if (kind === "unit") {
           res = await createReturnRequestAPI({
             ...payload,
             assetUnitId: entry.id,
           });
-        } else if (cat === "Software") {
+        } else if (kind === "license") {
           res = await createReturnRequestAPI({
             ...payload,
             softwareLicenseId: entry.licenseId || entry.id,
           });
-        } else if (
-          cat === "Accessories" ||
-          cat === "Consumables" ||
-          cat === "Consumable"
-        ) {
-          if (!entry.inventoryId) {
-            toast.error("Inventory reference missing for this asset.");
-            return;
-          }
+        } else if (kind === "stock") {
           res = await createReturnRequestAPI({
             ...payload,
             inventoryItemId: entry.inventoryId,
@@ -876,7 +895,8 @@ const EmployeeDetails = () => {
                 <p className="hdm-col-title">Hardware Specifications</p>
                 <div className="hdm-detail-list">
                   {[
-                    { label: hwModalFields?.projectCode?.label || "Project Code", value: hwModal.projectCode, hide: !isMobileTabletHwType(hwModal.hwType) },
+                    { label: hwModalFields?.projectCode?.label || "Project name", value: hwModal.projectCode, hide: !isMobileTabletHwType(hwModal.hwType) },
+                    { label: "Project code", value: hwModal.projectRefCode, hide: !isMobileTabletHwType(hwModal.hwType) },
                     { label: "Brand",         value: hwModal.brand },
                     { label: hwModalFields?.make?.label || "Model",   value: hwModal.make || hwModal.model },
                     { label: "IMEI 1", value: hwModal.imei1, mono: true, hide: !isMobileTabletHwType(hwModal.hwType) },

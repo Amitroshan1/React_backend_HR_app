@@ -79,6 +79,7 @@ const blankMobileRow = () => ({
   imei1: "",
   imei2: "",
   projectCode: "",
+  projectRefCode: "",
   deviceLocation: "",
 });
 
@@ -1017,6 +1018,7 @@ function InventoryAssetsForm({ inventoryCategory }) {
                       rowType === "mobile" ? (
                         <>
                           <th>{hwFields.projectCode.label} <span className="req">*</span></th>
+                          <th>{hwFields.projectRefCode.label}</th>
                           <th>{hwFields.brand.label} <span className="req">*</span></th>
                           <th>IMEI 1</th>
                           <th>IMEI 2</th>
@@ -1082,6 +1084,14 @@ function InventoryAssetsForm({ inventoryCategory }) {
                               error={row._errors.projectCode}
                               placeholder={hwFields.projectCode.placeholder}
                               onChange={(e) => updateRow(row.id, "projectCode", e.target.value)}
+                            />
+                            <CellInput
+                              label={hwFields.projectRefCode.label}
+                              value={row.projectRefCode || ""}
+                              error={row._errors.projectRefCode}
+                              placeholder={hwFields.projectRefCode.placeholder}
+                              maxLength={120}
+                              onChange={(e) => updateRow(row.id, "projectRefCode", e.target.value)}
                             />
                             <CellInput label={hwFields.brand.label} value={row.brand} error={row._errors.brand} placeholder={hwFields.brand.placeholder} onChange={(e) => updateRow(row.id, "brand", e.target.value)} />
                             <CellInput

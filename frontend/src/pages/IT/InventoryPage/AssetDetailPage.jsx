@@ -86,6 +86,7 @@ function blankForm() {
     imei1: "",
     imei2: "",
     projectCode: "",
+    projectRefCode: "",
     deviceLocation: "",
     deviceType: "",
   };
@@ -105,6 +106,7 @@ function formFrom(item, unit) {
     imei1: unit?.imei1 || "",
     imei2: unit?.imei2 || "",
     projectCode: unit?.projectCode || "",
+    projectRefCode: unit?.projectRefCode || "",
     deviceLocation: unit?.deviceLocation || "",
     deviceType: unit?.deviceType || "",
   };
@@ -311,6 +313,7 @@ export default function AssetDetailPage() {
             imei1: form.imei1.trim() || null,
             imei2: form.imei2.trim() || null,
             project_code: form.projectCode.trim() || null,
+            ...(mobile ? { project_ref_code: String(form.projectRefCode || "").trim() || null } : {}),
             device_location: form.deviceLocation.trim() || null,
             device_type: form.deviceType.trim() || null,
             ...(shouldSavePhotos ? { photos: photosToSave } : {}),
@@ -618,6 +621,7 @@ export default function AssetDetailPage() {
                 rows={[
                   { key: "name", label: "Asset name", value: item.name || form.name },
                   { key: "projectCode", label: hwFields.projectCode.label, value: unit?.projectCode || form.projectCode || "—" },
+                  { key: "projectRefCode", label: "Project code", value: unit?.projectRefCode || form.projectRefCode || "—" },
                   { key: "brand", label: hwFields.brand.label, value: unit?.brand || form.brand || brandModel.primary },
                   { key: "imei1", label: "IMEI 1", value: unit?.imei1 || form.imei1 || "—", mono: true },
                   { key: "imei2", label: "IMEI 2", value: unit?.imei2 || form.imei2 || "—", mono: true },

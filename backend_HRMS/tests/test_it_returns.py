@@ -305,3 +305,84 @@ def test_concurrent_requests_and_competing_exchanges(flow, app, tmp_path):
         assert ITReturnMail.query.filter_by(event="completed").count() == 4
         db.session.remove()
         db.engine.dispose()
+
+
+def test_candidate_search_uses_inventory_fields_without_photos(flow, app):
+    from sqlalchemy import event
+    client, _, it = flow
+    with app.app_context():
+        unit = db.session.get(ITAssetUnit, 21)
+        unit.brand, unit.project_code, unit.project_ref_code = "Acme", "Falcon", "PRJ-77"
+        unit.imei1, unit.imei2, unit.device_location = "356789012345678", "990011223344", "Pune"
+        unit.photos_json = ["photo"]
+        db.session.get(ITInventoryItem, 21).vendor = "Northwind"
+        db.session.commit()
+        engine = db.engine
+    url = submit(flow)
+    assert client.get(url + "/candidates", headers=it).json["pagination"]["total"] == 1
+    assert client.patch(url + "/approve", headers=it).status_code == 200
+    statements = []
+    record = lambda conn, cur, stmt, *a: statements.append(stmt)
+    event.listen(engine, "before_cursor_execute", record)
+    try:
+        for needle in ("acme", "falc", "prj-77", "5678", "3344", "pune", "northw"):
+            units = client.get(url + "/candidates?q=" + needle, headers=it).json["units"]
+            assert [u["id"] for u in units] == [21], needle
+    finally:
+        event.remove(engine, "before_cursor_execute", record)
+    assert units[0]["projectCode"] == "Falcon" and units[0]["imei2"] == "990011223344"
+    assert units[0]["location"] == "Pune" and units[0]["hwType"] == "Laptop"
+    assert not any("photos_json" in stmt for stmt in statements)
+
+
+def test_candidate_paging_pool_and_legacy_units(flow, app):
+    client, _, it = flow
+    with app.app_context():
+        db.session.get(ITInventoryItem, 21).hw_type = "Laptops"
+        for uid in range(30, 35):
+            db.session.add(ITAssetUnit(id=uid, inventory_item_id=21, unit_code=f"ZZ-{uid}",
+                                       asset_name="Dell", category="", status="available"))
+        db.session.add(ITAssetUnit(id=35, inventory_item_id=21, unit_code="POOL-1", asset_name="Dell",
+                                   hw_type="Laptop", status="available", is_daily_pool=True))
+        db.session.commit()
+    url = submit(flow)
+    assert client.patch(url + "/approve", headers=it).status_code == 200
+    first = client.get(url + "/candidates?per_page=4", headers=it).json
+    second = client.get(url + "/candidates?per_page=4&page=2", headers=it).json
+    assert first["pagination"]["total"] == 6 and first["more"] and not second["more"]
+    assert [u["id"] for u in first["units"] + second["units"]] == [21, 30, 31, 32, 33, 34]
+    assert client.patch(url + "/complete", headers=it, json={**HANDOVER, "replacement_unit_id": 35}).status_code == 409
+    assert client.patch(url + "/complete", headers=it, json={**HANDOVER, "replacement_unit_id": 30}).status_code == 200
+
+
+def test_open_request_blocks_direct_changes_and_reports_stale(flow, app):
+    client, _, it = flow
+    url = submit(flow)
+    for method, path, body in (
+        ("POST", "/api/it/assignments/units/20/return", {"remark": "Returned at desk"}),
+        ("PATCH", "/api/it/units/20/status", {"status": "repair", "remark": "Repair"}),
+        ("POST", "/api/it/units/20/transitions", {"action_code": "SEND_REPAIR", "remark": "Repair"}),
+    ):
+        response = client.open(path, method=method, headers=it, json=body)
+        assert response.status_code == 409 and "open return request" in response.json["message"], response.json
+    assert client.patch(url + "/approve", headers=it).status_code == 200
+    assert client.get("/api/it/summary", headers=it).json["summary"]["pending_returns"] == 1
+    with app.app_context():
+        unit = db.session.get(ITAssetUnit, 20)
+        unit.assigned_to_admin_id, unit.status = None, "available"
+        db.session.commit()
+    for response in (client.get(url + "/candidates", headers=it),
+                     client.patch(url + "/awaiting-stock", headers=it),
+                     client.patch(url + "/complete", headers=it, json=HANDOVER)):
+        assert response.status_code == 409 and response.json["code"] == "stale_assignment"
+    assert client.delete("/api/it/units/20", headers=it, json={"remark": "Scrap"}).status_code == 409
+    assert client.patch(url + "/reject", headers=it, json={"rejection_reason": "Closed"}).status_code == 200
+
+
+def test_return_list_search_matches_employee(flow, app):
+    client, _, it = flow
+    app.config["API_PAGINATION_V1"] = True
+    submit(flow, "return")
+    for needle, expected in (("alpha", 1), ("dup@x", 1), ("flicker", 1), ("nobody", 0)):
+        rows = client.get(f"{PATH}?page=1&q={needle}", headers=it).json["requests"]
+        assert len(rows) == expected, needle

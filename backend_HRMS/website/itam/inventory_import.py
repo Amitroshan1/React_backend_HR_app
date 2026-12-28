@@ -39,8 +39,8 @@ FORMATS = {
                  "brand make asset_code serial_number"),
     "laptop": ("brand project_code asset_code serial_number device_type remarks",
                "brand project_code asset_code serial_number"),
-    "mobile": ("brand project_code serial_number imei1 imei2 device_type device_location remarks",
-               "brand project_code serial_number"),
+    "mobile": ("brand project_name project_code serial_number imei1 imei2 device_type device_location remarks",
+               "brand project_name serial_number"),
     "quantity": ("name quantity remarks", "name quantity"),
     "stock": ("name vendor quantity purchase_date location remarks", "name vendor quantity purchase_date"),
     "vehicle": ("fleet make model project_code registration vendor purchase_date location",
@@ -60,7 +60,7 @@ SELECTIONS = {
 LENGTHS = {
     "brand": 100, "make": 100, "model": 100, "asset_code": 60, "serial_number": 120,
     "imei1": ITAssetUnit.imei1.type.length, "imei2": ITAssetUnit.imei2.type.length,
-    "device_type": 40, "project_code": 120, "device_location": 200,
+    "device_type": 40, "project_name": 120, "project_code": 120, "device_location": 200,
     "name": 150, "vendor": 150, "location": 120, "remarks": 500, "fleet": 100,
     "registration": 60, "asset_tag": 60, "quantity": 6, "purchase_date": 10,
 }
@@ -81,10 +81,12 @@ def _selection(data):
     return inventory, category, asset_type, kind
 
 
-def _read_rows(content, columns):
+def _read_rows(content, columns, legacy_columns=()):
     try:
         reader = csv.reader(io.StringIO(content.decode("utf-8-sig"), newline=""), strict=True)
         header = [value.strip().lower() for value in next(reader, [])]
+        if legacy_columns and len(header) == len(legacy_columns) and set(header) == set(legacy_columns):
+            columns = legacy_columns
         if len(header) != len(columns) or set(header) != set(columns):
             raise ValueError("The CSV headers do not match the template for this selection.")
         rows, errors = [], defaultdict(list)
@@ -212,8 +214,9 @@ def _receive_rows(rows, selection, actor, batch_id):
         if not quantity_managed:
             code = row.get("asset_code") or row.get("registration") or row.get("asset_tag")
             # Mobile stores Project name in place of Model; laptop keeps the asset code as model.
+            project_name = row.get("project_name") if kind == "mobile" else row.get("project_code")
             model = (
-                row.get("project_code") if kind == "mobile"
+                project_name if kind == "mobile"
                 else row.get("asset_code") if kind == "laptop"
                 else row.get("asset_code") or row.get("model") or row.get("make")
             ) or "—"
@@ -225,7 +228,9 @@ def _receive_rows(rows, selection, actor, batch_id):
                 serial_number=row.get("serial_number") or row.get("registration") or row.get("asset_tag"),
                 asset_tag=row.get("asset_tag"), device_type=row.get("device_type") or None,
                 imei1=row.get("imei1") or None, imei2=row.get("imei2") or None,
-                project_code=row.get("project_code") or None, device_location=row.get("device_location") or None,
+                project_code=project_name or None,
+                project_ref_code=(row.get("project_code") or None) if kind == "mobile" else None,
+                device_location=row.get("device_location") or None,
                 status="available",
             )
             if unit.device_type:
@@ -267,9 +272,16 @@ def inventory_bulk_import():
     if len(content) > MAX_BYTES:
         return _err(SIZE_ERROR, 413)
     try:
-        rows, errors = _read_rows(content, columns)
+        # Older Mobile/Tablet templates used project_code for Project name.
+        legacy = [c for c in columns if c != "project_name"] if kind == "mobile" else ()
+        rows, errors = _read_rows(content, columns, legacy)
     except ValueError as exc:
         return _err(str(exc), 400)
+    if kind == "mobile":
+        for _, row in rows:
+            if "project_name" not in row:
+                row["project_name"] = row["project_code"]
+                row["project_code"] = ""
 
     actor = _current_admin()
     if not actor:

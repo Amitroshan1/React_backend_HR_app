@@ -10,6 +10,7 @@ import {
   formatParcelBrandModel,
   getParcelAssetDisplayName,
 } from "../../inventoryCategories";
+import { matchesInventorySearch } from "../../inventorySearch";
 import ActivityLogPage from "../../itam/ActivityLogPage";
 import ParcelMonthlyHistory from "./ParcelMonthlyHistory";
 import "./ParcelDashboard.css";
@@ -227,6 +228,7 @@ function DetailsModal({ asset, onClose }) {
                       ) : null}
                       {a.unitCode ? <div className="pcl-sn-asset-meta">Unit code: {a.unitCode}</div> : null}
                       {a.projectCode ? <div className="pcl-sn-asset-meta">Project: {a.projectCode}</div> : null}
+                      {a.projectRefCode ? <div className="pcl-sn-asset-meta">Project code: {a.projectRefCode}</div> : null}
                       {a.purchaseDate ? (
                         <div className="pcl-sn-asset-meta">Purchase: {formatDate(a.purchaseDate)}</div>
                       ) : null}
@@ -389,16 +391,11 @@ export default function Parcel() {
       rows = rows.filter((r) => r.category === exportCategory);
     }
     if (!search.trim()) return rows;
-    const q = search.toLowerCase();
+    const q = search.trim().toLowerCase();
     return rows.filter(
       (r) =>
-        String(r.assetName ?? "").toLowerCase().includes(q) ||
-        String(r.id ?? "").toLowerCase().includes(q) ||
-        String(r.idNo ?? "").toLowerCase().includes(q) ||
-        String(r.from || r.to || "").toLowerCase().includes(q) ||
-        String(r.receivedBy ?? "").toLowerCase().includes(q) ||
-        String(r.exportedBy ?? "").toLowerCase().includes(q) ||
-        String(r.category ?? "").toLowerCase().includes(q)
+        matchesInventorySearch(r, q, ["id", "idNo", "from", "to", "receivedBy", "exportedBy"]) ||
+        (r.assets || []).some((asset) => matchesInventorySearch(asset, q, ["itemCategory"]))
     );
   }, [rawData, search, activeTab, exportCategory]);
 
@@ -551,7 +548,9 @@ export default function Parcel() {
           <span className="pcl-search-icon" aria-hidden>⌕</span>
           <input
             className="pcl-search-input"
-            placeholder={`Search ${activeTab} import/export...`}
+            placeholder={activeTab === "exported"
+              ? "Search parcel, project, code, serial, IMEI…"
+              : "Search imported import/export..."}
             value={search}
             onChange={handleSearchChange}
             aria-label="Search import/export"

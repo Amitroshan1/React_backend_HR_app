@@ -429,9 +429,10 @@ function buildHardwareUnitDetailRows(unit, itemHwType) {
       { label: "IMEI 1", value: unit?.imei1, mono: true },
       { label: "IMEI 2", value: unit?.imei2, mono: true },
       {
-        label: hwFields.projectCode?.label || "Project Code",
+        label: hwFields.projectCode?.label || "Project name",
         value: unit?.projectCode || unit?.project_code,
       },
+      { label: "Project code", value: unit?.projectRefCode || unit?.project_ref_code },
       {
         label: hwFields.deviceLocation?.label || "Device Location",
         value: unit?.deviceLocation || unit?.device_location,

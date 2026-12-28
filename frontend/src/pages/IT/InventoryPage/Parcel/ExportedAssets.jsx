@@ -13,6 +13,7 @@ import {
   getInventoryFromStorage,
   saveInventoryToStorage,
 } from "../../Data";
+import { INVENTORY_SEARCH_PLACEHOLDER, matchesInventorySearch } from "../../inventorySearch";
 import { encodeInventoryFiles, isUploadAbort, useInventoryUpload } from "../InventoryUploadLock";
 import InventoryPhoto from "../InventoryPhoto";
 import { openFirstImageInNewTab } from "../../../../utils/openImageInNewTab";
@@ -156,6 +157,13 @@ function getAvailableAssetsFromStorage() {
           imei2: u.imei2 || "",
           unitCode: u.assetId || u.unitCode || "",
           projectCode: u.projectCode || "",
+          projectRefCode: u.projectRefCode || "",
+          assetTag: u.assetTag || "",
+          deviceType: u.deviceType || "",
+          deviceLocation: u.deviceLocation || "",
+          inventoryCode: inv?.inventoryCode || "",
+          vendor: inv?.vendor || "",
+          location: inv?.location || "",
           purchaseDate: u.purchaseDate || inv?.purchaseDate || null,
           photos: u.photos?.length ? u.photos : (u.displayPhotos || []),
           availableQty: 1,
@@ -195,6 +203,10 @@ function getAvailableAssetsFromStorage() {
           imei2: "",
           unitCode: "",
           projectCode: "",
+          projectRefCode: "",
+          inventoryCode: inv.inventoryCode || "",
+          vendor: inv.vendor || "",
+          location: inv.location || "",
           purchaseDate: inv.purchaseDate || null,
           photos: inv.photos || [],
           availableQty: qty,
@@ -614,25 +626,8 @@ export default function ReadyForExport() {
   const filteredAssets = useMemo(() => {
     const inCategory = allAssets.filter((a) => a.category === activeCat);
     if (!search.trim()) return inCategory;
-    const query = search.toLowerCase();
-    return inCategory.filter((a) =>
-      [
-        a.assetName,
-        a.serialNo,
-        a.brand,
-        a.make,
-        a.model,
-        a.laptopCode,
-        a.imei,
-        a.imei1,
-        a.imei2,
-        a.hwType,
-        a.unitCode,
-        a.projectCode,
-      ]
-        .map((v) => String(v || "").toLowerCase())
-        .some((v) => v.includes(query)),
-    );
+    const query = search.trim().toLowerCase();
+    return inCategory.filter((a) => matchesInventorySearch(a, query, ["itemCategory"]));
   }, [allAssets, activeCat, search]);
 
   const showLaptopCodeCol = useMemo(
@@ -811,7 +806,7 @@ export default function ReadyForExport() {
           <span className="re-search-icon" aria-hidden>⌕</span>
           <input
             className="re-search-input"
-            placeholder="Search by name, serial, brand, model, laptop code or IMEI..."
+            placeholder={INVENTORY_SEARCH_PLACEHOLDER}
             value={search}
             onChange={(e) => update({ q: e.target.value })}
             aria-label="Search assets"

@@ -33,6 +33,7 @@
        "data:image/png;base64,iVBORw0KGgo="
       ],
       "projectCode": null,
+      "projectRefCode": null,
       "repairDate": null,
       "serialNumber": null,
       "status": "Available",
@@ -67,6 +68,7 @@
        "data:image/png;base64,iVBORw0KGgo="
       ],
       "projectCode": null,
+      "projectRefCode": null,
       "repairDate": null,
       "serialNumber": null,
       "status": "available",
@@ -101,6 +103,7 @@
        "data:image/png;base64,iVBORw0KGgo="
       ],
       "projectCode": null,
+      "projectRefCode": null,
       "repairDate": null,
       "serialNumber": null,
       "status": "available",
@@ -144,6 +147,7 @@
        "data:image/png;base64,iVBORw0KGgo="
       ],
       "projectCode": null,
+      "projectRefCode": null,
       "repairDate": null,
       "serialNumber": null,
       "status": "available",
@@ -187,6 +191,7 @@
        "data:image/png;base64,iVBORw0KGgo="
       ],
       "projectCode": null,
+      "projectRefCode": null,
       "repairDate": null,
       "serialNumber": null,
       "status": "Available",
@@ -221,6 +226,7 @@
        "data:image/png;base64,iVBORw0KGgo="
       ],
       "projectCode": null,
+      "projectRefCode": null,
       "repairDate": null,
       "serialNumber": null,
       "status": "available",
@@ -301,6 +307,8 @@
        "photos": [
         "data:image/png;base64,iVBORw0KGgo="
        ],
+       "projectCode": null,
+       "projectRefCode": null,
        "serialNumber": "SN100",
        "status": "Assigned"
       },
@@ -402,6 +410,8 @@
         "photos": [
          "data:image/png;base64,iVBORw0KGgo="
         ],
+        "projectCode": null,
+        "projectRefCode": null,
         "serialNumber": "SN100",
         "status": "Assigned"
        },
@@ -457,6 +467,8 @@
         "photos": [
          "data:image/png;base64,iVBORw0KGgo="
         ],
+        "projectCode": null,
+        "projectRefCode": null,
         "serialNumber": "SN101",
         "status": "Assigned"
        },
@@ -501,6 +513,8 @@
         "photos": [
          "data:image/png;base64,iVBORw0KGgo="
         ],
+        "projectCode": null,
+        "projectRefCode": null,
         "serialNumber": "SN102",
         "status": "Assigned"
        },
@@ -565,6 +579,8 @@
         "photos": [
          "data:image/png;base64,iVBORw0KGgo="
         ],
+        "projectCode": null,
+        "projectRefCode": null,
         "serialNumber": "SN102",
         "status": "Assigned"
        },
@@ -620,6 +636,8 @@
         "photos": [
          "data:image/png;base64,iVBORw0KGgo="
         ],
+        "projectCode": null,
+        "projectRefCode": null,
         "serialNumber": "SN100",
         "status": "Assigned"
        },
@@ -675,6 +693,8 @@
         "photos": [
          "data:image/png;base64,iVBORw0KGgo="
         ],
+        "projectCode": null,
+        "projectRefCode": null,
         "serialNumber": "SN101",
         "status": "Assigned"
        },
@@ -1383,8 +1403,8 @@
      "pending_inventory_noc": 0,
      "pending_noc": 0,
      "pending_purchase": 0,
-     "pending_requests": 3,
-     "pending_returns": 2,
+     "pending_requests": 4,
+     "pending_returns": 3,
      "total_assets": 9
     }
    },
@@ -1514,6 +1534,7 @@
       "model": null,
       "photos": [],
       "projectCode": null,
+      "projectRefCode": null,
       "repairDate": null,
       "serialNumber": null,
       "status": "available",
@@ -1549,6 +1570,7 @@
       "model": null,
       "photos": [],
       "projectCode": null,
+      "projectRefCode": null,
       "repairDate": null,
       "serialNumber": "DL01AB1234",
       "status": "assigned",
@@ -1581,6 +1603,7 @@
       "model": null,
       "photos": [],
       "projectCode": null,
+      "projectRefCode": null,
       "repairDate": null,
       "serialNumber": null,
       "status": "repair",
@@ -1615,6 +1638,7 @@
        "data:image/png;base64,iVBORw0KGgo="
       ],
       "projectCode": null,
+      "projectRefCode": null,
       "repairDate": null,
       "serialNumber": null,
       "status": "available",
@@ -1649,6 +1673,7 @@
        "data:image/png;base64,iVBORw0KGgo="
       ],
       "projectCode": null,
+      "projectRefCode": null,
       "repairDate": null,
       "serialNumber": null,
       "status": "available",
@@ -1683,6 +1708,7 @@
        "data:image/png;base64,iVBORw0KGgo="
       ],
       "projectCode": null,
+      "projectRefCode": null,
       "repairDate": null,
       "serialNumber": null,
       "status": "Available",
@@ -1719,6 +1745,7 @@
        "data:image/png;base64,iVBORw0KGgo="
       ],
       "projectCode": null,
+      "projectRefCode": null,
       "repairDate": null,
       "serialNumber": "SN102",
       "status": "assigned",
@@ -1755,6 +1782,7 @@
        "data:image/png;base64,iVBORw0KGgo="
       ],
       "projectCode": null,
+      "projectRefCode": null,
       "repairDate": null,
       "serialNumber": "SN101",
       "status": "assigned",
@@ -1791,6 +1819,7 @@
        "data:image/png;base64,iVBORw0KGgo="
       ],
       "projectCode": null,
+      "projectRefCode": null,
       "repairDate": null,
       "serialNumber": "SN100",
       "status": "assigned",
@@ -1832,6 +1861,7 @@
       "model": null,
       "photos": [],
       "projectCode": null,
+      "projectRefCode": null,
       "repairDate": null,
       "serialNumber": null,
       "status": "available",
@@ -1864,6 +1894,7 @@
       "model": null,
       "photos": [],
       "projectCode": null,
+      "projectRefCode": null,
       "repairDate": null,
       "serialNumber": null,
       "status": "repair",
@@ -1898,6 +1929,7 @@
        "data:image/png;base64,iVBORw0KGgo="
       ],
       "projectCode": null,
+      "projectRefCode": null,
       "repairDate": null,
       "serialNumber": null,
       "status": "available",
@@ -1932,6 +1964,7 @@
        "data:image/png;base64,iVBORw0KGgo="
       ],
       "projectCode": null,
+      "projectRefCode": null,
       "repairDate": null,
       "serialNumber": null,
       "status": "available",
@@ -1966,6 +1999,7 @@
        "data:image/png;base64,iVBORw0KGgo="
       ],
       "projectCode": null,
+      "projectRefCode": null,
       "repairDate": null,
       "serialNumber": null,
       "status": "Available",
@@ -2002,6 +2036,7 @@
        "data:image/png;base64,iVBORw0KGgo="
       ],
       "projectCode": null,
+      "projectRefCode": null,
       "repairDate": null,
       "serialNumber": "SN102",
       "status": "assigned",
@@ -2038,6 +2073,7 @@
        "data:image/png;base64,iVBORw0KGgo="
       ],
       "projectCode": null,
+      "projectRefCode": null,
       "repairDate": null,
       "serialNumber": "SN101",
       "status": "assigned",
@@ -2074,6 +2110,7 @@
        "data:image/png;base64,iVBORw0KGgo="
       ],
       "projectCode": null,
+      "projectRefCode": null,
       "repairDate": null,
       "serialNumber": "SN100",
       "status": "assigned",
@@ -2118,6 +2155,7 @@
       "model": null,
       "photos": [],
       "projectCode": null,
+      "projectRefCode": null,
       "repairDate": null,
       "serialNumber": "DL01AB1234",
       "status": "assigned",
@@ -2154,6 +2192,7 @@
        "data:image/png;base64,iVBORw0KGgo="
       ],
       "projectCode": null,
+      "projectRefCode": null,
       "repairDate": null,
       "serialNumber": "SN102",
       "status": "assigned",
@@ -2190,6 +2229,7 @@
        "data:image/png;base64,iVBORw0KGgo="
       ],
       "projectCode": null,
+      "projectRefCode": null,
       "repairDate": null,
       "serialNumber": "SN101",
       "status": "assigned",
@@ -2226,6 +2266,7 @@
        "data:image/png;base64,iVBORw0KGgo="
       ],
       "projectCode": null,
+      "projectRefCode": null,
       "repairDate": null,
       "serialNumber": "SN100",
       "status": "assigned",
@@ -2267,6 +2308,7 @@
       "model": null,
       "photos": [],
       "projectCode": null,
+      "projectRefCode": null,
       "repairDate": null,
       "serialNumber": null,
       "status": "available",
@@ -2301,6 +2343,7 @@
        "data:image/png;base64,iVBORw0KGgo="
       ],
       "projectCode": null,
+      "projectRefCode": null,
       "repairDate": null,
       "serialNumber": null,
       "status": "available",
@@ -2335,6 +2378,7 @@
        "data:image/png;base64,iVBORw0KGgo="
       ],
       "projectCode": null,
+      "projectRefCode": null,
       "repairDate": null,
       "serialNumber": null,
       "status": "available",
@@ -2369,6 +2413,7 @@
        "data:image/png;base64,iVBORw0KGgo="
       ],
       "projectCode": null,
+      "projectRefCode": null,
       "repairDate": null,
       "serialNumber": null,
       "status": "Available",
@@ -2422,6 +2467,7 @@
        "data:image/png;base64,iVBORw0KGgo="
       ],
       "projectCode": null,
+      "projectRefCode": null,
       "repairDate": null,
       "serialNumber": null,
       "status": "Available",
@@ -2465,6 +2511,7 @@
        "data:image/png;base64,iVBORw0KGgo="
       ],
       "projectCode": null,
+      "projectRefCode": null,
       "repairDate": null,
       "serialNumber": null,
       "status": "available",
@@ -2508,6 +2555,7 @@
        "data:image/png;base64,iVBORw0KGgo="
       ],
       "projectCode": null,
+      "projectRefCode": null,
       "repairDate": null,
       "serialNumber": null,
       "status": "available",
@@ -2560,6 +2608,7 @@
        "data:image/png;base64,iVBORw0KGgo="
       ],
       "projectCode": null,
+      "projectRefCode": null,
       "repairDate": null,
       "serialNumber": null,
       "status": "available",
@@ -2612,6 +2661,7 @@
        "data:image/png;base64,iVBORw0KGgo="
       ],
       "projectCode": null,
+      "projectRefCode": null,
       "repairDate": null,
       "serialNumber": null,
       "status": "Available",
@@ -2655,6 +2705,7 @@
        "data:image/png;base64,iVBORw0KGgo="
       ],
       "projectCode": null,
+      "projectRefCode": null,
       "repairDate": null,
       "serialNumber": null,
       "status": "available",
@@ -2736,6 +2787,8 @@
        "photos": [
         "data:image/png;base64,iVBORw0KGgo="
        ],
+       "projectCode": null,
+       "projectRefCode": null,
        "serialNumber": "SN100",
        "status": "Assigned"
       },
@@ -2837,6 +2890,8 @@
         "photos": [
          "data:image/png;base64,iVBORw0KGgo="
         ],
+        "projectCode": null,
+        "projectRefCode": null,
         "serialNumber": "SN100",
         "status": "Assigned"
        },
@@ -2892,6 +2947,8 @@
         "photos": [
          "data:image/png;base64,iVBORw0KGgo="
         ],
+        "projectCode": null,
+        "projectRefCode": null,
         "serialNumber": "SN101",
         "status": "Assigned"
        },
@@ -2936,6 +2993,8 @@
         "photos": [
          "data:image/png;base64,iVBORw0KGgo="
         ],
+        "projectCode": null,
+        "projectRefCode": null,
         "serialNumber": "SN102",
         "status": "Assigned"
        },
@@ -3000,6 +3059,8 @@
         "photos": [
          "data:image/png;base64,iVBORw0KGgo="
         ],
+        "projectCode": null,
+        "projectRefCode": null,
         "serialNumber": "SN102",
         "status": "Assigned"
        },
@@ -3055,6 +3116,8 @@
         "photos": [
          "data:image/png;base64,iVBORw0KGgo="
         ],
+        "projectCode": null,
+        "projectRefCode": null,
         "serialNumber": "SN100",
         "status": "Assigned"
        },
@@ -3110,6 +3173,8 @@
         "photos": [
          "data:image/png;base64,iVBORw0KGgo="
         ],
+        "projectCode": null,
+        "projectRefCode": null,
         "serialNumber": "SN101",
         "status": "Assigned"
        },
@@ -3818,8 +3883,8 @@
      "pending_inventory_noc": 0,
      "pending_noc": 0,
      "pending_purchase": 0,
-     "pending_requests": 3,
-     "pending_returns": 2,
+     "pending_requests": 4,
+     "pending_returns": 3,
      "total_assets": 9
     }
    },
@@ -3957,6 +4022,7 @@
       "model": null,
       "photos": [],
       "projectCode": null,
+      "projectRefCode": null,
       "repairDate": null,
       "serialNumber": null,
       "status": "available",
@@ -4001,6 +4067,7 @@
       "model": null,
       "photos": [],
       "projectCode": null,
+      "projectRefCode": null,
       "repairDate": null,
       "serialNumber": "DL01AB1234",
       "status": "assigned",
@@ -4042,6 +4109,7 @@
       "model": null,
       "photos": [],
       "projectCode": null,
+      "projectRefCode": null,
       "repairDate": null,
       "serialNumber": null,
       "status": "repair",
@@ -4085,6 +4153,7 @@
        "data:image/png;base64,iVBORw0KGgo="
       ],
       "projectCode": null,
+      "projectRefCode": null,
       "repairDate": null,
       "serialNumber": null,
       "status": "available",
@@ -4128,6 +4197,7 @@
        "data:image/png;base64,iVBORw0KGgo="
       ],
       "projectCode": null,
+      "projectRefCode": null,
       "repairDate": null,
       "serialNumber": null,
       "status": "available",
@@ -4171,6 +4241,7 @@
        "data:image/png;base64,iVBORw0KGgo="
       ],
       "projectCode": null,
+      "projectRefCode": null,
       "repairDate": null,
       "serialNumber": null,
       "status": "Available",
@@ -4217,6 +4288,7 @@
        "data:image/png;base64,iVBORw0KGgo="
       ],
       "projectCode": null,
+      "projectRefCode": null,
       "repairDate": null,
       "serialNumber": "SN102",
       "status": "assigned",
@@ -4272,6 +4344,7 @@
        "data:image/png;base64,iVBORw0KGgo="
       ],
       "projectCode": null,
+      "projectRefCode": null,
       "repairDate": null,
       "serialNumber": "SN101",
       "status": "assigned",
@@ -4327,6 +4400,7 @@
        "data:image/png;base64,iVBORw0KGgo="
       ],
       "projectCode": null,
+      "projectRefCode": null,
       "repairDate": null,
       "serialNumber": "SN100",
       "status": "assigned",
@@ -4377,6 +4451,7 @@
       "model": null,
       "photos": [],
       "projectCode": null,
+      "projectRefCode": null,
       "repairDate": null,
       "serialNumber": null,
       "status": "available",
@@ -4418,6 +4493,7 @@
       "model": null,
       "photos": [],
       "projectCode": null,
+      "projectRefCode": null,
       "repairDate": null,
       "serialNumber": null,
       "status": "repair",
@@ -4461,6 +4537,7 @@
        "data:image/png;base64,iVBORw0KGgo="
       ],
       "projectCode": null,
+      "projectRefCode": null,
       "repairDate": null,
       "serialNumber": null,
       "status": "available",
@@ -4504,6 +4581,7 @@
        "data:image/png;base64,iVBORw0KGgo="
       ],
       "projectCode": null,
+      "projectRefCode": null,
       "repairDate": null,
       "serialNumber": null,
       "status": "available",
@@ -4547,6 +4625,7 @@
        "data:image/png;base64,iVBORw0KGgo="
       ],
       "projectCode": null,
+      "projectRefCode": null,
       "repairDate": null,
       "serialNumber": null,
       "status": "Available",
@@ -4593,6 +4672,7 @@
        "data:image/png;base64,iVBORw0KGgo="
       ],
       "projectCode": null,
+      "projectRefCode": null,
       "repairDate": null,
       "serialNumber": "SN102",
       "status": "assigned",
@@ -4648,6 +4728,7 @@
        "data:image/png;base64,iVBORw0KGgo="
       ],
       "projectCode": null,
+      "projectRefCode": null,
       "repairDate": null,
       "serialNumber": "SN101",
       "status": "assigned",
@@ -4703,6 +4784,7 @@
        "data:image/png;base64,iVBORw0KGgo="
       ],
       "projectCode": null,
+      "projectRefCode": null,
       "repairDate": null,
       "serialNumber": "SN100",
       "status": "assigned",
@@ -4756,6 +4838,7 @@
       "model": null,
       "photos": [],
       "projectCode": null,
+      "projectRefCode": null,
       "repairDate": null,
       "serialNumber": "DL01AB1234",
       "status": "assigned",
@@ -4802,6 +4885,7 @@
        "data:image/png;base64,iVBORw0KGgo="
       ],
       "projectCode": null,
+      "projectRefCode": null,
       "repairDate": null,
       "serialNumber": "SN102",
       "status": "assigned",
@@ -4857,6 +4941,7 @@
        "data:image/png;base64,iVBORw0KGgo="
       ],
       "projectCode": null,
+      "projectRefCode": null,
       "repairDate": null,
       "serialNumber": "SN101",
       "status": "assigned",
@@ -4912,6 +4997,7 @@
        "data:image/png;base64,iVBORw0KGgo="
       ],
       "projectCode": null,
+      "projectRefCode": null,
       "repairDate": null,
       "serialNumber": "SN100",
       "status": "assigned",
@@ -4962,6 +5048,7 @@
       "model": null,
       "photos": [],
       "projectCode": null,
+      "projectRefCode": null,
       "repairDate": null,
       "serialNumber": null,
       "status": "available",
@@ -5005,6 +5092,7 @@
        "data:image/png;base64,iVBORw0KGgo="
       ],
       "projectCode": null,
+      "projectRefCode": null,
       "repairDate": null,
       "serialNumber": null,
       "status": "available",
@@ -5048,6 +5136,7 @@
        "data:image/png;base64,iVBORw0KGgo="
       ],
       "projectCode": null,
+      "projectRefCode": null,
       "repairDate": null,
       "serialNumber": null,
       "status": "available",
@@ -5091,6 +5180,7 @@
        "data:image/png;base64,iVBORw0KGgo="
       ],
       "projectCode": null,
+      "projectRefCode": null,
       "repairDate": null,
       "serialNumber": null,
       "status": "Available",

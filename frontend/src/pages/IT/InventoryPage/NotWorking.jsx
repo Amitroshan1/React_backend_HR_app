@@ -25,6 +25,7 @@ import {
   syncInventoryCount,
   updateInventoryQuantityStatusAPI
 } from "../Data";
+import { INVENTORY_SEARCH_PLACEHOLDER, matchesLinkedInventorySearch } from "../inventorySearch";
 import {
   getHardwareFields,
   getInventoryStatusCategoryTabs,
@@ -46,7 +47,6 @@ import {
 
 // ─── Constants ────────────────────────────────────────────────────────────────
 const NOT_WORKING_STATUS = "notWorking";
-const SEARCH_FIELDS      = ["brand", "assetName", "serialNumber"];
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
 
@@ -76,6 +76,7 @@ const toQtyNotWorkingRow = (i) => ({
   assetName: i.name,
   brand: i.name,
   category: normCategory(i.category),
+  catalog: i,
   serialNumber: "",
   notWorkingQuantity: Number(i.notWorkingQuantity || 0),
   availableQuantity: Number(i.availableQuantity || 0),
@@ -91,7 +92,7 @@ const selectServerRows = (body) =>
   );
 const selectChipCounts = (body) => body?.counts || {};
 const rowMatchesSearch = (row, needle) =>
-  SEARCH_FIELDS.some((field) => String(row[field] ?? "").toLowerCase().includes(needle));
+  matchesLinkedInventorySearch(row, needle, { inventory: getInventoryFromStorage() });
 
 // ─── DeleteModal ──────────────────────────────────────────────────────────────
 
@@ -287,11 +288,7 @@ export default function NotWorking({ inventoryCategory = "IT Assets" }) {
     }
     const query = searchQuery.trim().toLowerCase();
     if (query) {
-      rows = rows.filter((u) =>
-        SEARCH_FIELDS.some((field) =>
-          String(u[field] ?? "").toLowerCase().includes(query),
-        ),
-      );
+      rows = rows.filter((u) => rowMatchesSearch(u, query));
     }
     return rows;
   }, [notWorkingUnits, qtyNotWorkingRows, activeCategory, searchQuery]);
@@ -497,7 +494,7 @@ export default function NotWorking({ inventoryCategory = "IT Assets" }) {
             <InventoryFilterSearch
               value={searchQuery}
               onChange={setSearchQuery}
-              placeholder="Search by brand, name or serial…"
+              placeholder={INVENTORY_SEARCH_PLACEHOLDER}
             />
             {showCategoryTabs && (
               <InventoryCategoryTabs

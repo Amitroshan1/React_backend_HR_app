@@ -472,6 +472,25 @@ def test_manage_pool_with_large_photos_and_stale_assignment(loans):
     api("foreign", "units/500/daily-pool", {"enabled": True}, 404, method="PATCH")
 
 
+def test_loan_search_covers_project_code_and_second_imei(loans):
+    app, api, _ = loans
+    with app.app_context():
+        unit = db.session.get(ITAssetUnit, 105)
+        unit.project_ref_code, unit.imei2, unit.asset_tag = "REF-LOAN", "880011223344", "TAG-LOAN"
+        db.session.commit()
+    for term in ("ref-loan", "223344", "tag-loan"):
+        found = api("it", "pool-units?candidates=1&q=" + term)["units"]
+        assert [u["id"] for u in found] == [105], term
+        assert (found[0]["projectRefCode"], found[0]["imei2"]) == ("REF-LOAN", "880011223344")
+    api("it", "pool", {"add": [105]}, method="PATCH")
+    member = next(u for u in api("it", "pool")["units"] if u["id"] == 105)
+    assert (member["projectRefCode"], member["imei2"], member["assetTag"]) == ("REF-LOAN", "880011223344", "TAG-LOAN")
+    for term in ("REF-LOAN", "223344"):
+        found = api("it", "available-units?q=" + term)["units"]
+        assert [u["id"] for u in found] == [105], term
+        assert found[0]["projectRefCode"] == "REF-LOAN"
+
+
 def test_pool_bulk_edit_and_isolation(loans):
     from website.models.it_models import ITAssetTransition
 

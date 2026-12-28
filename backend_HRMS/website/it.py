@@ -19,6 +19,7 @@ from .query_utils import (
     list_rows,
     pagination_enabled,
     rows_sorted_by_id,
+    search_clause,
     sort_order,
 )
 from .tenant_context import (
@@ -52,7 +53,10 @@ from .models.it_models import (
 )
 from .email import send_it_assignment_notification
 from .itam.return_mail import queue_return_mail
-from .itam.returns import eligible_units, lock_handover_units, replacement_enabled, unit_label
+from .itam.returns import (
+    CANDIDATE_COLUMNS, OPEN_RETURN_STATUSES, candidate_details, eligible_count, eligible_units,
+    is_hardware, lock_handover_units, open_return_request, replacement_enabled, unit_label,
+)
 from .noc_department_service import count_noc_requests, download_noc_document, list_noc_requests, upload_noc_document
 from .employee_photo import photo_url_for_admin, prime_photo_urls
 
@@ -308,6 +312,7 @@ def _ensure_it_write_schema():
         addcol("it_parcel_export_items", "make")
         addcol("it_parcel_export_items", "inventory_item_id", "INTEGER NULL")
         addcol("it_asset_units", "project_code")
+        addcol("it_asset_units", "project_ref_code")
         addcol("it_asset_units", "device_location")
         addcol("it_asset_units", "device_type", "VARCHAR(40) NULL")
 
@@ -714,6 +719,7 @@ def _serialize_asset_unit(unit, summary=False):
         "imei1": unit.imei1,
         "imei2": unit.imei2,
         "projectCode": unit.project_code,
+        "projectRefCode": unit.project_ref_code,
         "deviceLocation": unit.device_location,
         "status": unit.status,
         "isDailyPool": bool(getattr(unit, "is_daily_pool", False)),
@@ -768,6 +774,7 @@ _UNIT_SEARCH = (
     ITAssetUnit.model,
     ITAssetUnit.hw_type,
     ITAssetUnit.project_code,
+    ITAssetUnit.project_ref_code,
     ITAssetUnit.imei1,
     ITAssetUnit.imei2,
     ITAssetUnit.asset_tag,
@@ -1065,6 +1072,13 @@ def _serialize_parcel_export_item(it, legacy_stock, unit_parents):
         "unitCode": unit_code,
         "laptopCode": laptop_code,
         "projectCode": _parcel_nz(getattr(unit, "project_code", None)),
+        "projectRefCode": _parcel_nz(getattr(unit, "project_ref_code", None)),
+        "assetTag": _parcel_nz(getattr(unit, "asset_tag", None)),
+        "deviceType": _parcel_nz(getattr(unit, "device_type", None)),
+        "deviceLocation": _parcel_nz(getattr(unit, "device_location", None)),
+        "inventoryCode": _parcel_nz(getattr(inv, "inventory_code", None)),
+        "vendor": _parcel_nz(getattr(inv, "vendor", None)),
+        "location": _parcel_nz(getattr(inv, "location", None)),
         "purchaseDate": purchase,
         "assetPhoto": asset_photo,
         "shipmentPhoto": shipment_photo,
@@ -1234,6 +1248,8 @@ def _emp_unit_asset(u):
         "serialNumber": u.serial_number or "",
         "imei1": u.imei1,
         "imei2": u.imei2,
+        "projectCode": u.project_code,
+        "projectRefCode": u.project_ref_code,
         "photos": _shown_media(u.assignment_photos_json or u.photos_json or []),
         "assignedDate": _iso(u.assigned_at),
     }
@@ -1427,7 +1443,7 @@ def it_summary():
     available_assets = it_query(ITAssetUnit).filter(ITAssetUnit.status == "available").count()
     available_software = it_query(ITSoftwareLicense).filter(ITSoftwareLicense.status == "available").count()
     pending_returns = it_query(ITAssetReturnRequest).filter(
-        db.func.lower(ITAssetReturnRequest.status) == "pending"
+        db.func.lower(ITAssetReturnRequest.status).in_(OPEN_RETURN_STATUSES)
     ).count()
 
     pending_emails = 0
@@ -2324,6 +2340,10 @@ def create_units_bulk():
                 if len(value) > limit:
                     return _err(f"{key} must be at most {limit} characters.", 400)
                 row[key] = value or None
+        ref_code = str(row.get("project_ref_code") or row.get("projectRefCode") or "").strip()
+        if len(ref_code) > ITAssetUnit.project_ref_code.type.length:
+            return _err(f"Project code must be at most {ITAssetUnit.project_ref_code.type.length} characters.", 400)
+        row["project_ref_code"] = ref_code or None
         hw_type = row.get("hw_type") or inv.hw_type
         serial = (row.get("serial_number") or "").strip()
         if _is_mobile_tablet_hw(hw_type):
@@ -2390,6 +2410,7 @@ def create_units_bulk():
             imei1=row.get("imei1"),
             imei2=row.get("imei2"),
             project_code=(row.get("project_code") or row.get("projectCode") or "").strip() or None,
+            project_ref_code=row.get("project_ref_code"),
             device_location=(row.get("device_location") or row.get("deviceLocation") or "").strip() or None,
             status=(row.get("status") or "available").strip(),
             photos_json=photos,
@@ -2457,6 +2478,21 @@ def _lock_inventory_unit(unit_id):
     return it_get(ITAssetUnit, unit_id, for_update=True)
 
 
+def _open_return_err(request_code):
+    return _err(
+        f"This asset has an open return request ({request_code}). "
+        "Complete or reject it in Return requests first.", 409,
+    )
+
+
+def _unit_open_return_err(unit):
+    """Keep an assigned unit with its holder while their return or exchange is open."""
+    if not unit.assigned_to_admin_id:
+        return None
+    pending = open_return_request(asset_unit_id=unit.id, requester_admin_id=unit.assigned_to_admin_id)
+    return _open_return_err(pending.request_code) if pending else None
+
+
 @it_bp.route("/units/<int:unit_id>/status", methods=["PATCH"])
 @jwt_required()
 def update_unit_status(unit_id):
@@ -2473,6 +2509,10 @@ def update_unit_status(unit_id):
     status = {"in-repair": "repair", "inrepair": "repair", "notworking": "not-working"}.get(status, status)
     if status not in {"available", "assigned", "repair", "not-working", "exported", "dead", "deleted", "retired"}:
         return _err("Invalid asset unit status")
+    if status != "assigned":
+        err = _unit_open_return_err(unit)
+        if err:
+            return err
 
     fields = extract_remark_fields(data)
     from_status = unit.status
@@ -2546,15 +2586,17 @@ def update_unit(unit_id):
         ("imei1", "imei1"),
         ("imei2", "imei2"),
         ("project_code", "project_code"),
+        ("project_ref_code", "project_ref_code"),
         ("device_location", "device_location"),
     ):
         if key in data:
             raw = data.get(key)
             value = None if raw is None else str(raw).strip()
-            if key in ("imei1", "imei2") and value:
+            if key in ("imei1", "imei2", "project_ref_code") and value:
                 limit = getattr(ITAssetUnit, key).type.length
                 if len(value) > limit:
-                    return _err(f"{key} must be at most {limit} characters.", 400)
+                    label = "Project code" if key == "project_ref_code" else key
+                    return _err(f"{label} must be at most {limit} characters.", 400)
             setattr(unit, attr, value or None)
     if "photos" in data:
         photos, err = _stored_media(data.get("photos") or [], "units")
@@ -2586,6 +2628,9 @@ def delete_unit(unit_id):
         return _err("Receive the device through Loan assets first.", 409)
     if (unit.status or "").lower() == "assigned":
         return _err("Unassign this unit before permanent removal", 400)
+    pending = open_return_request(asset_unit_id=unit.id)
+    if pending:
+        return _open_return_err(pending.request_code)
 
     data = request.get_json(silent=True) or {}
     fields = extract_remark_fields(data)
@@ -2821,6 +2866,9 @@ def return_unit(unit_id):
     previous_assigned_to = unit.assigned_to_admin_id
     if not previous_assigned_to:
         return _err("Unit is not assigned")
+    err = _unit_open_return_err(unit)
+    if err:
+        return err
 
     new_status = (data.get("status") or "available").strip()
     fields = extract_remark_fields(data)
@@ -3090,6 +3138,9 @@ def return_software(license_id):
         return _err("Software license not found", 404)
     if lic.status != "assigned":
         return _err("Software license is not assigned")
+    pending = open_return_request(software_license_id=lic.id, requester_admin_id=lic.assigned_to_admin_id)
+    if pending:
+        return _open_return_err(pending.request_code)
 
     fields = extract_remark_fields(data)
     if not fields.get("condition_grade"):
@@ -3138,6 +3189,46 @@ def _begin_return_write():
             connection.exec_driver_sql("BEGIN IMMEDIATE")
 
 
+def _return_body():
+    data = request.get_json(force=True, silent=True)
+    return data if isinstance(data, dict) else {}
+
+
+def _stale_return_err():
+    return jsonify({
+        "success": False,
+        "code": "stale_assignment",
+        "message": "This asset is no longer assigned to the employee. Close this request to clear it.",
+    }), 409
+
+
+def _return_unit(row):
+    return it_get(ITAssetUnit, row.asset_unit_id, options=(
+        defer(ITAssetUnit.photos_json), defer(ITAssetUnit.assignment_photos_json),
+    ))
+
+
+def _unit_held_by_requester(unit, row):
+    return bool(unit and unit.assigned_to_admin_id == row.requester_admin_id
+                and (unit.status or "").lower() == "assigned" and not _loan_in_progress(unit))
+
+
+def _return_assignment_current(row):
+    if row.asset_unit_id:
+        return _unit_held_by_requester(_return_unit(row), row)
+    if row.software_license_id:
+        lic = it_get(ITSoftwareLicense, row.software_license_id)
+        return bool(lic and lic.assigned_to_admin_id == row.requester_admin_id
+                    and (lic.status or "").lower() == "assigned")
+    if row.inventory_item_id:
+        item = it_get(ITInventoryItem, row.inventory_item_id)
+        allocation = ITInventoryQuantityAssignment.query.filter_by(
+            inventory_item_id=row.inventory_item_id, assigned_to_admin_id=row.requester_admin_id,
+        ).first()
+        return bool(item and _can_return_inventory_quantity(item, allocation, int(row.quantity or 0)))
+    return False
+
+
 @it_bp.route("/return-requests", methods=["POST"])
 @jwt_required()
 def create_return_request():
@@ -3145,7 +3236,7 @@ def create_return_request():
     actor = _current_admin()
     if not actor:
         return _err("Unauthorized", 401)
-    data = request.get_json(silent=True) or {}
+    data = _return_body()
     reason = data.get("reason")
     if not isinstance(reason, str):
         return _err("Enter a reason.")
@@ -3173,8 +3264,8 @@ def create_return_request():
             return _err("You can only return your own assets.", 403)
         if _loan_in_progress(unit) or unit.status.lower() != "assigned":
             return _err("Select a currently assigned device. Use Loan assets for daily loans.", 409)
-        asset_name, category = unit.asset_name, unit.category or "Hardware"
-        if kind == "replacement" and category.lower() != "hardware":
+        asset_name, category = unit.asset_name, (unit.category or "").strip() or "Hardware"
+        if kind == "replacement" and not is_hardware(unit):
             return _err("Only individually tracked hardware can be replaced.")
         label = unit_label(unit)
     elif license_id:
@@ -3250,6 +3341,8 @@ def wait_for_replacement(request_id):
         return _err("Request not found", 404)
     if row.request_type != "replacement" or row.status != "approved":
         return _err("Only approved replacements can await stock.", 409)
+    if not _return_assignment_current(row):
+        return _stale_return_err()
     actor = _current_admin()
     err = _record_transition_or_err(
         action_code="NOTE", remark=f"Awaiting replacement stock for {row.request_code}",
@@ -3266,20 +3359,36 @@ def wait_for_replacement(request_id):
 @it_bp.route("/return-requests/<int:request_id>/candidates", methods=["GET"])
 @jwt_required()
 def replacement_candidates(request_id):
-    row = it_get(ITAssetReturnRequest, request_id)
+    row = it_get(ITAssetReturnRequest, request_id, options=(defer(ITAssetReturnRequest.photos_json),))
     if not row:
         return _err("Request not found", 404)
-    if row.request_type != "replacement" or row.status not in ("approved", "awaiting_stock"):
-        return _err("Approve a replacement before choosing a device.", 409)
-    original = it_get(ITAssetUnit, row.asset_unit_id)
-    if not original or original.assigned_to_admin_id != row.requester_admin_id:
-        return _err("The original assignment changed. Refresh the request.", 409)
-    query = apply_search(eligible_units(original), (
-        ITAssetUnit.unit_code, ITAssetUnit.serial_number, ITAssetUnit.model,
-        ITAssetUnit.asset_name, ITAssetUnit.asset_tag,
-    ), (request.args.get("q") or "").strip())
-    units = query.order_by(ITAssetUnit.unit_code).limit(51).all()
-    return _ok({"units": [{"id": u.id, "label": unit_label(u)} for u in units[:50]], "more": len(units) > 50})
+    if row.status not in OPEN_RETURN_STATUSES:
+        return _err("This request is already closed.", 409)
+    if row.request_type != "replacement":
+        # Plain returns only use this lookup to confirm the assignment is still open.
+        if not _return_assignment_current(row):
+            return _stale_return_err()
+        return _ok({"units": [], "more": False,
+                    "pagination": {"page": 1, "per_page": 50, "total": 0, "pages": 1}})
+    original = _return_unit(row)
+    if not _unit_held_by_requester(original, row):
+        return _stale_return_err()
+    if not is_hardware(original):
+        return _err("Only individually tracked hardware can be replaced.", 409)
+    query = apply_search(eligible_units(original), _UNIT_SEARCH + _INVENTORY_SEARCH,
+                         (request.args.get("q") or "").strip())
+    per_page = max(1, min(request.args.get("per_page", 50, type=int) or 50, 50))
+    total = eligible_count(query)
+    pages = max(1, -(-total // per_page))
+    page = max(1, min(request.args.get("page", 1, type=int) or 1, pages))
+    units = (query.with_entities(*CANDIDATE_COLUMNS)
+             .order_by(ITAssetUnit.unit_code, ITAssetUnit.id)
+             .offset((page - 1) * per_page).limit(per_page).all()) if total else []
+    return _ok({
+        "units": [candidate_details(u) for u in units],
+        "more": page < pages,
+        "pagination": {"page": page, "per_page": per_page, "total": total, "pages": pages},
+    })
 
 
 @it_bp.route("/return-requests", methods=["GET"])
@@ -3303,7 +3412,12 @@ def list_return_requests():
         q = q.filter(ITAssetReturnRequest.requester_admin_id == emp.id)
     elif only_mine and actor:
         q = q.filter(ITAssetReturnRequest.requester_admin_id == actor.id)
-    q = apply_search(q, _RETURN_REQUEST_SEARCH, params.search)
+    if params.search:
+        employees = db.select(Admin.id).where(search_clause((Admin.first_name, Admin.email), params.search))
+        q = q.filter(db.or_(
+            search_clause(_RETURN_REQUEST_SEARCH, params.search),
+            ITAssetReturnRequest.requester_admin_id.in_(employees.correlate(None)),
+        ))
     options = _RETURN_REQUEST_ADMINS + ((defer(ITAssetReturnRequest.photos_json),) if params.summary else ())
     rows, pagination = list_rows(q, ITAssetReturnRequest, order, params, options)
     records = []
@@ -3344,7 +3458,9 @@ def approve_return_request(request_id):
         return _err("Return request not found", 404)
     if row.status != "pending":
         return _err("Only pending requests can be approved")
-    data = request.get_json(silent=True) or {}
+    if not _return_assignment_current(row):
+        return _stale_return_err()
+    data = _return_body()
     fields = extract_remark_fields(data)
     if not fields.get("remark"):
         fields["remark"] = f"Approved return request {row.request_code}"
@@ -3379,8 +3495,8 @@ def reject_return_request(request_id):
         return _err("Return request not found", 404)
     if row.status not in ("pending", "approved", "awaiting_stock"):
         return _err("This request is already closed.", 409)
-    data = request.get_json(silent=True) or {}
-    rejection_reason = (data.get("rejection_reason") or "").strip()
+    data = _return_body()
+    rejection_reason = str(data.get("rejection_reason") or "").strip()
     if not rejection_reason:
         return _err("rejection_reason is required")
     err = _record_transition_or_err(
@@ -3411,12 +3527,15 @@ def complete_return_request(request_id):
         return _err("Return request not found", 404)
     if row.status not in ("approved", "awaiting_stock"):
         return _err("Only approved requests can be completed.", 409)
-    data = request.get_json(silent=True) or {}
+    data = _return_body()
     exchange = row.request_type == "replacement"
     employee = get_admin_in_tenant(row.requester_admin_id)
     if not employee or (exchange and (not employee.is_active or employee.is_exited)):
         return _err("Employee is no longer eligible for this handover.", 409)
-    if sum(bool(ref) for ref in (row.asset_unit_id, row.inventory_item_id, row.software_license_id)) != 1:
+    refs = sum(bool(ref) for ref in (row.asset_unit_id, row.inventory_item_id, row.software_license_id))
+    if refs == 0:
+        return _stale_return_err()
+    if refs != 1:
         return _err("The original assignment is missing or ambiguous.", 409)
     # Legacy return clients sent only a grade and used the stored destination.
     legacy = row.request_type is None
@@ -3445,18 +3564,20 @@ def complete_return_request(request_id):
         qty = int(row.quantity or 0)
         allocation = _inventory_quantity_allocation(item, row.requester_admin_id)
         if not _can_return_inventory_quantity(item, allocation, qty):
-            return _err("Return quantity exceeds the employee's current assignment", 409)
+            return _stale_return_err()
     elif row.software_license_id:
         lic = it_get(ITSoftwareLicense, row.software_license_id, for_update=True)
-        if not lic or lic.assigned_to_admin_id != employee.id or lic.status.lower() != "assigned":
-            return _err("The license assignment changed. Refresh the request.", 409)
+        if not lic or lic.assigned_to_admin_id != employee.id or (lic.status or "").lower() != "assigned":
+            return _stale_return_err()
     else:
         unit, replacement = lock_handover_units(row.asset_unit_id, replacement_id)
-        if (not unit or unit.assigned_to_admin_id != employee.id or unit.status.lower() != "assigned"
-                or _loan_in_progress(unit)):
-            return _err("The original assignment changed. Refresh the request.", 409)
-        if exchange and (not replacement or unit.category.lower() != "hardware"
-                         or not eligible_units(unit).filter(ITAssetUnit.id == replacement_id).with_for_update().first()):
+        if not unit and replacement_id and _unit_held_by_requester(_return_unit(row), row):
+            return _err("Replacement unavailable or incompatible. Choose another device.", 409)
+        if not _unit_held_by_requester(unit, row):
+            return _stale_return_err()
+        if exchange and (not replacement or not is_hardware(unit)
+                         or not eligible_units(unit).with_entities(ITAssetUnit.id)
+                         .filter(ITAssetUnit.id == replacement_id).with_for_update().first()):
             return _err("Replacement unavailable or incompatible. Choose another device.", 409)
 
     to_removed = dest == "removed_from_it"
@@ -3647,6 +3768,9 @@ def assign_inventory_quantity():
     else:
         if not _can_return_inventory_quantity(item, row, quantity):
             return _err("Return quantity exceeds the employee's current assignment", 409)
+        pending = open_return_request(inventory_item_id=item.id, requester_admin_id=target_admin.id)
+        if pending and int(row.quantity or 0) - quantity < int(pending.quantity or 1):
+            return _open_return_err(pending.request_code)
         _deduct_inventory_allocation(item, row, quantity)
         item.available_quantity = int(item.available_quantity or 0) + quantity
 
@@ -4995,6 +5119,10 @@ def create_unit_transition(unit_id):
     fields = extract_remark_fields(data)
     actor = _current_admin()
     to_status = (data.get("to_status") or "").strip() or None
+    if action_code in ("SEND_REPAIR", "MARK_QUARANTINE", "COMPLETE_REPAIR", "LOST"):
+        err = _unit_open_return_err(unit)
+        if err:
+            return err
 
     # NOTE / status-only actions: record without forcing assignment APIs
     try:

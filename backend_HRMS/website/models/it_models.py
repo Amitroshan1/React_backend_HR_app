@@ -75,7 +75,8 @@ class ITAssetUnit(db.Model):
     device_type = db.Column(db.String(40), nullable=True, index=True)
     imei1 = db.Column(db.String(25), nullable=True)
     imei2 = db.Column(db.String(25), nullable=True)
-    project_code = db.Column(db.String(120), nullable=True)
+    project_code = db.Column(db.String(120), nullable=True)  # shown as Project name
+    project_ref_code = db.Column(db.String(120), nullable=True)  # shown as Project code
     device_location = db.Column(db.String(200), nullable=True)
 
     status = db.Column(db.String(30), nullable=False, default="available", server_default="available", index=True)

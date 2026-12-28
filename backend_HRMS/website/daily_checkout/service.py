@@ -686,23 +686,9 @@ def available_daily_units_query(hw_type=None, search=None):
         q = q.filter(ci_equals(ITAssetUnit.hw_type, hw_type.strip()))
     term = (search or "").strip()
     if term:
+        from ..it import _UNIT_SEARCH
         like = f"%{term}%"
-        q = q.filter(
-            db.or_(
-                ITAssetUnit.asset_name.ilike(like),
-                ITAssetUnit.unit_code.ilike(like),
-                ITAssetUnit.serial_number.ilike(like),
-                ITAssetUnit.brand.ilike(like),
-                ITAssetUnit.make.ilike(like),
-                ITAssetUnit.model.ilike(like),
-                ITAssetUnit.hw_type.ilike(like),
-                ITAssetUnit.project_code.ilike(like),
-                ITAssetUnit.imei1.ilike(like),
-                ITAssetUnit.imei2.ilike(like),
-                ITAssetUnit.asset_tag.ilike(like),
-                ITAssetUnit.device_location.ilike(like),
-            )
-        )
+        q = q.filter(db.or_(*(column.ilike(like) for column in _UNIT_SEARCH)))
     return q.filter(~ITAssetUnit.id.in_(db.select(DailyUnitHold.asset_unit_id)))
 
 
@@ -1129,6 +1115,13 @@ def complete_return(actor, request_id, *, inspections=None, remarks=None, access
     return DailyCheckoutRequest.query.get(row.id)
 
 
+POOL_DETAIL_COLUMNS = (
+    ITAssetUnit.brand, ITAssetUnit.project_code, ITAssetUnit.project_ref_code, ITAssetUnit.imei1,
+    ITAssetUnit.imei2, ITAssetUnit.make, ITAssetUnit.model, ITAssetUnit.asset_tag,
+    ITAssetUnit.device_type, ITAssetUnit.device_location,
+)
+
+
 def pool_summary(unit):
     # Keep the pool list and the toggle response independent of inventory media.
     return {
@@ -1140,7 +1133,14 @@ def pool_summary(unit):
         "isDailyPool": bool(unit.is_daily_pool),
         "brand": unit.brand,
         "projectCode": unit.project_code,
+        "projectRefCode": unit.project_ref_code,
         "imei1": unit.imei1,
+        "imei2": unit.imei2,
+        "make": unit.make,
+        "model": unit.model,
+        "assetTag": unit.asset_tag,
+        "deviceType": unit.device_type,
+        "deviceLocation": unit.device_location,
     }
 
 
@@ -1150,8 +1150,7 @@ def pool_members():
     ).filter(ITAssetUnit.is_daily_pool.is_(True)).with_entities(
         ITAssetUnit.id, ITAssetUnit.asset_name, ITAssetUnit.hw_type, ITAssetUnit.unit_code,
         ITAssetUnit.serial_number, ITAssetUnit.is_daily_pool, ITAssetUnit.status,
-        ITAssetUnit.assigned_to_admin_id, ITAssetUnit.category, ITAssetUnit.brand,
-        ITAssetUnit.project_code, ITAssetUnit.imei1, DailyUnitHold.request_id,
+        ITAssetUnit.assigned_to_admin_id, ITAssetUnit.category, *POOL_DETAIL_COLUMNS, DailyUnitHold.request_id,
     ).order_by(ITAssetUnit.asset_name, ITAssetUnit.id)
     return [dict(pool_summary(row), state=(
         "On loan" if row.request_id else "Available" if _pool_available(row) else "Unavailable"
@@ -1202,8 +1201,7 @@ def set_daily_pool(unit_id, enabled):
     unit = it_get(ITAssetUnit, unit_id, for_update=True, options=(load_only(
         ITAssetUnit.id, ITAssetUnit.category, ITAssetUnit.status, ITAssetUnit.assigned_to_admin_id,
         ITAssetUnit.is_daily_pool, ITAssetUnit.unit_code, ITAssetUnit.asset_name,
-        ITAssetUnit.hw_type, ITAssetUnit.serial_number, ITAssetUnit.brand,
-        ITAssetUnit.project_code, ITAssetUnit.imei1,
+        ITAssetUnit.hw_type, ITAssetUnit.serial_number, *POOL_DETAIL_COLUMNS,
     ),))
     if not unit:
         raise DailyCheckoutError("Unit not found", 404)

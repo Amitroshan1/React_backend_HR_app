@@ -48,7 +48,7 @@ Frontend: `RequirePanel panel="it"`; day-use employee path `RequireMyAssets` →
 | Model | Role |
 |-------|------|
 | `ITInventoryItem` | Catalog row; qty; category; vendor string |
-| `ITAssetUnit` | Serialized HW; legacy `status`; `is_daily_pool`; P3 `lifecycle_*`. Project name is `project_code`. Mobile, Tablet, and Laptop add forms replace Model with Project name; other hardware types keep Model and also store Project name. |
+| `ITAssetUnit` | Serialized HW; legacy `status`; `is_daily_pool`; P3 `lifecycle_*`. Project name is `project_code`. Mobile, Tablet, and Laptop add forms replace Model with Project name; other hardware types keep Model and also store Project name. Mobile and Tablet have an optional Project code in `project_ref_code`, returned as `projectRefCode`. |
 | `ITSoftwareLicense` | Soft seats |
 | `ITAssetAssignment` | Assign/return history |
 | `ITInventoryQuantityAssignment` | Qty stock → employee |
@@ -106,6 +106,8 @@ Every IT query is limited to the caller's company (JWT `tenant_id`). Rules live 
 - Employee lookups use `tenant_admin_query()` / `get_admin_in_tenant()`; assigning to another company's employee returns 404.
 - `record_transition` stamps the inventory item's company, so jobs without a request still write to the right company.
 - Day-use `notify_it_staff` only notifies IT staff of the request's company. Scheduler jobs (overdue, PDF retry, outbox) stay cross-company on purpose.
+- Inventory search is a partial, case-insensitive match on catalog details (name, inventory code, type, category, vendor, location) and the unit fields in `_UNIT_SEARCH`, including Project name, Project code, serial number, and both IMEIs. Asset Overview checks every unit on all four tabs. Dead Assets and Removed From IT also search the linked unit, including retired units of the same company. Parcel and loan searches use the same unit fields. `frontend/src/pages/IT/inventorySearch.js` mirrors these fields for browser-side filtering.
+- The Mobile/Tablet CSV template uses `project_name` and optional `project_code`. Older templates without `project_name` still import their `project_code` column as Project name.
 - Unit, asset tag and license codes are unique inside one company (the same serial may exist in another). Generated `INV` / `TKT` / `TRN` / `DEL` numbers start again for each company. IT emails use the company IT mailbox (`company_mailbox("EMAIL_IT")` → `tenants.mailbox_it`, `.env` only for tenant 1); Day-use outbox mail uses the request's company. Assign, return-request, and return-complete messages include each device’s Project name, code, and IMEI, plus Assigned by and Received by.
 
 ### 4.2 Long-term vs day-use (do not mix)
@@ -135,6 +137,8 @@ Flags (default **OFF**): `ITAM_TRANSITIONS_V1`, `ITAM_TIMELINE_V1`, `ITAM_LIFECY
 Employees open My Assets and select a return or a replacement for assigned hardware. Software licences and quantities support returns only. Approval leaves the assignment unchanged. IT can reject an open request with a reason. Approved replacements can wait for stock and proceed directly from `awaiting_stock` to completion.
 
 At receipt, IT selects the grade and destination. Hardware can go to available stock, repair, not working or Removed From IT. The latter records an IT removal and quarantines the unit for inventory review. Completing an exchange requires both confirmations and a different available device of the same type. The request, custody changes, counts, history and email queue commit together. Requests created before the upgrade have a null request type and retain their stored return destination for older clients.
+
+The replacement picker lists available hardware of the same type and excludes loan-pool devices. It searches the same unit and catalog fields as inventory, including Project name, Project code and IMEI. While a request is open, the asset cannot be returned, re-statused or deleted from other IT screens. If an older request's asset is no longer assigned to the employee, the handover dialog offers Close request. The IT sidebar badge counts pending, approved and awaiting-stock requests.
 
 Deploy the backend with `ensure_return_workflow` in the tenant startup migration before enabling the new frontend. Setting `IT_REPLACEMENTS_ENABLED=false` stops new exchanges while keeping existing ones actionable. Check the company's HR and IT mailboxes, employee and manager contacts, `BASE_URL`, ZeptoMail sender and scheduler. The `it_return_mail` job checks every 20 seconds for committed messages and retries failures up to five total attempts. IT sees missing contacts and exhausted delivery warnings on the request. The original reason goes to IT for review. No attachments or internal handover notes go in email.
 

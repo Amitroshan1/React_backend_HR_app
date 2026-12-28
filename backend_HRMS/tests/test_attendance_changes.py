@@ -648,6 +648,57 @@ def test_correction_reports_an_overlapping_overnight_biometric_session(case):
     assert f"{previous_out:%d %b %Y %H:%M}" in response.json["message"]
 
 
+@pytest.mark.parametrize("with_session", [True, False])
+@pytest.mark.parametrize(("days_before", "start_offset", "closed"), [
+    (200, 30, False),  # old record holding a later open punch-in
+    (1, 1, False),     # previous day still open
+    (1, 0, True),      # previous day's record holding times on the selected date
+])
+def test_new_session_ignores_unrelated_attendance(case, with_session, days_before, start_offset, closed):
+    from website.models.attendance import PunchSession
+
+    client, _, _ = case
+    day = date.today() - timedelta(days=2)
+    other_day = day - timedelta(days=days_before)
+    other_in = datetime.combine(day - timedelta(days=start_offset), time(10, 9))
+    other_out = other_in + timedelta(hours=4) if closed else None
+    other = Punch(admin_id=2, punch_date=other_day, punch_in=other_in, punch_out=other_out)
+    db.session.add(other)
+    db.session.flush()
+    if with_session:
+        db.session.add(PunchSession(punch_id=other.id, clock_in=other_in, clock_out=other_out))
+    db.session.commit()
+
+    response = client.post("/changes/mine/punch-correction", headers=headers(2), json={
+        "day": day.isoformat(),
+        "sessions": [{"id": None, "punch_in": f"{day}T10:10", "punch_out": f"{day}T18:45"}],
+        "reason": "I forgot to log in and worked the full day.",
+    })
+    assert response.status_code == 201, response.json
+    approved = decide(client, response.json["request"])
+    assert approved.status_code == 200, approved.json
+    assert Punch.query.filter_by(admin_id=2, punch_date=day).one().today_work == "8:35:00"
+    db.session.refresh(other)
+    assert (other.punch_in, other.punch_out) == (other_in, other_out)
+
+
+def test_overnight_correction_respects_next_day_open_punch_and_one_day_limit(case):
+    client, _, _ = case
+    day = date.today() - timedelta(days=4)
+    next_day = day + timedelta(days=1)
+    db.session.add(Punch(admin_id=2, punch_date=next_day, punch_in=datetime.combine(next_day, time(9))))
+    db.session.commit()
+    values = {"day": day.isoformat(), "punch_in": datetime.combine(day, time(20)).isoformat(),
+              "reason": "I forgot to punch out after my overnight work."}
+    for finish, message in [
+        (datetime.combine(next_day, time(10)), "missing punch-out"),
+        (datetime.combine(day + timedelta(days=2), time(1)), "following day"),
+    ]:
+        result = client.post("/changes/mine/punch-correction", headers=headers(2),
+                             json={**values, "punch_out": finish.isoformat()})
+        assert result.status_code == 400 and message in result.json["message"], result.json
+
+
 def test_new_single_session_requires_ordered_same_day_times(case):
     client, _, _ = case
     day = date.today() - timedelta(days=2)

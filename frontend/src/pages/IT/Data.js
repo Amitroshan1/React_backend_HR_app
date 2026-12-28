@@ -1118,6 +1118,7 @@ export function toastITApiFailure(err, fallback, options = {}) {
 const _toLocalInventory = (item) => {
   const row = {
     id: item.id,
+    inventoryCode: item.inventory_code || item.inventoryCode || "",
     name: item.name,
     category: item.category,
     inventory_category: item.inventory_category,
@@ -1158,6 +1159,7 @@ const _toLocalUnit = (u) => ({
   imei1: u.imei1 || null,
   imei2: u.imei2 || null,
   projectCode: u.projectCode || u.project_code || "",
+  projectRefCode: u.projectRefCode || u.project_ref_code || "",
   deviceLocation: u.deviceLocation || u.device_location || "",
   deviceType: u.deviceType || u.device_type || "",
   status: u.status || "available",
@@ -1291,6 +1293,13 @@ const _toLocalParcelExport = (r) => ({
     unitCode: a.unitCode || a.unit_code || "",
     laptopCode: a.laptopCode || a.laptop_code || "",
     projectCode: a.projectCode || a.project_code || "",
+    projectRefCode: a.projectRefCode || a.project_ref_code || "",
+    assetTag: a.assetTag || "",
+    deviceType: a.deviceType || "",
+    deviceLocation: a.deviceLocation || "",
+    inventoryCode: a.inventoryCode || "",
+    vendor: a.vendor || "",
+    location: a.location || "",
     purchaseDate: a.purchaseDate || a.purchase_date || "",
     individualPhoto: _photoUrl(a.individualPhoto),
     assetPhoto: _photoUrl(a.assetPhoto),
@@ -1547,6 +1556,7 @@ export const createHardwareUnitsAPI = async ({
           imei1: r.imei1 || null,
           imei2: r.imei2 || null,
           project_code: r.projectCode || null,
+          project_ref_code: mobileTablet ? String(r.projectRefCode || "").trim() || null : null,
           device_location: r.deviceLocation || null,
           photos: r.photos || [],
           notes: unitNotes,
@@ -2219,11 +2229,11 @@ export const rejectReturnRequestAPI = async (requestId, rejectionReason) =>
     body: { rejection_reason: rejectionReason, remark: rejectionReason, notes: rejectionReason },
   });
 
-export const replacementCandidatesAPI = (id, q, signal) =>
-  _itFetch("/return-requests/" + id + "/candidates?" + new URLSearchParams({ q }), { signal });
+export const replacementCandidatesAPI = (id, q, signal, { page = 1, perPage = 10 } = {}) =>
+  _itFetch("/return-requests/" + id + "/candidates?" + new URLSearchParams({ q, page, per_page: perPage }), { signal });
 
 export const awaitReplacementStockAPI = (id) =>
-  _itFetch("/return-requests/" + id + "/awaiting-stock", { method: "PATCH" });
+  _itFetch("/return-requests/" + id + "/awaiting-stock", { method: "PATCH", body: {} });
 
 export const completeReturnRequestAPI = (id, details) =>
   _itFetch("/return-requests/" + id + "/complete", { method: "PATCH", body: details });

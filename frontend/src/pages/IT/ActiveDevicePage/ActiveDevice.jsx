@@ -114,9 +114,10 @@ function buildDeviceDetailRows(asset) {
       { label: "IMEI 1", value: asset.imei1, mono: true },
       { label: "IMEI 2", value: asset.imei2, mono: true },
       {
-        label: hwFields.projectCode?.label || "Project Code",
+        label: hwFields.projectCode?.label || "Project name",
         value: asset.projectCode,
       },
+      { label: "Project code", value: asset.projectRefCode },
       {
         label: hwFields.deviceLocation?.label || "Device Location",
         value: asset.deviceLocation,
@@ -349,6 +350,7 @@ function getMergedActiveDevices() {
         imei1: u.imei1 || null,
         imei2: u.imei2 || null,
         projectCode: u.projectCode || u.project_code || "",
+        projectRefCode: u.projectRefCode || u.project_ref_code || "",
         deviceLocation: u.deviceLocation || u.device_location || "",
         status: u.status || "Assigned",
         photos,
@@ -472,6 +474,8 @@ export default function ActiveDevice({ onBack }) {
           imei2: unit.imei2 || enriched.imei2 || null,
           projectCode:
             unit.projectCode || unit.project_code || enriched.projectCode || "",
+          projectRefCode:
+            unit.projectRefCode || unit.project_ref_code || enriched.projectRefCode || "",
           deviceLocation:
             unit.deviceLocation ||
             unit.device_location ||

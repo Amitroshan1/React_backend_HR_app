@@ -12,6 +12,7 @@ from sqlalchemy.orm import defer, selectinload
 from . import db
 from .it import (
     _INVENTORY_MEDIA,
+    _UNIT_SEARCH,
     _apply_qty_managed_counts,
     _effective_inventory_category,
     _err,
@@ -23,7 +24,8 @@ from .it import (
     serialize_listed_units,
     units_for_listing,
 )
-from .itam.tenancy import it_query
+from .it_laptops import laptop_scope, laptop_workspace
+from .itam.tenancy import it_query, it_tenant_clause
 from .models.it_models import ITAssetUnit, ITDeletedAssetLog, ITInventoryItem, ITRemovedAsset
 from .query_utils import ListParams, ci_equals, list_params, page_slice
 
@@ -74,6 +76,55 @@ def _status_bucket(category):
 
 def _matches(needle, *values):
     return any(needle in (v or "").lower() for v in values)
+
+
+_UNIT_SEARCH_KEYS = tuple(column.key for column in _UNIT_SEARCH)
+_EXTRA_UNIT_SEARCH = tuple(c for c in _UNIT_SEARCH if c.key not in ("asset_name", "hw_type"))
+
+
+def _unit_matches(needle, unit):
+    return unit is not None and _matches(needle, *(getattr(unit, key, None) for key in _UNIT_SEARCH_KEYS))
+
+
+def _catalog_matches(needle, item):
+    return item is not None and _matches(
+        needle, item.name, item.inventory_code, item.hw_type, item.category or "—", item.vendor, item.location,
+    )
+
+
+def _history_query(model):
+    """Tenant rows including retired or archived ones, still inside a laptop workspace."""
+    query = model.query.filter(it_tenant_clause(model))
+    if laptop_workspace():
+        scope = laptop_scope(model)
+        if scope is not None:
+            query = query.filter(scope)
+    return query
+
+
+def _linked_units(records):
+    """Search columns of units linked from history rows, including retired units of this company."""
+    ids = {r.asset_unit_id for r in records if r.asset_unit_id}
+    if not ids:
+        return {}
+    rows = (
+        _history_query(ITAssetUnit).filter(ITAssetUnit.id.in_(ids))
+        .with_entities(ITAssetUnit.id, *_UNIT_SEARCH)
+        .all()
+    )
+    return {r.id: r for r in rows}
+
+
+def _linked_items(records):
+    ids = {r.inventory_item_id for r in records if r.inventory_item_id}
+    if not ids:
+        return {}
+    rows = (
+        _history_query(ITInventoryItem).options(*_INVENTORY_MEDIA)
+        .filter(ITInventoryItem.id.in_(ids))
+        .all()
+    )
+    return {r.id: r for r in rows}
 
 
 def _tab_arg():
@@ -341,28 +392,22 @@ def _stock_filter(items, status):
     return items
 
 
-def _item_matches_search(item, needle, first_unit=None):
+def _search_items(items, needle):
+    """Catalog items whose own details or any of their units contain ``needle``."""
     if not needle:
-        return True
-    return _matches(
-        needle,
-        item.name,
-        item.hw_type,
-        item.category or "—",
-        getattr(item, "vendor", None),
-        getattr(first_unit, "brand", None),
-        getattr(first_unit, "make", None),
-        getattr(first_unit, "model", None),
-        getattr(first_unit, "serial_number", None),
-    )
+        return items
+    matched = {i.id for i in items if _catalog_matches(needle, i)}
+    units = _unit_lookup([i for i in items if i.id not in matched], *_EXTRA_UNIT_SEARCH)
+    matched.update(item_id for item_id, rows in units.items() if any(_unit_matches(needle, u) for u in rows))
+    return [i for i in items if i.id in matched]
 
 
 def _overview_rows(base, it_tab, args):
     """(rows, counts, projects) for the Asset Overview screen."""
     status = args["status"]
     if not it_tab:
-        rows = _stock_filter(base, status)
-        return rows, {"status": _stock_counts(base)}, ["All"]
+        rows = _search_items(base, args["q"].lower())
+        return _stock_filter(rows, status), {"status": _stock_counts(rows)}, ["All"]
     chip, hw_type = args["category"], args["hw_type"]
     counts = {"category": _qty_counts_by_category(base), "subType": _qty_counts_by_hw_type(base, chip)}
     rows = [i for i in base if _chip_matches(i.category, chip)]
@@ -384,10 +429,7 @@ def _overview_rows(base, it_tab, args):
         if project in projects and project != "All":
             needle = project.strip().lower()
             rows = [i for i in rows if any(c.lower() == needle for c in unit_codes.get(i.id, ()))]
-    needle = args["q"].lower()
-    if needle:
-        first = _first_units(rows)
-        rows = [i for i in rows if _item_matches_search(i, needle, first.get(i.id))]
+    rows = _search_items(rows, args["q"].lower())
     counts["status"] = _stock_counts(rows)
     return _stock_filter(rows, status), counts, projects
 
@@ -414,7 +456,7 @@ def inventory_overview():
     the All count matches the header record count.
 
     IT Assets also take ``category`` (type chip), ``hw_type`` and, for a specific hardware type,
-    ``project``; ``q`` searches name, hardware type and category. ``status`` (All / Available /
+    ``project``; ``q`` searches catalog details and every unit's details on all tabs. ``status`` (All / Available /
     Assigned) applies to the overview. Filters and search always apply so ``counts`` match the
     list; only ``page`` / ``per_page`` follow API_PAGINATION_V1.
     """
@@ -479,9 +521,7 @@ def _status_units(status, item_ids):
             ITAssetUnit.inventory_item_id,
             ITAssetUnit.status,
             ITAssetUnit.category,
-            ITAssetUnit.brand,
-            ITAssetUnit.asset_name,
-            ITAssetUnit.serial_number,
+            *_UNIT_SEARCH,
         )
         .order_by(ITAssetUnit.id.desc())
         .all()
@@ -499,6 +539,7 @@ def _unit_row(u):
         "brand": u.brand,
         "assetName": u.asset_name,
         "serial": u.serial_number,
+        "unit": u,
     }
 
 
@@ -588,7 +629,16 @@ def inventory_status_rows():
     rows = _repair_rows(items) if status == "repair" else _not_working_rows(items)
     counts = _count_by(rows, "bucket")
     bucket = (request.args.get("category") or "").strip() or "All"
-    rows = _filtered(rows, "bucket", bucket, params.search.lower(), ("brand", "assetName", "serial"))
+    rows = _filtered(rows, "bucket", bucket, "", ())
+    needle = params.search.lower()
+    if needle:
+        catalog = {i.id: i for i in items}
+        rows = [
+            r for r in rows
+            if _matches(needle, r["brand"], r["assetName"], r["serial"])
+            or _unit_matches(needle, r.get("unit"))
+            or _catalog_matches(needle, r.get("item") or catalog.get(r["unit"].inventory_item_id))
+        ]
     page, pagination = page_slice(rows, params)
     body = {"rows": _status_row_payload(page), "counts": counts}
     if pagination is not None:
@@ -607,6 +657,7 @@ def inventory_dead_assets():
     if err:
         return err
     params = list_params()
+    logs = _dead_log_rows(_catalog(), tab)
     rows = [
         {
             "id": r.id,
@@ -614,18 +665,23 @@ def inventory_dead_assets():
             "assetName": r.asset_name,
             "serial": r.serial_number,
             "deleteCode": r.delete_code,
+            "log": r,
         }
-        for r in _dead_log_rows(_catalog(), tab)
+        for r in logs
     ]
     counts = _count_by(rows, "category")
     bucket = (request.args.get("category") or "").strip() or "All"
-    rows = _filtered(
-        rows,
-        "category",
-        bucket,
-        params.search.lower(),
-        ("assetName", "serial", "deleteCode"),
-    )
+    rows = _filtered(rows, "category", bucket, "", ())
+    needle = params.search.lower()
+    if needle:
+        linked = [r["log"] for r in rows]
+        units, catalog = _linked_units(linked), _linked_items(linked)
+        rows = [
+            r for r in rows
+            if _matches(needle, r["assetName"], r["serial"], r["deleteCode"])
+            or _unit_matches(needle, units.get(r["log"].asset_unit_id))
+            or _catalog_matches(needle, catalog.get(r["log"].inventory_item_id))
+        ]
     page, pagination = page_slice(rows, params)
     ids = [r["id"] for r in page]
     by_id = {}
@@ -648,7 +704,7 @@ def inventory_dead_assets():
 @it_bp.route("/inventory/removed-it", methods=["GET"])
 @jwt_required()
 def inventory_removed_it():
-    """Removed From IT records except software, newest first; search covers name, id and owner."""
+    """Removed From IT records except software, newest first; search covers the record and its linked asset details."""
     params = list_params()
     records = (
         it_query(ITRemovedAsset)
@@ -674,10 +730,21 @@ def inventory_removed_it():
             "owner": payload["ownerName"] or "—",
             "reason": r.reason or "",
             "code": r.removed_code or "",
+            "record": r,
         })
     counts = _count_by(rows, "category")
     bucket = (request.args.get("category") or "").strip() or "All"
-    rows = _filtered(rows, "category", bucket, params.search.lower(), ("name", "id", "owner", "reason", "code"))
+    rows = _filtered(rows, "category", bucket, "", ())
+    needle = params.search.lower()
+    if needle:
+        linked = [r["record"] for r in rows]
+        units, catalog = _linked_units(linked), _linked_items(linked)
+        rows = [
+            r for r in rows
+            if _matches(needle, r["name"], r["id"], r["owner"], r["reason"], r["code"])
+            or _unit_matches(needle, units.get(r["record"].asset_unit_id))
+            or _catalog_matches(needle, catalog.get(r["record"].inventory_item_id))
+        ]
     page, pagination = page_slice(rows, params)
     body = {"removed_assets": [r["payload"] for r in page], "counts": counts}
     if pagination is not None:

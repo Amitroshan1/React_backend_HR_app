@@ -105,16 +105,21 @@ def list_params(search_arg="q"):
     )
 
 
-def apply_search(query: Query, columns, term):
-    """Rows where any of ``columns`` contains ``term``, ignoring case."""
-    if not term:
-        return query
+def search_clause(columns, term):
+    """Condition where any of ``columns`` contains ``term``, ignoring case."""
     if _ci_collation():
         matches = [col.contains(term, autoescape=True) for col in columns]
     else:
         needle = term.lower()
         matches = [db.func.lower(col).contains(needle, autoescape=True) for col in columns]
-    return query.filter(db.or_(*matches))
+    return db.or_(*matches)
+
+
+def apply_search(query: Query, columns, term):
+    """Rows where any of ``columns`` contains ``term``, ignoring case."""
+    if not term:
+        return query
+    return query.filter(search_clause(columns, term))
 
 
 def sort_order(raw, allowed, id_column, default):

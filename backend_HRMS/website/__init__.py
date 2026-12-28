@@ -488,6 +488,7 @@ def create_app():
             addcol("it_parcel_export_items", "make")
             addcol("it_parcel_export_items", "inventory_item_id", "INTEGER NULL")
             addcol("it_asset_units", "project_code")
+            addcol("it_asset_units", "project_ref_code")
             addcol("it_asset_units", "device_location")
             addcol("it_asset_units", "device_type")
         except Exception as e:
