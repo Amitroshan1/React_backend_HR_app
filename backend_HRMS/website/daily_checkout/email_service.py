@@ -11,7 +11,14 @@ from ..company_mailbox import company_mailbox
 from ..email import send_email_via_zeptomail
 from ..models.daily_checkout import DailyCheckoutOutbox, DailyCheckoutRequest
 from .pdf_service import _accessory_rows, _admin_name_by_id, _dash, _device_rows, _fmt_dt
-from .service import _add_event, _request_tenant_id
+from .service import _add_event, _normalize_items, _request_tenant_id
+
+_SIGN_OFF = "<p>Regards,<br>IT Services</p>"
+_TABLE_STYLE = (
+    'cellpadding="0" cellspacing="0" '
+    'style="border-collapse:collapse;margin:12px 0;min-width:320px;"'
+)
+_CELL_STYLE = 'style="padding:6px 10px;border:1px solid #d0d7de;vertical-align:top;"'
 
 
 def _e(value):
@@ -20,23 +27,61 @@ def _e(value):
 
 def _detail_table(rows):
     cells = "".join(
-        f'<tr><th align="left">{_e(label)}</th><td>{_e(value)}</td></tr>'
+        f"<tr><td {_CELL_STYLE}><strong>{_e(label)}</strong></td>"
+        f"<td {_CELL_STYLE}>{_e(value)}</td></tr>"
         for label, value in rows
     )
-    return f'<table cellpadding="6">{cells}</table>'
+    return f"<table {_TABLE_STYLE}>{cells}</table>"
+
+
+def _employee_label(row):
+    return f"{_dash(row.requester_name_snapshot)} ({_dash(row.requester_emp_id_snapshot)})"
+
+
+def _requested_items_rows(row, items_summary):
+    items = _normalize_items(getattr(row, "items_json", None), fallback_hw=row.requested_hw_type)
+    rows = []
+    for item in items:
+        if item.get("line_type") == "accessory":
+            label = item.get("description") or "Accessory"
+        else:
+            label = item.get("hw_type") or "Device"
+        rows.append((label, f"× {item.get('quantity') or 1}"))
+    if rows:
+        return rows
+    return [("Requested items", items_summary or row.requested_hw_type or "—")]
+
+
+def _request_table(row, items_summary):
+    rows = [
+        ("Request", row.request_code),
+        ("Employee", _employee_label(row)),
+        ("Department", _dash(row.requester_dept_snapshot)),
+        ("Circle", _dash(row.requester_circle_snapshot)),
+        ("Expected return", _fmt_dt(row.expected_return_at)),
+    ]
+    notes = (row.requested_notes or "").strip()
+    if notes:
+        rows.append(("Notes", notes))
+    return _detail_table(rows) + "<p><strong>Requested items</strong></p>" + _detail_table(
+        _requested_items_rows(row, items_summary)
+    )
 
 
 def _device_tables(assignment):
     blocks = []
     for index, device in enumerate(_device_rows(assignment), start=1):
-        blocks.append(
-            f"<p><strong>Device {index}</strong></p>"
-            + _detail_table([
-                ("Project name", device["project"]),
-                ("Code", device["code"]),
-                ("IMEI number", device["imei"]),
-            ])
-        )
+        rows = [
+            ("Type", device.get("type")),
+            ("Device no", device.get("device_no") or device.get("code")),
+            ("Asset name", device.get("asset_name")),
+            ("Serial number", device.get("serial")),
+            ("Project name", device.get("project")),
+            ("IMEI number", device.get("imei")),
+        ]
+        if device.get("imei2") not in (None, "", "—"):
+            rows.append(("IMEI 2", device.get("imei2")))
+        blocks.append(f"<p><strong>Device {index}</strong></p>" + _detail_table(rows))
     accessories = _accessory_rows(assignment)
     if accessories:
         items = "".join(
@@ -52,7 +97,9 @@ def _handover_table(row, *, received_by):
     assignment = row.assignment
     return _detail_table([
         ("Request", row.request_code),
-        ("Employee", f"{_dash(row.requester_name_snapshot)} ({_dash(row.requester_emp_id_snapshot)})"),
+        ("Employee", _employee_label(row)),
+        ("Department", _dash(row.requester_dept_snapshot)),
+        ("Circle", _dash(row.requester_circle_snapshot)),
         ("Assigned by", _admin_name_by_id(assignment.assigned_by_admin_id if assignment else None)),
         ("Received by", received_by),
         ("Assigned on", _fmt_dt(assignment.assigned_at) if assignment else "—"),
@@ -92,8 +139,11 @@ def send_outbox_row(item: DailyCheckoutOutbox):
             cc.append(employee)
         subject = f"Loan assets request {code}"
         body = (
-            f"<p>{_e(name)} requested loan assets: <strong>{_e(items_summary)}</strong> ({_e(code)}).</p>"
-            f"<p>Open the IT Loan assets inbox to approve.</p>"
+            "<p>Dear IT Team,</p>"
+            f"<p>{_e(name)} has submitted a loan assets request that is awaiting approval.</p>"
+            f"{_request_table(row, items_summary)}"
+            "<p>Please open the IT Loan assets inbox to review and approve this request.</p>"
+            f"{_SIGN_OFF}"
         )
     elif event == "REJECTED":
         to_email = employee
@@ -105,7 +155,9 @@ def send_outbox_row(item: DailyCheckoutOutbox):
         body = (
             f"<p>Dear {_e(name)},</p>"
             f"<p>Your loan assets request <strong>{_e(code)}</strong> was rejected.</p>"
+            f"{_request_table(row, items_summary)}"
             f"<p>Reason: {_e(reason or '—')}</p>"
+            f"{_SIGN_OFF}"
         )
     elif event == "ASSIGNED":
         to_email = employee
@@ -121,7 +173,7 @@ def send_outbox_row(item: DailyCheckoutOutbox):
             f"{_handover_table(row, received_by=_dash(name))}"
             f"<p>Please collect the device(s), open Loan assets, and acknowledge receipt "
             f"to download the Acceptance PDF. Return the items by the expected return time.</p>"
-            f"<p>Regards,<br>IT Services</p>"
+            f"{_SIGN_OFF}"
         )
     elif event == "RETURN_REQUESTED":
         to_email = it_mailbox or employee
@@ -130,12 +182,13 @@ def send_outbox_row(item: DailyCheckoutOutbox):
             cc.append(employee)
         subject = f"Loan assets return requested — {code}"
         body = (
+            "<p>Dear IT Team,</p>"
             f"<p>{_e(name)} has requested return of the loan assets against request "
             f"<strong>{_e(code)}</strong>.</p>"
             f"{_device_tables(assignment)}"
             f"{_handover_table(row, received_by='Pending IT receipt')}"
             f"<p>Please verify each device in the IT Loan assets inbox and complete the return inspection.</p>"
-            f"<p>Regards,<br>IT Services</p>"
+            f"{_SIGN_OFF}"
         )
     elif event == "RETURNED":
         to_email = employee
@@ -150,9 +203,9 @@ def send_outbox_row(item: DailyCheckoutOutbox):
             f"have been received and the return is complete.</p>"
             f"{_device_tables(assignment)}"
             f"{_handover_table(row, received_by=received_by)}"
-            f"<p>Condition on return: {_e(_dash(ret.condition_in) if ret else '—')}</p>"
+            f"{_detail_table([('Condition on return', _dash(ret.condition_in) if ret else '—')])}"
             f"<p>No further action is required. Please download the Return PDF from Loan assets if needed.</p>"
-            f"<p>Regards,<br>IT Services</p>"
+            f"{_SIGN_OFF}"
         )
     elif event == "OVERDUE":
         to_email = employee
@@ -160,7 +213,14 @@ def send_outbox_row(item: DailyCheckoutOutbox):
         if it_mailbox:
             cc.append(it_mailbox)
         subject = f"Loan asset overdue — {code}"
-        body = f"<p>Dear {_e(name)},</p><p>Loan assets request <strong>{_e(code)}</strong> is overdue for return. Please return the asset to IT today.</p>"
+        body = (
+            f"<p>Dear {_e(name)},</p>"
+            f"<p>Loan assets request <strong>{_e(code)}</strong> is overdue for return. "
+            f"Please return the items to IT today.</p>"
+            f"{_device_tables(assignment)}"
+            f"{_handover_table(row, received_by=_dash(name))}"
+            f"{_SIGN_OFF}"
+        )
     else:
         item.status = "failed"
         item.last_error = f"Unknown event {event}"

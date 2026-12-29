@@ -66,6 +66,14 @@ def _fmt_dt(value):
         return str(value)
 
 
+def _brand_model(brand, model, make=None):
+    brand_text = _dash(brand)
+    model_text = _dash(model or make)
+    if brand_text == "—" and model_text == "—":
+        return "—"
+    return f"{brand_text} / {model_text}"
+
+
 def _device_rows(assignment):
     if not assignment:
         return []
@@ -76,16 +84,36 @@ def _device_rows(assignment):
         for dev in devices:
             if not isinstance(dev, dict):
                 continue
+            model = dev.get("model") or dev.get("make")
+            device_no = _dash(dev.get("unit_code") or model)
             rows.append({
                 "project": _dash(dev.get("project_code")),
-                "code": _dash(dev.get("unit_code") or dev.get("model")),
+                "code": device_no,
                 "imei": _dash(dev.get("imei1")),
+                "imei2": _dash(dev.get("imei2")),
+                "type": _dash(dev.get("hw_type")),
+                "device_no": device_no,
+                "asset_name": _dash(dev.get("asset_name")),
+                "brand": _dash(dev.get("brand")),
+                "model": _dash(model),
+                "brand_model": _brand_model(dev.get("brand"), dev.get("model"), dev.get("make")),
+                "serial": _dash(dev.get("serial")),
             })
         return rows
+    model = assignment.model_snapshot
+    device_no = _dash(assignment.unit_code_snapshot or model)
     return [{
         "project": "—",
-        "code": _dash(assignment.unit_code_snapshot),
+        "code": device_no,
         "imei": "—",
+        "imei2": "—",
+        "type": "—",
+        "device_no": device_no,
+        "asset_name": _dash(assignment.asset_name_snapshot),
+        "brand": _dash(assignment.brand_snapshot),
+        "model": _dash(model),
+        "brand_model": _brand_model(assignment.brand_snapshot, assignment.model_snapshot),
+        "serial": _dash(assignment.serial_snapshot),
     }]
 
 

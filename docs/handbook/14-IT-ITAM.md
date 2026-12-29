@@ -108,7 +108,7 @@ Every IT query is limited to the caller's company (JWT `tenant_id`). Rules live 
 - Day-use `notify_it_staff` only notifies IT staff of the request's company. Scheduler jobs (overdue, PDF retry, outbox) stay cross-company on purpose.
 - Inventory search is a partial, case-insensitive match on catalog details (name, inventory code, type, category, vendor, location) and the unit fields in `_UNIT_SEARCH`, including Project name, Project code, serial number, and both IMEIs. Asset Overview checks every unit on all four tabs. Dead Assets and Removed From IT also search the linked unit, including retired units of the same company. Parcel and loan searches use the same unit fields. `frontend/src/pages/IT/inventorySearch.js` mirrors these fields for browser-side filtering.
 - The Mobile/Tablet CSV template uses `project_name` and optional `project_code`. Older templates without `project_name` still import their `project_code` column as Project name.
-- Unit, asset tag and license codes are unique inside one company (the same serial may exist in another). Generated `INV` / `TKT` / `TRN` / `DEL` numbers start again for each company. IT emails use the company IT mailbox (`company_mailbox("EMAIL_IT")` → `tenants.mailbox_it`, `.env` only for tenant 1); Day-use outbox mail uses the request's company. Assign, return-request, and return-complete messages include each device’s Project name, code, and IMEI, plus Assigned by and Received by.
+- Unit, asset tag and license codes are unique inside one company (the same serial may exist in another). Generated `INV` / `TKT` / `TRN` / `DEL` numbers start again for each company. IT emails use the company IT mailbox (`company_mailbox("EMAIL_IT")` → `tenants.mailbox_it`, `.env` only for tenant 1); Day-use outbox mail uses the request's company. Assign, return-request, return-complete, and overdue messages include each device’s type, device number, asset name, serial number, Project name, and IMEI, plus Assigned by and Received by. Request and rejection messages list the employee, requested items, and expected return.
 
 ### 4.2 Long-term vs day-use (do not mix)
 
@@ -158,7 +158,7 @@ requested → approved → assigned → return_requested → returned
 | Overdue job | `assigned` → `overdue` when past `expected_return_at` |
 | IT or Inventory inspection | Submit `inspections` keyed by received unit ID with `ok`, `damaged` or `not_working` and mandatory notes. Only good units become available. Outstanding units remain held. Confirm accessories on final receipt. |
 | Return requested | Overdue reminders remain active until physical receipt. Partial returns retain the request state. |
-| Docs | Employee acknowledgement creates the acceptance PDF. Assigned devices on the acceptance and return PDFs, and on the assign, return-request, and return-complete emails, show Project name, code, and IMEI, plus who assigned and who received them. The receiving officer signs the return receipt. Existing PDFs are preserved. Assigned-asset history keeps the asset name. |
+| Docs | Employee acknowledgement creates the acceptance PDF. Assigned devices on the acceptance and return PDFs show Project name, code, and IMEI, plus who assigned and who received them. Assign, return-request, return-complete, and overdue emails show type, device number, asset name, serial number, Project name, and IMEI. The receiving officer signs the return receipt. Existing PDFs are preserved. Assigned-asset history keeps the asset name. |
 
 ### 4.7 Parcels
 
@@ -256,7 +256,7 @@ POST /return-requests (pending)
 ```text
 Employee POST /daily-checkout/requests (requested)
   → IT or Inventory approves → assigns (daily_out + hold) → employee confirms receipt (acceptance PDF)
-  → return / overdue → IT complete-return → return_ack + professional outbox email with Project name, code, IMEI, Assigned by, and Received by
+  → return / overdue → IT complete-return → return_ack + professional outbox email with device number, serial, Project name, IMEI, Assigned by, and Received by
 ```
 
 ### 6.4 Parcel export

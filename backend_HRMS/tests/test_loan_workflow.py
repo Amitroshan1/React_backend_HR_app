@@ -192,17 +192,28 @@ def test_assign_and_return_emails_list_project_code_and_imei(loans, monkeypatch)
     def assert_device_mail(mail, *extra):
         body = mail["body"]
         for expected in (
-            "Project name", "ALPHA", "BETA", "Code", "LAPTOP-105", "MOBILE-104",
+            "Type", "Mobile", "Laptop",
+            "Device no", "LAPTOP-105", "MOBILE-104",
+            "Asset name", "Mobile spare 1", "Laptop spare 2",
+            "Serial number",
+            "Project name", "ALPHA", "BETA",
             "IMEI number", "359000000000105", "359000000000104",
             "Assigned by", "One IT", "Regards,", "IT Services",
         ) + extra:
             assert expected in body, expected
-        for hidden in ("Brand / Model", "Dell", "Mobile spare 1", "Laptop spare 2"):
+        for hidden in ("Brand / Model", "Dell"):
             assert hidden not in body, hidden
 
     sign("it")
     rid = request_devices(api, "Mobile", "Laptop")
     path = f"requests/{rid}/"
+    requested_mail = send_event(rid, "REQUEST_CREATED")
+    assert requested_mail["subject"].startswith("Loan assets request")
+    for expected in (
+        "Dear IT Team", "Emp 2", "Requested items", "Mobile", "Laptop",
+        "Expected return", "awaiting approval", "Regards,", "IT Services",
+    ):
+        assert expected in requested_mail["body"], expected
     api("it", path + "approve", {})
     api("inventory", "units/105/daily-pool", dict(enabled=True), method="PATCH")
     api("it", path + "assign", dict(devices=[
