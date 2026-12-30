@@ -1,0 +1,99 @@
+/* Public home, its sign-in overlay, and the standalone workspace handoff. */
+.landing-page.lp-home-palette,
+.landing-workspace-status,
+.lp-signin-overlay:not(.lp-about-page *) {
+  --sp-brand: #5b21d6;
+  --sp-hover: #4c1db5;
+  --sp-navy: #0b1026;
+  --sp-violet: #4438a8;
+  --sp-lavender-accent: #c4b5fd;
+  --sp-white: #ffffff;
+  --sp-alternate: #f7f6fc;
+  --sp-neutral: #f7f6fc;
+  --sp-tint: #ede9fe;
+  --sp-inverse: var(--sp-navy);
+  --sp-lifecycle: var(--sp-alternate);
+  --sp-console: #0b1026;
+  --sp-elevated: #151d3b;
+  --sp-card-elevation: 0 16px 36px -24px #14162b59, 0 3px 8px -5px #14162b29;
+  --sp-ink: #14162b;
+  --sp-body: #535c70;
+  --sp-muted: var(--sp-body);
+  --sp-dark-copy: #c5cde0;
+  --sp-action-copy: var(--sp-white);
+  --sp-divider: #dce3f0;
+  --sp-boundary: #76849c;
+  --sp-focus-light: var(--sp-brand);
+  --sp-focus-dark: #d3c3ff;
+  --sp-success: #15803d;
+  --sp-success-tint: #e7f5eb;
+  --sp-warning: #854d0e;
+  --sp-warning-tint: #fcf1d8;
+  --sp-danger: #b42318;
+  --sp-danger-tint: #fef3f2;
+  --sp-info: #1d4ed8;
+  --sp-info-tint: #dbeafe;
+  --sp-rose-icon: #9d174d;
+  --sp-rose-tint: #fce7f3;
+  --sp-violet-glow: #6d28d90d;
+  --sp-indigo-glow: #5b21d60f;
+  --sp-signal-path: #7358d9;
+  --sp-signal-packet: #4c1d95;
+  --sp-signal-arrival: #15803d;
+  --sp-navy-raised: color-mix(in srgb, var(--sp-navy) 91%, var(--sp-dark-copy));
+  --sp-signal-glow: #5b21d616;
+  --sp-closing-mid: #192345;
+  --sp-closing-end: #202749;
+  --sp-amber-icon: var(--sp-warning);
+  --sp-amber-tint: var(--sp-warning-tint);
+  --sp-green-icon: var(--sp-success);
+  --sp-green-tint: var(--sp-success-tint);
+  --sp-glass: rgba(255, 255, 255, 0.98);
+  --sp-reflection: rgba(255, 255, 255, 0.18);
+  --sp-surface-shadow: #17122520;
+  --sp-deep-shadow: #17122548;
+  --sp-action-shadow: #17122532;
+  --sp-gradient: linear-gradient(105deg, var(--sp-brand), var(--sp-violet));
+  --sp-transparent: transparent;
+  --sp-raised-tint: #ded6f7;
+  --sp-accent-line: #9a84c1;
+}
+
+.lp-home-palette .lp-hero-btn-primary:hover,
+.lp-home-palette .lp-signin.lp-signin-btn:hover {
+  background: var(--sp-hover);
+}
+
+:root:has(.lp-home-palette) {
+  --hero-plum: #160d2e;
+  --hero-navy: #020b35;
+  --hero-mint: #e9fbf6;
+  --lp-footer-surface: #f1eff8;
+}
+
+.lp-home-palette {
+  --lp-flow-paper: #f7f6fc;
+  --lp-flow-cloud: #efedf8;
+  --hero-royal: #32165d;
+  --hero-indigo: #4438a8;
+  --hero-panel: #23163d;
+  --hero-panel-raised: #35234e;
+  --hero-heading: #f8fafc;
+  --hero-copy: #e3d9f0;
+  --hero-accent: #d9caff;
+  --hero-accent-soft: #c4b5fd;
+  --hero-trace: #a991d8;
+  --hero-divider: #ab94ce55;
+  --hero-elevation: 0 22px 42px -24px #0c071cc9, 0 5px 13px -9px #0c071c90;
+  --lp-motion-press: 150ms;
+  --lp-motion-hover: 280ms;
+  --lp-motion-indicator: 380ms;
+  --lp-motion-preview: 440ms;
+  --lp-motion-exit: 115ms;
+  --lp-motion-enter: 620ms;
+  --lp-motion-flow: 1040ms;
+  --lp-motion-stagger: 55ms;
+  --lp-motion-route: cubic-bezier(.38, 0, .2, 1);
+  --lp-motion-ease: cubic-bezier(.22, 1, .36, 1);
+  --lp-motion-settle: cubic-bezier(.19, .85, .27, 1);
+}

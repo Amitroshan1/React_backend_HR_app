@@ -16,7 +16,8 @@ const page = (importer, name) => lazy(() =>
   importer().then((module) => ({ default: name ? module[name] : module.default }))
 );
 
-const HomePage = page(() => import("./pages/HomePage"), "HomePage");
+const HomePage = page(() => import("./pages/Landing page/HomePage"), "HomePage");
+const AboutPage = page(() => import("./pages/Landing page/AboutPage"), "AboutPage");
 const SetPassword = page(() => import("./pages/SetPassword"));
 const ExEmployeeDocumentsPublic = page(() => import("./pages/HR/ExEmployeeDocumentsPublic"), "ExEmployeeDocumentsPublic");
 const AssessmentTestPublic = page(() => import("./pages/Assessment/AssessmentTestPublic"));
@@ -131,6 +132,10 @@ export const App = () => {
     {
       index: true,
       element: <HomePage />,
+    },
+    {
+      path: "about",
+      element: <AboutPage />,
     },
     {
       path: "set-password",
@@ -295,7 +300,7 @@ export const App = () => {
 
 
 // import { Dashboard } from "./pages/Dashboard/Dashboard";
-// import { HomePage } from "./pages/HomePage";
+// import { HomePage } from "./pages/Landing page/HomePage";
 // import { createBrowserRouter, RouterProvider } from "react-router-dom";
 // import { Attendance } from "./pages/Attendance/Attendance";
 // import { Wfh } from "./pages/Wfh/Wfh";

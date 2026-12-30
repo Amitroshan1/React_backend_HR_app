@@ -1,0 +1,280 @@
+.lp-signin-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 200;
+  background: var(--sp-deep-shadow, rgba(17, 24, 39, 0.48));
+  display: grid;
+  place-items: center;
+  padding: 20px;
+  box-sizing: border-box;
+  overflow: hidden;
+  overscroll-behavior: contain;
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+}
+
+.lp-signin-modal {
+  width: min(460px, 100%);
+  max-height: 100%;
+  background:
+    radial-gradient(ellipse 80% 60% at 100% 0%, var(--sp-indigo-glow, rgba(79, 70, 229, 0.08)), transparent 55%),
+    var(--sp-white, #ffffff);
+  border-radius: 24px;
+  border: 1px solid var(--sp-divider, #e9e5f5);
+  box-shadow:
+    0 28px 64px -28px var(--sp-deep-shadow, rgba(22, 25, 63, 0.45)),
+    0 8px 20px -16px var(--sp-surface-shadow, rgba(79, 70, 229, 0.25));
+  padding: 28px 28px 26px;
+  position: relative;
+  font-family: "Plus Jakarta Sans", system-ui, -apple-system, "Segoe UI", sans-serif;
+  color: var(--sp-ink, #111827);
+  overflow-x: hidden;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+}
+
+.lp-signin-close {
+  position: absolute;
+  top: 16px;
+  right: 16px;
+  width: 36px;
+  height: 36px;
+  border: 1px solid var(--sp-boundary, #e9e5f5);
+  border-radius: 999px;
+  background: var(--sp-white, #ffffff);
+  color: var(--sp-body, #64748b);
+  font-size: 1.25rem;
+  line-height: 1;
+  cursor: pointer;
+  display: grid;
+  place-items: center;
+  transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+}
+
+.lp-signin-close:hover {
+  background: var(--sp-tint, #f5f3ff);
+  border-color: var(--sp-brand, #ddd6fe);
+  color: var(--sp-ink, #111827);
+}
+
+.lp-signin-head {
+  padding-right: 40px;
+  margin-bottom: 22px;
+}
+
+.lp-signin-kicker {
+  margin: 0 0 8px;
+  font-size: 0.72rem;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--sp-brand, #4f46e5);
+}
+
+.lp-signin-modal h2 {
+  font-size: 1.55rem;
+  font-weight: 800;
+  letter-spacing: -0.03em;
+  margin: 0 0 8px;
+  color: var(--sp-ink, #111827);
+}
+
+.lp-signin-hint,
+.lp-signin-info,
+.lp-signin-note {
+  font-size: 0.94rem;
+  color: var(--sp-body, #64748b);
+  margin: 0;
+  line-height: 1.55;
+  font-weight: 500;
+}
+
+.lp-signin-body {
+  display: grid;
+  gap: 14px;
+}
+
+.lp-signin-field {
+  display: grid;
+  gap: 7px;
+}
+
+.lp-signin-field > span {
+  font-size: 0.82rem;
+  font-weight: 700;
+  color: var(--sp-body, #334155);
+  letter-spacing: -0.01em;
+}
+
+.lp-signin-modal input {
+  width: 100%;
+  font: 500 0.98rem "Plus Jakarta Sans", system-ui, sans-serif;
+  padding: 13px 14px;
+  border: 1.5px solid var(--sp-boundary, #e2e8f0);
+  border-radius: 14px;
+  background: var(--sp-neutral, #f8fafc);
+  color: var(--sp-ink, #111827);
+  margin: 0;
+  box-sizing: border-box;
+  transition: border-color 0.15s ease, background 0.15s ease, box-shadow 0.15s ease;
+}
+
+.lp-signin-modal input::placeholder {
+  color: var(--sp-muted, #94a3b8);
+}
+
+.lp-signin-modal input:hover {
+  background: var(--sp-white, #fff);
+  border-color: var(--sp-body, #cbd5e1);
+}
+
+.lp-signin-modal input:focus {
+  outline: none;
+  background: var(--sp-white, #fff);
+  border-color: var(--sp-focus-light, #6366f1);
+  box-shadow: 0 0 0 4px var(--sp-indigo-glow, rgba(99, 102, 241, 0.14));
+}
+
+.lp-signin-error {
+  color: var(--sp-danger, #b42318);
+  font-size: 0.86rem;
+  font-weight: 600;
+  margin: 0;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: var(--sp-danger-tint, #fef3f2);
+  border: 1px solid var(--sp-danger, #fecdca);
+}
+
+.lp-signin-submit {
+  width: 100%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font: 700 0.98rem "Plus Jakarta Sans", system-ui, sans-serif;
+  padding: 14px 22px;
+  min-height: 48px;
+  border-radius: 999px;
+  border: none;
+  background: var(--sp-gradient, linear-gradient(105deg, #3b6cff 0%, #5b4dff 48%, #7a3dff 100%));
+  color: var(--sp-action-copy, #fff);
+  cursor: pointer;
+  margin-top: 2px;
+  box-shadow: 0 10px 22px -12px var(--sp-action-shadow, rgba(59, 63, 224, 0.75));
+  transition: filter 0.15s ease, transform 0.15s ease;
+}
+
+.lp-signin-submit:hover:not(:disabled) {
+  filter: brightness(1.05);
+  transform: translateY(-1px);
+}
+
+.lp-signin-submit:disabled {
+  opacity: 0.65;
+  cursor: not-allowed;
+  transform: none;
+}
+
+.lp-signin-actions {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  margin: 0;
+  padding-top: 2px;
+}
+
+.lp-signin-link-btn {
+  background: none;
+  border: none;
+  padding: 4px 0;
+  font: 600 0.86rem "Plus Jakarta Sans", system-ui, sans-serif;
+  color: var(--sp-brand, #4f46e5);
+  cursor: pointer;
+}
+
+.lp-signin-link-btn:hover:not(:disabled) {
+  color: var(--sp-hover, #3730a3);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.lp-signin-link-btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.lp-signin-tenant-list {
+  display: grid;
+  gap: 10px;
+  margin: 0;
+}
+
+.lp-signin-tenant-option {
+  text-align: left;
+  font: 600 0.95rem "Plus Jakarta Sans", system-ui, sans-serif;
+  padding: 14px 16px;
+  border-radius: 14px;
+  border: 1.5px solid var(--sp-boundary, #e9e5f5);
+  background: var(--sp-white, #ffffff);
+  color: var(--sp-ink, #111827);
+  cursor: pointer;
+  transition: border-color 0.15s ease, background 0.15s ease, box-shadow 0.15s ease;
+}
+
+.lp-signin-tenant-option:hover:not(:disabled) {
+  border-color: var(--sp-brand, #a5b4fc);
+  background: var(--sp-tint, #f5f3ff);
+  box-shadow: 0 8px 18px -14px var(--sp-surface-shadow, rgba(79, 70, 229, 0.45));
+}
+
+.lp-signin-tenant-option:disabled {
+  opacity: 0.65;
+  cursor: not-allowed;
+}
+
+@media (max-width: 600px) {
+  .lp-signin-overlay {
+    padding: 12px 12px max(12px, env(safe-area-inset-bottom, 0px));
+    align-items: end;
+    justify-items: stretch;
+  }
+
+  .lp-signin-modal {
+    width: 100%;
+    max-height: 100%;
+    border-radius: 22px 22px 18px 18px;
+    padding: 24px 18px 20px;
+  }
+
+  .lp-signin-modal h2 {
+    font-size: 1.4rem;
+  }
+
+  .lp-signin-submit {
+    min-height: 50px;
+  }
+}
+
+.lp-signin-overlay--keyboard .lp-signin-head {
+  margin-bottom: 12px;
+}
+
+.lp-signin-overlay--keyboard .lp-signin-modal {
+  padding: 18px 16px 16px;
+}
+
+.lp-signin-overlay--keyboard .lp-signin-hint {
+  font-size: 0.88rem;
+  line-height: 1.4;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .lp-signin-submit:hover:not(:disabled) {
+    transform: none;
+  }
+}
+
+.lp-signin-overlay:not(.lp-about-page *) button:focus-visible { outline-color: var(--sp-focus-light); }
+
+.lp-signin-overlay:not(.lp-about-page *) .lp-signin-field:has(+ .lp-signin-error) input:not(:focus) { border-color: var(--sp-danger); }
